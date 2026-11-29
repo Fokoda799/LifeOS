@@ -21,6 +21,7 @@ export function CategorySelect({
   id,
   className,
   ariaLabel,
+  disabled,
 }: {
   categories: Category[];
   value: string;
@@ -30,6 +31,7 @@ export function CategorySelect({
   id?: string;
   className?: string;
   ariaLabel?: string;
+  disabled?: boolean;
 }) {
   const nameOf = useCategoryName();
 
@@ -63,6 +65,7 @@ export function CategorySelect({
       placeholder={placeholder}
       className={className}
       aria-label={ariaLabel}
+      disabled={disabled}
     />
   );
 }

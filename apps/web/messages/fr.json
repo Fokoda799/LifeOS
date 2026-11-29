@@ -445,6 +445,48 @@
       "addAnother": "En ajouter une autre",
       "add": "Ajouter",
       "adding": "Ajout…"
+    },
+    "budgets": {
+      "description": "Fixez une limite mensuelle par catégorie, ou une seule pour toutes vos dépenses. Chaque mois repart de zéro et ce qu'il vous reste est conservé dans l'historique.",
+      "add": "Ajouter un budget",
+      "overall": "Toutes les dépenses",
+      "spentOf": "{spent} sur {limit}",
+      "left": "{amount} restants",
+      "over": "{amount} de dépassement",
+      "status": {
+        "ok": "Dans les clous",
+        "warning": "Proche de la limite",
+        "over": "Budget dépassé"
+      },
+      "ringLabel": "{percent} % du budget utilisé",
+      "actionsFor": "Actions pour {name}",
+      "edit": "Modifier",
+      "remove": "Retirer",
+      "emptyTitle": "Aucun budget ce mois-ci",
+      "emptyDescription": "Ajoutez une limite pour une catégorie, ou pour toutes vos dépenses, afin de voir où vous en êtes.",
+      "createTitle": "Ajouter un budget",
+      "editTitle": "Modifier le budget",
+      "dialogDescription": "Une limite se répète chaque mois à partir du mois affiché.",
+      "scope": "S'applique à",
+      "currency": "Devise",
+      "amount": "Limite mensuelle",
+      "fromMonth": "À partir de {month}. Les mois précédents gardent leur limite.",
+      "locked": "La catégorie et la devise ne peuvent pas être modifiées. Retirez le budget et ajoutez-en un nouveau.",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "create": "Ajouter le budget",
+      "creating": "Ajout…",
+      "cancel": "Annuler",
+      "toastSaved": "Budget enregistré.",
+      "toastRemoved": "Budget retiré.",
+      "errorSave": "Impossible d'enregistrer le budget. Réessayez.",
+      "errorArchived": "Cette catégorie est archivée. Choisissez-en une autre.",
+      "errorLoad": "Impossible de charger vos budgets.",
+      "errorRemove": "Impossible de retirer le budget. Réessayez.",
+      "removeTitle": "Retirer ce budget ?",
+      "removeDescription": "Il s'arrête à partir de {month}. Les mois précédents le conservent, votre historique ne change donc pas.",
+      "historyTitle": "Reste par mois",
+      "historyDescription": "Ce que chaque mois permettait, ce que vous avez dépensé et ce qu'il restait."
     }
   }
 }

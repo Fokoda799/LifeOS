@@ -10,11 +10,14 @@ export function MonthSwitcher({
   period,
   onChange,
   currentMonth,
+  allowAllTime = true,
 }: {
   /** null = all time */
   period: Period | null;
   onChange: (period: Period | null) => void;
   currentMonth: Period;
+  /** Without it the switcher only moves between months. */
+  allowAllTime?: boolean;
 }) {
   const t = useTranslations("Money.transactions");
   const locale = useLocale();
@@ -50,9 +53,18 @@ export function MonthSwitcher({
       >
         <ChevronRight aria-hidden className="rtl:-scale-x-100" />
       </Button>
-      <Button variant="ghost" size="sm" onClick={() => onChange(period ? null : currentMonth)}>
-        {period ? t("allTime") : t("thisMonth")}
-      </Button>
+      {allowAllTime ? (
+        <Button variant="ghost" size="sm" onClick={() => onChange(period ? null : currentMonth)}>
+          {period ? t("allTime") : t("thisMonth")}
+        </Button>
+      ) : (
+        period &&
+        (period.year !== currentMonth.year || period.month !== currentMonth.month) && (
+          <Button variant="ghost" size="sm" onClick={() => onChange(currentMonth)}>
+            {t("thisMonth")}
+          </Button>
+        )
+      )}
     </div>
   );
 }

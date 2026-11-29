@@ -10,6 +10,7 @@ import type {
   UpdateTransactionInput,
 } from "@lifeos/shared";
 import { accountsKey } from "@/features/money/accounts/use-accounts";
+import { budgetsKey } from "@/features/money/budgets/use-budgets";
 import { api } from "@/lib/api";
 
 export const transactionsKey = ["money", "transactions"] as const;
@@ -46,13 +47,14 @@ export function useTransactionsSummary(filters: TransactionFilters) {
   });
 }
 
-/** A transaction changes account balances too, so both lists are refetched. */
+/** A transaction changes account balances and budget progress too, so those are refetched. */
 function useRefresh() {
   const qc = useQueryClient();
   return () =>
     Promise.all([
       qc.invalidateQueries({ queryKey: transactionsKey }),
       qc.invalidateQueries({ queryKey: accountsKey }),
+      qc.invalidateQueries({ queryKey: budgetsKey }),
     ]);
 }
 

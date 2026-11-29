@@ -71,3 +71,26 @@ export const budgetHistorySchema = z.object({
   ),
 });
 export type BudgetHistory = z.infer<typeof budgetHistorySchema>;
+
+/** A budget turns to "warning" at this share of the limit, and to "over" past it. */
+export const BUDGET_WARNING_PERCENT = 80;
+
+export type BudgetTone = "ok" | "warning" | "over";
+
+/** How much of a limit is used (whole percent, rounded down, can pass 100) and its tone. */
+export function budgetProgress(
+  spent: string,
+  amount: string,
+): { percent: number; tone: BudgetTone } {
+  const used = BigInt(spent);
+  const limit = BigInt(amount);
+  if (limit <= 0n) return { percent: 0, tone: "ok" };
+  const percent = used <= 0n ? 0 : Number((used * 100n) / limit);
+  const tone: BudgetTone =
+    used > limit
+      ? "over"
+      : used * 100n >= limit * BigInt(BUDGET_WARNING_PERCENT)
+        ? "warning"
+        : "ok";
+  return { percent, tone };
+}

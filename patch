@@ -1,0 +1,1125 @@
+diff --git a/apps/api/src/money/budgets/budget-progress.spec.ts b/apps/api/src/money/budgets/budget-progress.spec.ts
+new file mode 100644
+index 0000000..b63fe52
+--- /dev/null
++++ b/apps/api/src/money/budgets/budget-progress.spec.ts
+@@ -0,0 +1,20 @@
++import { budgetProgress } from '@lifeos/shared';
++
++describe('budgetProgress', () => {
++  it('is ok below 80%, warning from 80% up to the limit, over past it', () => {
++    expect(budgetProgress('0', '100000')).toEqual({ percent: 0, tone: 'ok' });
++    expect(budgetProgress('79999', '100000')).toEqual({ percent: 79, tone: 'ok' });
++    expect(budgetProgress('80000', '100000')).toEqual({ percent: 80, tone: 'warning' });
++    expect(budgetProgress('100000', '100000')).toEqual({ percent: 100, tone: 'warning' });
++    expect(budgetProgress('100001', '100000')).toEqual({ percent: 100, tone: 'over' });
++    expect(budgetProgress('250000', '100000')).toEqual({ percent: 250, tone: 'over' });
++  });
++
++  it('never divides by a missing limit', () => {
++    expect(budgetProgress('500', '0')).toEqual({ percent: 0, tone: 'ok' });
++  });
++
++  it('is exact for amounts above 2^53', () => {
++    expect(budgetProgress('9007199254740993', '9007199254740993').tone).toBe('warning');
++  });
++});
+diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
+index 6a02a56..b40ee56 100644
+--- a/apps/web/messages/ar.json
++++ b/apps/web/messages/ar.json
+@@ -445,6 +445,48 @@
+       "addAnother": "إضافة أخرى",
+       "add": "إضافة",
+       "adding": "جارٍ الإضافة…"
++    },
++    "budgets": {
++      "description": "حدّد حداً شهرياً لكل فئة، أو حداً واحداً لكل إنفاقك. يبدأ كل شهر من جديد، ويُحفظ ما تبقى لك في السجل.",
++      "add": "إضافة ميزانية",
++      "overall": "كل الإنفاق",
++      "spentOf": "{spent} من {limit}",
++      "left": "المتبقي {amount}",
++      "over": "تجاوز بمقدار {amount}",
++      "status": {
++        "ok": "ضمن الحد",
++        "warning": "قريب من الحد",
++        "over": "تجاوزت الميزانية"
++      },
++      "ringLabel": "تم استخدام {percent}٪ من الميزانية",
++      "actionsFor": "إجراءات {name}",
++      "edit": "تعديل",
++      "remove": "إزالة",
++      "emptyTitle": "لا توجد ميزانيات هذا الشهر",
++      "emptyDescription": "أضف حداً لفئة، أو لكل إنفاقك، لترى أين وصلت.",
++      "createTitle": "إضافة ميزانية",
++      "editTitle": "تعديل الميزانية",
++      "dialogDescription": "يتكرر الحد كل شهر ابتداءً من الشهر المعروض.",
++      "scope": "تنطبق على",
++      "currency": "العملة",
++      "amount": "الحد الشهري",
++      "fromMonth": "ابتداءً من {month}. تحتفظ الأشهر السابقة بحدّها.",
++      "locked": "لا يمكن تغيير الفئة والعملة. أزل الميزانية وأضف ميزانية جديدة.",
++      "save": "حفظ",
++      "saving": "جارٍ الحفظ…",
++      "create": "إضافة الميزانية",
++      "creating": "جارٍ الإضافة…",
++      "cancel": "إلغاء",
++      "toastSaved": "تم حفظ الميزانية.",
++      "toastRemoved": "تمت إزالة الميزانية.",
++      "errorSave": "تعذّر حفظ الميزانية. حاول مرة أخرى.",
++      "errorArchived": "هذه الفئة مؤرشفة. اختر فئة أخرى.",
++      "errorLoad": "تعذّر تحميل ميزانياتك.",
++      "errorRemove": "تعذّرت إزالة الميزانية. حاول مرة أخرى.",
++      "removeTitle": "إزالة هذه الميزانية؟",
++      "removeDescription": "تتوقف ابتداءً من {month}. تحتفظ بها الأشهر السابقة، فلا يتغير سجلّك.",
++      "historyTitle": "المتبقي حسب الشهر",
++      "historyDescription": "ما سمح به كل شهر، وما أنفقته، وما بقي."
+     }
+   }
+ }
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index 3d62ed2..822567d 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -445,6 +445,48 @@
+       "addAnother": "Add another",
+       "add": "Add",
+       "adding": "Adding…"
++    },
++    "budgets": {
++      "description": "Set a monthly limit per category, or one for all your spending. Each month starts fresh, and what you have left is kept in the history.",
++      "add": "Add budget",
++      "overall": "All spending",
++      "spentOf": "{spent} of {limit}",
++      "left": "{amount} left",
++      "over": "{amount} over",
++      "status": {
++        "ok": "On track",
++        "warning": "Close to the limit",
++        "over": "Over budget"
++      },
++      "ringLabel": "{percent}% of the budget used",
++      "actionsFor": "Actions for {name}",
++      "edit": "Edit",
++      "remove": "Remove",
++      "emptyTitle": "No budgets this month",
++      "emptyDescription": "Add a limit for a category, or for all your spending, to see how you're doing.",
++      "createTitle": "Add budget",
++      "editTitle": "Edit budget",
++      "dialogDescription": "A limit repeats every month from the month you are viewing.",
++      "scope": "Applies to",
++      "currency": "Currency",
++      "amount": "Monthly limit",
++      "fromMonth": "From {month} onwards. Earlier months keep their limit.",
++      "locked": "The category and currency can't be changed. Remove the budget and add a new one instead.",
++      "save": "Save",
++      "saving": "Saving…",
++      "create": "Add budget",
++      "creating": "Adding…",
++      "cancel": "Cancel",
++      "toastSaved": "Budget saved.",
++      "toastRemoved": "Budget removed.",
++      "errorSave": "Couldn't save the budget. Try again.",
++      "errorArchived": "That category is archived. Choose another.",
++      "errorLoad": "Couldn't load your budgets.",
++      "errorRemove": "Couldn't remove the budget. Try again.",
++      "removeTitle": "Remove this budget?",
++      "removeDescription": "It stops from {month} onwards. Earlier months keep it, so your history doesn't change.",
++      "historyTitle": "Leftover by month",
++      "historyDescription": "What each month allowed, what you spent and what was left."
+     }
+   }
+ }
+diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
+index fe685e4..6dbf6d2 100644
+--- a/apps/web/messages/fr.json
++++ b/apps/web/messages/fr.json
+@@ -445,6 +445,48 @@
+       "addAnother": "En ajouter une autre",
+       "add": "Ajouter",
+       "adding": "Ajout…"
++    },
++    "budgets": {
++      "description": "Fixez une limite mensuelle par catégorie, ou une seule pour toutes vos dépenses. Chaque mois repart de zéro et ce qu'il vous reste est conservé dans l'historique.",
++      "add": "Ajouter un budget",
++      "overall": "Toutes les dépenses",
++      "spentOf": "{spent} sur {limit}",
++      "left": "{amount} restants",
++      "over": "{amount} de dépassement",
++      "status": {
++        "ok": "Dans les clous",
++        "warning": "Proche de la limite",
++        "over": "Budget dépassé"
++      },
++      "ringLabel": "{percent} % du budget utilisé",
++      "actionsFor": "Actions pour {name}",
++      "edit": "Modifier",
++      "remove": "Retirer",
++      "emptyTitle": "Aucun budget ce mois-ci",
++      "emptyDescription": "Ajoutez une limite pour une catégorie, ou pour toutes vos dépenses, afin de voir où vous en êtes.",
++      "createTitle": "Ajouter un budget",
++      "editTitle": "Modifier le budget",
++      "dialogDescription": "Une limite se répète chaque mois à partir du mois affiché.",
++      "scope": "S'applique à",
++      "currency": "Devise",
++      "amount": "Limite mensuelle",
++      "fromMonth": "À partir de {month}. Les mois précédents gardent leur limite.",
++      "locked": "La catégorie et la devise ne peuvent pas être modifiées. Retirez le budget et ajoutez-en un nouveau.",
++      "save": "Enregistrer",
++      "saving": "Enregistrement…",
++      "create": "Ajouter le budget",
++      "creating": "Ajout…",
++      "cancel": "Annuler",
++      "toastSaved": "Budget enregistré.",
++      "toastRemoved": "Budget retiré.",
++      "errorSave": "Impossible d'enregistrer le budget. Réessayez.",
++      "errorArchived": "Cette catégorie est archivée. Choisissez-en une autre.",
++      "errorLoad": "Impossible de charger vos budgets.",
++      "errorRemove": "Impossible de retirer le budget. Réessayez.",
++      "removeTitle": "Retirer ce budget ?",
++      "removeDescription": "Il s'arrête à partir de {month}. Les mois précédents le conservent, votre historique ne change donc pas.",
++      "historyTitle": "Reste par mois",
++      "historyDescription": "Ce que chaque mois permettait, ce que vous avez dépensé et ce qu'il restait."
+     }
+   }
+ }
+diff --git a/apps/web/src/app/[locale]/(app)/money/budgets/page.tsx b/apps/web/src/app/[locale]/(app)/money/budgets/page.tsx
+new file mode 100644
+index 0000000..49dd288
+--- /dev/null
++++ b/apps/web/src/app/[locale]/(app)/money/budgets/page.tsx
+@@ -0,0 +1,5 @@
++import { BudgetsView } from "@/features/money/budgets/budgets-view";
++
++export default function BudgetsPage() {
++  return <BudgetsView />;
++}
+diff --git a/apps/web/src/features/money/budgets/budget-card.tsx b/apps/web/src/features/money/budgets/budget-card.tsx
+new file mode 100644
+index 0000000..10aaa8b
+--- /dev/null
++++ b/apps/web/src/features/money/budgets/budget-card.tsx
+@@ -0,0 +1,132 @@
++"use client";
++
++import { budgetProgress, type Budget, type BudgetTone, type Category } from "@lifeos/shared";
++import {
++  CircleAlert,
++  CircleCheck,
++  EllipsisVertical,
++  Pencil,
++  Trash2,
++  TriangleAlert,
++  Wallet,
++} from "lucide-react";
++import { useTranslations } from "next-intl";
++import { Button } from "@/components/ui/button";
++import {
++  DropdownMenu,
++  DropdownMenuContent,
++  DropdownMenuItem,
++  DropdownMenuSeparator,
++  DropdownMenuTrigger,
++} from "@/components/ui/dropdown-menu";
++import { CategoryBadge } from "@/features/money/categories/category-badge";
++import { useCategoryName } from "@/features/money/categories/use-categories";
++import { Amount, useFormatAmount } from "@/features/money/shared/amount";
++import { ProgressRing } from "@/features/money/shared/progress-ring";
++import { cn } from "@/lib/utils";
++
++const statusStyle: Record<BudgetTone, { icon: typeof CircleCheck; text: string }> = {
++  ok: { icon: CircleCheck, text: "text-money" },
++  warning: { icon: TriangleAlert, text: "text-warning" },
++  over: { icon: CircleAlert, text: "text-expense" },
++};
++
++export function BudgetCard({
++  budget,
++  category,
++  onEdit,
++  onRemove,
++}: {
++  budget: Budget;
++  category: Category | undefined;
++  onEdit: () => void;
++  onRemove: () => void;
++}) {
++  const t = useTranslations("Money.budgets");
++  const nameOf = useCategoryName();
++  const format = useFormatAmount();
++  const overall = budget.categoryId === null;
++
++  const name = overall ? t("overall") : category ? nameOf(category) : t("overall");
++  const { percent, tone } = budgetProgress(budget.spent, budget.amount);
++  const { icon: StatusIcon, text } = statusStyle[tone];
++
++  return (
++    <article
++      className={cn(
++        "grid gap-4 rounded-3xl border-2 border-border bg-card p-5",
++        overall && "sm:col-span-2",
++      )}
++    >
++      <div className="flex items-center gap-4">
++        <ProgressRing
++          percent={percent}
++          tone={tone}
++          label={t("ringLabel", { percent })}
++          size={overall ? 96 : 84}
++        >
++          {percent}%
++        </ProgressRing>
++
++        <div className="min-w-0 flex-1 grid gap-1">
++          <div className="flex items-center gap-2">
++            {overall ? (
++              <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-money/15 text-money">
++                <Wallet aria-hidden className="size-4" />
++              </span>
++            ) : (
++              category && (
++                <CategoryBadge
++                  icon={category.icon}
++                  color={category.color}
++                  className="size-8 rounded-lg"
++                />
++              )
++            )}
++            <h3 dir="auto" className="truncate text-lg font-extrabold">
++              {name}
++            </h3>
++          </div>
++          <p className="text-sm text-muted-foreground">
++            {t("spentOf", {
++              spent: format(budget.spent, budget.currency),
++              limit: format(budget.amount, budget.currency),
++            })}
++          </p>
++          <p className={cn("flex items-center gap-1.5 text-sm font-bold", text)}>
++            <StatusIcon aria-hidden className="size-4" />
++            {budget.remaining.startsWith("-")
++              ? t("over", { amount: format(budget.remaining.slice(1), budget.currency) })
++              : t("left", { amount: format(budget.remaining, budget.currency) })}
++            <span className="sr-only">· {t(`status.${tone}`)}</span>
++          </p>
++        </div>
++
++        <DropdownMenu>
++          <DropdownMenuTrigger asChild>
++            <Button variant="ghost" size="icon-sm" aria-label={t("actionsFor", { name })}>
++              <EllipsisVertical aria-hidden />
++            </Button>
++          </DropdownMenuTrigger>
++          <DropdownMenuContent align="end">
++            <DropdownMenuItem onSelect={onEdit}>
++              <Pencil aria-hidden />
++              {t("edit")}
++            </DropdownMenuItem>
++            <DropdownMenuSeparator />
++            <DropdownMenuItem
++              onSelect={onRemove}
++              className="text-destructive focus:text-destructive"
++            >
++              <Trash2 aria-hidden />
++              {t("remove")}
++            </DropdownMenuItem>
++          </DropdownMenuContent>
++        </DropdownMenu>
++      </div>
++      <p className="sr-only">
++        <Amount minor={budget.amount} currency={budget.currency} />
++      </p>
++    </article>
++  );
++}
+diff --git a/apps/web/src/features/money/budgets/budget-dialog.tsx b/apps/web/src/features/money/budgets/budget-dialog.tsx
+new file mode 100644
+index 0000000..5bf2442
+--- /dev/null
++++ b/apps/web/src/features/money/budgets/budget-dialog.tsx
+@@ -0,0 +1,190 @@
++"use client";
++
++import { minorToInput, parseAmount, type Budget, type Category } from "@lifeos/shared";
++import { useLocale, useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { OptionSelect } from "@/components/ui/select";
++import { CategorySelect } from "@/features/money/categories/category-select";
++import { monthLabel } from "@/features/money/transactions/period";
++import { ApiRequestError } from "@/lib/api";
++import { CURRENCIES } from "@/lib/currencies";
++import { useSetBudget } from "./use-budgets";
++
++export function BudgetDialog({
++  open,
++  budget,
++  month,
++  categories,
++  defaultCurrency,
++  onOpenChange,
++}: {
++  open: boolean;
++  /** Present when editing, absent when adding. */
++  budget?: Budget;
++  /** "YYYY-MM": the month being viewed, which the limit applies from. */
++  month: string;
++  /** Active expense categories. */
++  categories: Category[];
++  defaultCurrency: string;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Money.budgets");
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
++      <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">
++            {budget ? t("editTitle") : t("createTitle")}
++          </DialogTitle>
++          <DialogDescription>{t("dialogDescription")}</DialogDescription>
++        </DialogHeader>
++        <BudgetForm
++          budget={budget}
++          month={month}
++          categories={categories}
++          defaultCurrency={defaultCurrency}
++          onDone={() => onOpenChange(false)}
++        />
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function BudgetForm({
++  budget,
++  month,
++  categories,
++  defaultCurrency,
++  onDone,
++}: {
++  budget?: Budget;
++  month: string;
++  categories: Category[];
++  defaultCurrency: string;
++  onDone: () => void;
++}) {
++  const t = useTranslations("Money.budgets");
++  const tv = useTranslations("Validation");
++  const locale = useLocale();
++  const set = useSetBudget();
++
++  // "" = the overall limit
++  const [scope, setScope] = useState(budget?.categoryId ?? "");
++  const [currency, setCurrency] = useState(budget?.currency ?? defaultCurrency);
++  const [amount, setAmount] = useState(budget ? minorToInput(budget.amount, budget.currency) : "");
++  const [invalid, setInvalid] = useState(false);
++
++  const currencyNames = new Intl.DisplayNames(locale, { type: "currency" });
++
++  function submit(event: React.FormEvent) {
++    event.preventDefault();
++    const minor = parseAmount(amount.trim(), currency);
++    if (minor === null || minor === "0") {
++      setInvalid(true);
++      return;
++    }
++    setInvalid(false);
++    set.mutate(
++      { categoryId: scope || null, currency, amount: minor, from: month },
++      {
++        onSuccess: () => {
++          toast.success(t("toastSaved"));
++          onDone();
++        },
++        onError: (error) =>
++          toast.error(
++            error instanceof ApiRequestError && error.status === 409
++              ? t("errorArchived")
++              : t("errorSave"),
++          ),
++      },
++    );
++  }
++
++  return (
++    <form noValidate className="grid gap-5" onSubmit={submit}>
++      <div className="grid gap-2">
++        <Label htmlFor="budget-scope">{t("scope")}</Label>
++        <CategorySelect
++          id="budget-scope"
++          categories={categories}
++          allLabel={t("overall")}
++          value={scope}
++          onValueChange={setScope}
++          disabled={!!budget}
++        />
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="budget-currency">{t("currency")}</Label>
++        <OptionSelect
++          id="budget-currency"
++          value={currency}
++          onValueChange={setCurrency}
++          disabled={!!budget}
++          options={CURRENCIES.map((c) => ({
++            value: c,
++            label: c,
++            description: currencyNames.of(c),
++          }))}
++        />
++        {budget && <p className="text-sm text-muted-foreground">{t("locked")}</p>}
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="budget-amount">
++          {t("amount")}
++          <bdi dir="ltr"> ({currency})</bdi>
++        </Label>
++        <Input
++          id="budget-amount"
++          dir="ltr"
++          inputMode="decimal"
++          autoComplete="off"
++          autoFocus
++          placeholder="0.00"
++          value={amount}
++          onChange={(e) => setAmount(e.target.value)}
++          aria-invalid={invalid}
++          aria-describedby={invalid ? "budget-amount-error" : "budget-from"}
++        />
++        {invalid && (
++          <p id="budget-amount-error" role="alert" className="text-sm text-destructive">
++            {tv("amount")}
++          </p>
++        )}
++        <p id="budget-from" className="text-sm text-muted-foreground">
++          {t("fromMonth", { month: monthLabel(month, locale) })}
++        </p>
++      </div>
++
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {t("cancel")}
++        </Button>
++        <Button type="submit" disabled={set.isPending}>
++          {budget
++            ? set.isPending
++              ? t("saving")
++              : t("save")
++            : set.isPending
++              ? t("creating")
++              : t("create")}
++        </Button>
++      </DialogFooter>
++    </form>
++  );
++}
+diff --git a/apps/web/src/features/money/budgets/budget-history.tsx b/apps/web/src/features/money/budgets/budget-history.tsx
+new file mode 100644
+index 0000000..1f6be96
+--- /dev/null
++++ b/apps/web/src/features/money/budgets/budget-history.tsx
+@@ -0,0 +1,81 @@
++"use client";
++
++import { budgetProgress, type BudgetHistory } from "@lifeos/shared";
++import { useLocale, useTranslations } from "next-intl";
++import { useFormatAmount } from "@/features/money/shared/amount";
++import { monthLabel } from "@/features/money/transactions/period";
++import { cn } from "@/lib/utils";
++
++const barColor = { ok: "bg-money", warning: "bg-warning", over: "bg-expense" } as const;
++
++/** What each of the last months allowed, what was spent and what was left. Newest first. */
++export function BudgetHistorySection({ months }: { months: BudgetHistory["months"] }) {
++  const t = useTranslations("Money.budgets");
++  const locale = useLocale();
++  const format = useFormatAmount();
++  if (months.length === 0) return null;
++
++  const showCurrency = new Set(months.map((m) => m.currency)).size > 1;
++  const rows = [...months].reverse();
++
++  return (
++    <section className="grid gap-3">
++      <div>
++        <h2 className="text-xl">{t("historyTitle")}</h2>
++        <p className="text-sm text-muted-foreground">{t("historyDescription")}</p>
++      </div>
++      <ul className="grid gap-3">
++        {rows.map((m) => {
++          const { percent, tone } = budgetProgress(m.spent, m.limit);
++          const isOver = m.leftover.startsWith("-");
++          return (
++            <li
++              key={`${m.month}-${m.currency}`}
++              className="grid gap-2 rounded-2xl border-2 border-border bg-card p-4"
++            >
++              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
++                <p className="font-extrabold">
++                  {monthLabel(m.month, locale)}
++                  {showCurrency && (
++                    <span className="ms-2 text-sm font-bold text-muted-foreground">
++                      <bdi dir="ltr">{m.currency}</bdi>
++                    </span>
++                  )}
++                </p>
++                <p
++                  className={cn(
++                    "text-sm font-bold",
++                    tone === "over" ? "text-expense" : "text-money",
++                  )}
++                >
++                  {isOver
++                    ? t("over", { amount: format(m.leftover.slice(1), m.currency) })
++                    : t("left", { amount: format(m.leftover, m.currency) })}
++                </p>
++              </div>
++              <div
++                role="progressbar"
++                aria-valuemin={0}
++                aria-valuemax={100}
++                aria-valuenow={Math.min(percent, 100)}
++                aria-label={t("ringLabel", { percent })}
++                className="h-2.5 overflow-hidden rounded-full bg-border"
++              >
++                <div
++                  className={cn("h-full rounded-full", barColor[tone])}
++                  style={{ width: `${Math.min(percent, 100)}%` }}
++                />
++              </div>
++              <p className="text-sm text-muted-foreground">
++                {t("spentOf", {
++                  spent: format(m.spent, m.currency),
++                  limit: format(m.limit, m.currency),
++                })}
++              </p>
++            </li>
++          );
++        })}
++      </ul>
++    </section>
++  );
++}
+diff --git a/apps/web/src/features/money/budgets/budgets-view.tsx b/apps/web/src/features/money/budgets/budgets-view.tsx
+new file mode 100644
+index 0000000..814ccb7
+--- /dev/null
++++ b/apps/web/src/features/money/budgets/budgets-view.tsx
+@@ -0,0 +1,115 @@
++"use client";
++
++import type { Budget } from "@lifeos/shared";
++import { PiggyBank, Plus } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { useMemo, useState } from "react";
++import { Button } from "@/components/ui/button";
++import { useMe } from "@/features/auth/use-auth";
++import { useCategories } from "@/features/money/categories/use-categories";
++import { MonthSwitcher } from "@/features/money/transactions/month-switcher";
++import { currentPeriod, periodMonth, type Period } from "@/features/money/transactions/period";
++import { BudgetCard } from "./budget-card";
++import { BudgetDialog } from "./budget-dialog";
++import { BudgetHistorySection } from "./budget-history";
++import { DeleteBudgetDialog } from "./delete-budget-dialog";
++import { useBudgetHistory, useBudgets } from "./use-budgets";
++
++export function BudgetsView() {
++  const t = useTranslations("Money.budgets");
++  const tc = useTranslations("Common");
++  const { data: user } = useMe();
++
++  const currentMonth = useMemo(() => currentPeriod(), []);
++  const [period, setPeriod] = useState<Period>(currentMonth);
++  const month = periodMonth(period);
++
++  const budgetsQuery = useBudgets(month);
++  const historyQuery = useBudgetHistory(month);
++  const categoriesQuery = useCategories();
++  const { data, isPending, isError, refetch } = budgetsQuery;
++
++  // null = closed, {} = add, { budget } = edit
++  const [dialog, setDialog] = useState<{ budget?: Budget } | null>(null);
++  const [removing, setRemoving] = useState<Budget | null>(null);
++
++  const categories = useMemo(() => categoriesQuery.data?.categories ?? [], [categoriesQuery.data]);
++  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
++  const expenseCategories = categories.filter((c) => c.kind === "expense" && c.archivedAt === null);
++
++  return (
++    <div className="mx-auto grid max-w-4xl gap-6">
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++        <Button onClick={() => setDialog({})}>
++          <Plus aria-hidden />
++          {t("add")}
++        </Button>
++      </div>
++
++      <MonthSwitcher
++        period={period}
++        onChange={(p) => p && setPeriod(p)}
++        currentMonth={currentMonth}
++        allowAllTime={false}
++      />
++
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++
++      {isError && (
++        <div className="flex flex-wrap items-center gap-3">
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
++            {tc("retry")}
++          </Button>
++        </div>
++      )}
++
++      {data && data.budgets.length === 0 && (
++        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
++          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
++            <PiggyBank aria-hidden className="size-6" />
++          </span>
++          <h2 className="text-xl">{t("emptyTitle")}</h2>
++          <p className="text-muted-foreground">{t("emptyDescription")}</p>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
++        </section>
++      )}
++
++      {data && data.budgets.length > 0 && (
++        <div className="grid gap-4 sm:grid-cols-2">
++          {data.budgets.map((budget) => (
++            <BudgetCard
++              key={budget.id}
++              budget={budget}
++              category={budget.categoryId ? categoryById.get(budget.categoryId) : undefined}
++              onEdit={() => setDialog({ budget })}
++              onRemove={() => setRemoving(budget)}
++            />
++          ))}
++        </div>
++      )}
++
++      <BudgetHistorySection months={historyQuery.data?.months ?? []} />
++
++      <BudgetDialog
++        open={dialog !== null}
++        budget={dialog?.budget}
++        month={month}
++        categories={expenseCategories}
++        defaultCurrency={user?.currency ?? "MAD"}
++        onOpenChange={(open) => !open && setDialog(null)}
++      />
++      <DeleteBudgetDialog
++        budget={removing}
++        month={month}
++        onOpenChange={(open) => !open && setRemoving(null)}
++      />
++    </div>
++  );
++}
+diff --git a/apps/web/src/features/money/budgets/delete-budget-dialog.tsx b/apps/web/src/features/money/budgets/delete-budget-dialog.tsx
+new file mode 100644
+index 0000000..73317eb
+--- /dev/null
++++ b/apps/web/src/features/money/budgets/delete-budget-dialog.tsx
+@@ -0,0 +1,70 @@
++"use client";
++
++import type { Budget } from "@lifeos/shared";
++import { useLocale, useTranslations } from "next-intl";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { monthLabel } from "@/features/money/transactions/period";
++import { useRemoveBudget } from "./use-budgets";
++
++/** Ends a budget from the viewed month on. Earlier months keep it, so history is unchanged. */
++export function DeleteBudgetDialog({
++  budget,
++  month,
++  onOpenChange,
++}: {
++  budget: Budget | null;
++  /** "YYYY-MM" */
++  month: string;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Money.budgets");
++  const locale = useLocale();
++  const remove = useRemoveBudget();
++
++  return (
++    <Dialog open={!!budget} onOpenChange={onOpenChange}>
++      {budget && (
++        <DialogContent data-tool="money" className="sm:max-w-md">
++          <DialogHeader>
++            <DialogTitle className="text-xl font-extrabold">{t("removeTitle")}</DialogTitle>
++            <DialogDescription>
++              {t("removeDescription", { month: monthLabel(month, locale) })}
++            </DialogDescription>
++          </DialogHeader>
++          <DialogFooter>
++            <Button variant="outline" onClick={() => onOpenChange(false)}>
++              {t("cancel")}
++            </Button>
++            <Button
++              variant="destructive"
++              disabled={remove.isPending}
++              onClick={() =>
++                remove.mutate(
++                  { id: budget.id, from: month },
++                  {
++                    onSuccess: () => {
++                      toast.success(t("toastRemoved"));
++                      onOpenChange(false);
++                    },
++                    onError: () => toast.error(t("errorRemove")),
++                  },
++                )
++              }
++            >
++              {t("remove")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      )}
++    </Dialog>
++  );
++}
+diff --git a/apps/web/src/features/money/budgets/use-budgets.ts b/apps/web/src/features/money/budgets/use-budgets.ts
+new file mode 100644
+index 0000000..3738579
+--- /dev/null
++++ b/apps/web/src/features/money/budgets/use-budgets.ts
+@@ -0,0 +1,47 @@
++"use client";
++
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import type { Budget, BudgetHistory, BudgetsResponse, SetBudgetInput } from "@lifeos/shared";
++import { api } from "@/lib/api";
++
++export const budgetsKey = ["money", "budgets"] as const;
++
++/** `month` is "YYYY-MM". */
++export function useBudgets(month: string) {
++  return useQuery({
++    queryKey: [...budgetsKey, "list", month],
++    queryFn: () => api<BudgetsResponse>(`/money/budgets?month=${month}`),
++  });
++}
++
++/** Limit, spent and leftover for the last six months up to `month`. */
++export function useBudgetHistory(month: string) {
++  return useQuery({
++    queryKey: [...budgetsKey, "history", month],
++    queryFn: () => api<BudgetHistory>(`/money/budgets/history?month=${month}&months=6`),
++  });
++}
++
++function useRefresh() {
++  const qc = useQueryClient();
++  return () => qc.invalidateQueries({ queryKey: budgetsKey });
++}
++
++export function useSetBudget() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (input: SetBudgetInput) =>
++      api<Budget>("/money/budgets", { method: "PUT", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++/** Ends the budget from `from` ("YYYY-MM") onwards. Earlier months keep it. */
++export function useRemoveBudget() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ id, from }: { id: string; from: string }) =>
++      api<void>(`/money/budgets/${id}?from=${from}`, { method: "DELETE" }),
++    onSuccess,
++  });
++}
+diff --git a/apps/web/src/features/money/categories/category-select.tsx b/apps/web/src/features/money/categories/category-select.tsx
+index e3a1aaf..7fd2c1d 100644
+--- a/apps/web/src/features/money/categories/category-select.tsx
++++ b/apps/web/src/features/money/categories/category-select.tsx
+@@ -21,6 +21,7 @@ export function CategorySelect({
+   id,
+   className,
+   ariaLabel,
++  disabled,
+ }: {
+   categories: Category[];
+   value: string;
+@@ -30,6 +31,7 @@ export function CategorySelect({
+   id?: string;
+   className?: string;
+   ariaLabel?: string;
++  disabled?: boolean;
+ }) {
+   const nameOf = useCategoryName();
+ 
+@@ -63,6 +65,7 @@ export function CategorySelect({
+       placeholder={placeholder}
+       className={className}
+       aria-label={ariaLabel}
++      disabled={disabled}
+     />
+   );
+ }
+diff --git a/apps/web/src/features/money/shared/amount.tsx b/apps/web/src/features/money/shared/amount.tsx
+index 66d5759..ffd23e3 100644
+--- a/apps/web/src/features/money/shared/amount.tsx
++++ b/apps/web/src/features/money/shared/amount.tsx
+@@ -21,3 +21,12 @@ export function Amount({
+     </bdi>
+   );
+ }
++
++/**
++ * Formats an amount as plain text for use inside a translated sentence. The number is wrapped
++ * in left-to-right isolates so it reads correctly inside Arabic text too.
++ */
++export function useFormatAmount() {
++  const locale = useLocale();
++  return (minor: string, currency: string) => `⁦${formatMinor(minor, currency, locale)}⁩`;
++}
+diff --git a/apps/web/src/features/money/shared/progress-ring.tsx b/apps/web/src/features/money/shared/progress-ring.tsx
+new file mode 100644
+index 0000000..6b469b9
+--- /dev/null
++++ b/apps/web/src/features/money/shared/progress-ring.tsx
+@@ -0,0 +1,71 @@
++import type { BudgetTone } from "@lifeos/shared";
++import { cn } from "@/lib/utils";
++
++const toneStroke: Record<BudgetTone, string> = {
++  ok: "stroke-money",
++  warning: "stroke-warning",
++  over: "stroke-expense",
++};
++
++/** A circular progress meter. The ring stops at 100%; the number in the middle doesn't. */
++export function ProgressRing({
++  percent,
++  tone,
++  label,
++  size = 84,
++  stroke = 9,
++  className,
++  children,
++}: {
++  percent: number;
++  tone: BudgetTone;
++  /** Read by screen readers, since the color alone says nothing. */
++  label: string;
++  size?: number;
++  stroke?: number;
++  className?: string;
++  children?: React.ReactNode;
++}) {
++  const radius = (size - stroke) / 2;
++  const circumference = 2 * Math.PI * radius;
++  const filled = (Math.min(percent, 100) / 100) * circumference;
++
++  return (
++    <div
++      role="img"
++      aria-label={label}
++      className={cn("relative grid shrink-0 place-items-center", className)}
++      style={{ width: size, height: size }}
++    >
++      <svg
++        width={size}
++        height={size}
++        viewBox={`0 0 ${size} ${size}`}
++        className="-rotate-90"
++        aria-hidden
++      >
++        <circle
++          cx={size / 2}
++          cy={size / 2}
++          r={radius}
++          fill="none"
++          strokeWidth={stroke}
++          className="stroke-border"
++        />
++        <circle
++          cx={size / 2}
++          cy={size / 2}
++          r={radius}
++          fill="none"
++          strokeWidth={stroke}
++          strokeLinecap="round"
++          strokeDasharray={`${filled} ${circumference}`}
++          className={cn("transition-[stroke-dasharray] duration-500", toneStroke[tone])}
++        />
++      </svg>
++      <span aria-hidden className="absolute text-sm font-extrabold tabular-nums">
++        {children}
++      </span>
++    </div>
++  );
++}
+diff --git a/apps/web/src/features/money/transactions/month-switcher.tsx b/apps/web/src/features/money/transactions/month-switcher.tsx
+index 60821d8..569a46b 100644
+--- a/apps/web/src/features/money/transactions/month-switcher.tsx
++++ b/apps/web/src/features/money/transactions/month-switcher.tsx
+@@ -10,11 +10,14 @@ export function MonthSwitcher({
+   period,
+   onChange,
+   currentMonth,
++  allowAllTime = true,
+ }: {
+   /** null = all time */
+   period: Period | null;
+   onChange: (period: Period | null) => void;
+   currentMonth: Period;
++  /** Without it the switcher only moves between months. */
++  allowAllTime?: boolean;
+ }) {
+   const t = useTranslations("Money.transactions");
+   const locale = useLocale();
+@@ -50,9 +53,18 @@ export function MonthSwitcher({
+       >
+         <ChevronRight aria-hidden className="rtl:-scale-x-100" />
+       </Button>
+-      <Button variant="ghost" size="sm" onClick={() => onChange(period ? null : currentMonth)}>
+-        {period ? t("allTime") : t("thisMonth")}
+-      </Button>
++      {allowAllTime ? (
++        <Button variant="ghost" size="sm" onClick={() => onChange(period ? null : currentMonth)}>
++          {period ? t("allTime") : t("thisMonth")}
++        </Button>
++      ) : (
++        period &&
++        (period.year !== currentMonth.year || period.month !== currentMonth.month) && (
++          <Button variant="ghost" size="sm" onClick={() => onChange(currentMonth)}>
++            {t("thisMonth")}
++          </Button>
++        )
++      )}
+     </div>
+   );
+ }
+diff --git a/apps/web/src/features/money/transactions/period.ts b/apps/web/src/features/money/transactions/period.ts
+index a18fcb6..d90c046 100644
+--- a/apps/web/src/features/money/transactions/period.ts
++++ b/apps/web/src/features/money/transactions/period.ts
+@@ -20,3 +20,18 @@ export function periodBounds({ year, month }: Period): { from: string; to: strin
+     to: `${year}-${pad(month + 1)}-${pad(lastDay)}`,
+   };
+ }
++
++/** "YYYY-MM", the format the budgets API uses. */
++export function periodMonth({ year, month }: Period): string {
++  return `${year}-${String(month + 1).padStart(2, "0")}`;
++}
++
++/** "November 2026" in the viewer's language. `month` is "YYYY-MM". */
++export function monthLabel(month: string, locale: string): string {
++  const [year, m] = month.split("-").map(Number);
++  return new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
++    month: "long",
++    year: "numeric",
++    timeZone: "UTC",
++  }).format(new Date(Date.UTC(year, m - 1, 1)));
++}
+diff --git a/apps/web/src/features/money/transactions/use-transactions.ts b/apps/web/src/features/money/transactions/use-transactions.ts
+index 860ca8f..7c39bf5 100644
+--- a/apps/web/src/features/money/transactions/use-transactions.ts
++++ b/apps/web/src/features/money/transactions/use-transactions.ts
+@@ -10,6 +10,7 @@ import type {
+   UpdateTransactionInput,
+ } from "@lifeos/shared";
+ import { accountsKey } from "@/features/money/accounts/use-accounts";
++import { budgetsKey } from "@/features/money/budgets/use-budgets";
+ import { api } from "@/lib/api";
+ 
+ export const transactionsKey = ["money", "transactions"] as const;
+@@ -46,13 +47,14 @@ export function useTransactionsSummary(filters: TransactionFilters) {
+   });
+ }
+ 
+-/** A transaction changes account balances too, so both lists are refetched. */
++/** A transaction changes account balances and budget progress too, so those are refetched. */
+ function useRefresh() {
+   const qc = useQueryClient();
+   return () =>
+     Promise.all([
+       qc.invalidateQueries({ queryKey: transactionsKey }),
+       qc.invalidateQueries({ queryKey: accountsKey }),
++      qc.invalidateQueries({ queryKey: budgetsKey }),
+     ]);
+ }
+ 
+diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
+index 94b28fe..3ec5b61 100644
+--- a/apps/web/src/features/shell/navigation.ts
++++ b/apps/web/src/features/shell/navigation.ts
+@@ -40,7 +40,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
+     { key: "accounts", href: "/money/accounts", icon: Landmark, enabled: true },
+     { key: "categories", href: "/money/categories", icon: Tags, enabled: true },
+     { key: "transactions", href: "/money/transactions", icon: ArrowLeftRight, enabled: true },
+-    { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: false },
++    { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
+     { key: "goals", href: "/money/goals", icon: Target, enabled: false },
+     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
+   ],
+diff --git a/packages/shared/src/budgets.ts b/packages/shared/src/budgets.ts
+index f08b79c..2f205a6 100644
+--- a/packages/shared/src/budgets.ts
++++ b/packages/shared/src/budgets.ts
+@@ -71,3 +71,26 @@ export const budgetHistorySchema = z.object({
+   ),
+ });
+ export type BudgetHistory = z.infer<typeof budgetHistorySchema>;
++
++/** A budget turns to "warning" at this share of the limit, and to "over" past it. */
++export const BUDGET_WARNING_PERCENT = 80;
++
++export type BudgetTone = "ok" | "warning" | "over";
++
++/** How much of a limit is used (whole percent, rounded down, can pass 100) and its tone. */
++export function budgetProgress(
++  spent: string,
++  amount: string,
++): { percent: number; tone: BudgetTone } {
++  const used = BigInt(spent);
++  const limit = BigInt(amount);
++  if (limit <= 0n) return { percent: 0, tone: "ok" };
++  const percent = used <= 0n ? 0 : Number((used * 100n) / limit);
++  const tone: BudgetTone =
++    used > limit
++      ? "over"
++      : used * 100n >= limit * BigInt(BUDGET_WARNING_PERCENT)
++        ? "warning"
++        : "ok";
++  return { percent, tone };
++}
