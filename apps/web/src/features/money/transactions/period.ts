@@ -20,3 +20,18 @@ export function periodBounds({ year, month }: Period): { from: string; to: strin
     to: `${year}-${pad(month + 1)}-${pad(lastDay)}`,
   };
 }
+
+/** "YYYY-MM", the format the budgets API uses. */
+export function periodMonth({ year, month }: Period): string {
+  return `${year}-${String(month + 1).padStart(2, "0")}`;
+}
+
+/** "November 2026" in the viewer's language. `month` is "YYYY-MM". */
+export function monthLabel(month: string, locale: string): string {
+  const [year, m] = month.split("-").map(Number);
+  return new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, m - 1, 1)));
+}

@@ -445,6 +445,48 @@
       "addAnother": "Add another",
       "add": "Add",
       "adding": "Adding…"
+    },
+    "budgets": {
+      "description": "Set a monthly limit per category, or one for all your spending. Each month starts fresh, and what you have left is kept in the history.",
+      "add": "Add budget",
+      "overall": "All spending",
+      "spentOf": "{spent} of {limit}",
+      "left": "{amount} left",
+      "over": "{amount} over",
+      "status": {
+        "ok": "On track",
+        "warning": "Close to the limit",
+        "over": "Over budget"
+      },
+      "ringLabel": "{percent}% of the budget used",
+      "actionsFor": "Actions for {name}",
+      "edit": "Edit",
+      "remove": "Remove",
+      "emptyTitle": "No budgets this month",
+      "emptyDescription": "Add a limit for a category, or for all your spending, to see how you're doing.",
+      "createTitle": "Add budget",
+      "editTitle": "Edit budget",
+      "dialogDescription": "A limit repeats every month from the month you are viewing.",
+      "scope": "Applies to",
+      "currency": "Currency",
+      "amount": "Monthly limit",
+      "fromMonth": "From {month} onwards. Earlier months keep their limit.",
+      "locked": "The category and currency can't be changed. Remove the budget and add a new one instead.",
+      "save": "Save",
+      "saving": "Saving…",
+      "create": "Add budget",
+      "creating": "Adding…",
+      "cancel": "Cancel",
+      "toastSaved": "Budget saved.",
+      "toastRemoved": "Budget removed.",
+      "errorSave": "Couldn't save the budget. Try again.",
+      "errorArchived": "That category is archived. Choose another.",
+      "errorLoad": "Couldn't load your budgets.",
+      "errorRemove": "Couldn't remove the budget. Try again.",
+      "removeTitle": "Remove this budget?",
+      "removeDescription": "It stops from {month} onwards. Earlier months keep it, so your history doesn't change.",
+      "historyTitle": "Leftover by month",
+      "historyDescription": "What each month allowed, what you spent and what was left."
     }
   }
 }

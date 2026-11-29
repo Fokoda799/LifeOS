@@ -21,3 +21,12 @@ export function Amount({
     </bdi>
   );
 }
+
+/**
+ * Formats an amount as plain text for use inside a translated sentence. The number is wrapped
+ * in left-to-right isolates so it reads correctly inside Arabic text too.
+ */
+export function useFormatAmount() {
+  const locale = useLocale();
+  return (minor: string, currency: string) => `⁦${formatMinor(minor, currency, locale)}⁩`;
+}
