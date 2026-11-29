@@ -433,6 +433,18 @@
       "summaryNet": "Net",
       "emptyPeriodTitle": "Nothing recorded this period",
       "emptyPeriodDescription": "Add a transaction, or switch to another month or all time."
+    },
+    "quickAdd": {
+      "title": "Quick add",
+      "description": "Record a transaction in a few taps.",
+      "shortcutHint": "Press N anywhere in Money to open this.",
+      "open": "Add transaction",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "otherDate": "Other date",
+      "addAnother": "Add another",
+      "add": "Add",
+      "adding": "Adding…"
     }
   }
 }

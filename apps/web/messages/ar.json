@@ -433,6 +433,18 @@
       "summaryNet": "الصافي",
       "emptyPeriodTitle": "لا شيء مسجّل في هذه الفترة",
       "emptyPeriodDescription": "أضف معاملة أو انتقل إلى شهر آخر أو إلى كل الوقت."
+    },
+    "quickAdd": {
+      "title": "إضافة سريعة",
+      "description": "سجّل معاملة بخطوات قليلة.",
+      "shortcutHint": "اضغط N في أي مكان داخل المال لفتحها.",
+      "open": "إضافة معاملة",
+      "today": "اليوم",
+      "yesterday": "أمس",
+      "otherDate": "تاريخ آخر",
+      "addAnother": "إضافة أخرى",
+      "add": "إضافة",
+      "adding": "جارٍ الإضافة…"
     }
   }
 }
