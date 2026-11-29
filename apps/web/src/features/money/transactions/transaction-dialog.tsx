@@ -34,6 +34,7 @@ import { CategoryBadge } from "@/features/money/categories/category-badge";
 import { useCategoryName } from "@/features/money/categories/use-categories";
 import { ApiRequestError } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { buildCreateInput, localDay } from "./transaction-helpers";
 import { useCreateTransaction, useUpdateTransaction } from "./use-transactions";
 
 const schema = z.object({
@@ -46,12 +47,6 @@ const schema = z.object({
   note: z.string().trim().max(200),
 });
 type Values = z.infer<typeof schema>;
-
-function today() {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 export function TransactionDialog({
   open,
@@ -136,7 +131,7 @@ function TransactionForm({
       accountId: transaction?.accountId ?? usableAccounts[0]?.id ?? "",
       toAccountId: transaction?.toAccountId ?? "",
       categoryId: transaction?.categoryId ?? "",
-      date: transaction?.date ?? today(),
+      date: transaction?.date ?? localDay(),
       note: transaction?.note ?? "",
     },
   });
@@ -213,28 +208,19 @@ function TransactionForm({
         },
         callbacks,
       );
-    } else if (values.type === "transfer") {
-      create.mutate(
-        {
-          type: "transfer",
-          amount: minor,
-          accountId: values.accountId,
-          toAccountId: values.toAccountId,
-          date: values.date,
-          note: values.note || undefined,
-        },
-        callbacks,
-      );
     } else {
       create.mutate(
-        {
-          type: values.type,
-          amount: minor,
-          accountId: values.accountId,
-          categoryId: values.categoryId,
-          date: values.date,
-          note: values.note || undefined,
-        },
+        buildCreateInput(
+          {
+            type: values.type,
+            accountId: values.accountId,
+            toAccountId: values.toAccountId,
+            categoryId: values.categoryId,
+            date: values.date,
+            note: values.note,
+          },
+          minor,
+        ),
         callbacks,
       );
     }

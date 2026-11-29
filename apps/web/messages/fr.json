@@ -433,6 +433,18 @@
       "summaryNet": "Net",
       "emptyPeriodTitle": "Rien d'enregistré sur cette période",
       "emptyPeriodDescription": "Ajoutez une transaction ou passez à un autre mois ou à tout l'historique."
+    },
+    "quickAdd": {
+      "title": "Ajout rapide",
+      "description": "Enregistrez une transaction en quelques gestes.",
+      "shortcutHint": "Appuyez sur N n'importe où dans Argent pour l'ouvrir.",
+      "open": "Ajouter une transaction",
+      "today": "Aujourd'hui",
+      "yesterday": "Hier",
+      "otherDate": "Autre date",
+      "addAnother": "En ajouter une autre",
+      "add": "Ajouter",
+      "adding": "Ajout…"
     }
   }
 }
