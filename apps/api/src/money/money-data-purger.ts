@@ -5,6 +5,7 @@ import {
 } from '../users/tools/tool-data';
 import { AccountsService } from './accounts/accounts.service';
 import { CategoriesService } from './categories/categories.service';
+import { BudgetsService } from './budgets/budgets.service';
 import { TransactionsService } from './transactions/transactions.service';
 
 @Injectable()
@@ -16,6 +17,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly accounts: AccountsService,
     private readonly categories: CategoriesService,
     private readonly transactions: TransactionsService,
+    private readonly budgets: BudgetsService,
   ) {}
 
   onModuleInit() {
@@ -26,6 +28,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
   async purge(userId: string) {
     // Children first: transactions reference both accounts and categories.
     await this.transactions.removeAllForUser(userId);
+    await this.budgets.removeAllForUser(userId);
     await this.categories.removeAllForUser(userId);
     await this.accounts.removeAllForUser(userId);
   }

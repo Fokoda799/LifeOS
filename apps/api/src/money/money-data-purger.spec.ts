@@ -15,12 +15,14 @@ describe('MoneyDataPurger', () => {
       step('accounts') as never,
       step('categories') as never,
       step('transactions') as never,
+      step('budgets') as never,
     );
     purger.onModuleInit();
     expect(registry.register).toHaveBeenCalledWith(purger);
 
     await purger.purge('u1');
     expect(order[0]).toBe('transactions');
-    expect(order).toHaveLength(3);
+    expect(order).toHaveLength(4);
+    expect(order.indexOf('budgets')).toBeLessThan(order.indexOf('categories'));
   });
 });

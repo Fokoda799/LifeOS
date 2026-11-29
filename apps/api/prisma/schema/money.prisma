@@ -46,6 +46,7 @@ model Category {
   updatedAt  DateTime     @updatedAt
 
   transactions Transaction[]
+  budgets      Budget[]
 
   // Postgres treats NULLs as distinct, so custom categories (systemKey null) are unaffected.
   @@unique([userId, systemKey])
@@ -82,9 +83,35 @@ model Transaction {
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
 
+
   @@index([userId, date(sort: Desc)])
   @@index([accountId])
   @@index([toAccountId])
   @@index([categoryId])
   @@map("transactions")
+}
+
+
+/// A monthly spending limit, kept as a timeline: the limit for a month is the latest row
+/// whose startsOn is on or before it. amount 0 ends the budget from that month on.
+model Budget {
+  id         String    @id @default(cuid())
+  /// Plain id: tools never relate to User.
+  userId     String
+  /// null = the overall limit for all spending.
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  /// categoryId, or "overall". Non-null so one limit per month stays unique in the database.
+  scopeKey   String
+  currency   String
+  /// Minor units per month. 0 means "no budget from this month".
+  amount     BigInt
+  /// First day of the first month this limit applies from.
+  startsOn   DateTime  @db.Date
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([userId, scopeKey, currency, startsOn])
+  @@index([userId, startsOn])
+  @@map("budgets")
 }
