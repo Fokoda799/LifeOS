@@ -35,3 +35,13 @@ export function monthLabel(month: string, locale: string): string {
     timeZone: "UTC",
   }).format(new Date(Date.UTC(year, m - 1, 1)));
 }
+
+/** "5 Dec 2026" in the viewer's language. `day` is "YYYY-MM-DD". */
+export function dayLabel(day: string, locale: string): string {
+  return new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(`${day}T00:00:00Z`));
+}

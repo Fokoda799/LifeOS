@@ -31,6 +31,7 @@ function setup() {
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     transaction: { count: vi.fn().mockResolvedValue(0) },
+    recurringTransaction: { count: vi.fn().mockResolvedValue(0) },
   };
   return { prisma, service: new CategoriesService(prisma as never) };
 }
@@ -176,6 +177,16 @@ describe('CategoriesService', () => {
       id: 'c1',
       userId: 'u1',
     });
+  });
+
+  it('refuses to delete a category that a recurring rule uses', async () => {
+    const { prisma, service } = setup();
+    prisma.category.findFirst.mockResolvedValue(row());
+    prisma.recurringTransaction.count.mockResolvedValueOnce(1);
+    await expect(service.remove('u1', 'c1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(prisma.category.deleteMany).not.toHaveBeenCalled();
   });
 
   it('refuses to delete a category that has transactions', async () => {

@@ -3,11 +3,12 @@
 import { sumByCurrency } from "@lifeos/shared";
 import { ArrowRight, Wallet } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { useAccounts } from "@/features/money/accounts/use-accounts";
 import { useBudgets } from "@/features/money/budgets/use-budgets";
 import { useCategories } from "@/features/money/categories/use-categories";
+import { useRunDueRecurring } from "@/features/money/recurring/use-recurring";
 import { Amount } from "@/features/money/shared/amount";
 import {
   currentPeriod,
@@ -70,6 +71,10 @@ export function DashboardView() {
   const spending = useSpendingBreakdown(filters);
   const budgets = useBudgets(month);
   const recent = useRecentTransactions(5);
+
+  // Create recurring transactions that came due since the last visit.
+  const { mutate: runDue } = useRunDueRecurring();
+  useEffect(() => runDue(), [runDue]);
 
   const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
   const active = useMemo(() => accounts.filter((a) => a.archivedAt === null), [accounts]);

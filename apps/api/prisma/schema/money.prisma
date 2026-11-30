@@ -21,6 +21,8 @@ model Account {
 
   transactions      Transaction[] @relation("TransactionAccount")
   incomingTransfers Transaction[] @relation("TransactionToAccount")
+  recurring RecurringTransaction[] @relation("RecurringAccount")
+  incomingRecurring RecurringTransaction[] @relation("RecurringToAccount")
 
   @@index([userId, archivedAt])
   @@map("accounts")
@@ -47,6 +49,7 @@ model Category {
 
   transactions Transaction[]
   budgets      Budget[]
+  recurring RecurringTransaction[]
 
   // Postgres treats NULLs as distinct, so custom categories (systemKey null) are unaffected.
   @@unique([userId, systemKey])
@@ -114,4 +117,46 @@ model Budget {
   @@unique([userId, scopeKey, currency, startsOn])
   @@index([userId, startsOn])
   @@map("budgets")
+}
+
+enum RecurrenceFrequency {
+  weekly
+  monthly
+  yearly
+}
+
+model RecurringTransaction {
+  id          String              @id @default(cuid())
+  /// Plain id: tools never relate to User.
+  userId      String
+  type        TransactionType
+  /// Minor units, always greater than zero.
+  amount      BigInt
+  currency    String
+  accountId   String
+  account     Account             @relation("RecurringAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  toAccountId String?
+  toAccount   Account?            @relation("RecurringToAccount", fields: [toAccountId], references: [id], onDelete: Restrict)
+  categoryId  String?
+  category    Category?           @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  note        String?
+  frequency   RecurrenceFrequency
+  /// Every N weeks, months or years.
+  interval    Int                 @default(1)
+  startsOn    DateTime            @db.Date
+  endsOn      DateTime?           @db.Date
+  /// Occurrences created so far. The next one is number runCount, counted from startsOn.
+  runCount    Int                 @default(0)
+  /// Null once the series has ended.
+  nextRunOn   DateTime?           @db.Date
+  paused      Boolean             @default(false)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([userId, nextRunOn])
+  @@index([nextRunOn])
+  @@index([accountId])
+  @@index([toAccountId])
+  @@index([categoryId])
+  @@map("recurring_transactions")
 }

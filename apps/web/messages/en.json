@@ -152,7 +152,8 @@
     "budgets": "Budgets",
     "goals": "Goals",
     "reports": "Reports",
-    "tools": "Tools"
+    "tools": "Tools",
+    "recurring": "Recurring"
   },
   "Shell": {
     "mainDashboard": "Main dashboard",
@@ -508,6 +509,65 @@
       "recentTitle": "Recent",
       "seeAll": "See all",
       "recentEmpty": "No transactions yet. Use the + button to add one."
+    },
+    "recurring": {
+      "description": "Rent, salary, subscriptions: set it once and the transactions are created for you on the right day.",
+      "add": "Add recurring",
+      "emptyTitle": "Nothing recurring yet",
+      "emptyDescription": "Add rent, a salary or a subscription and it will be recorded automatically.",
+      "needAccount": "Add an account first, then you can set up recurring transactions.",
+      "groups": {
+        "active": "Active",
+        "paused": "Paused",
+        "ended": "Ended"
+      },
+      "every": {
+        "weekly": "{interval, plural, one {Every week} other {Every # weeks}}",
+        "monthly": "{interval, plural, one {Every month} other {Every # months}}",
+        "yearly": "{interval, plural, one {Every year} other {Every # years}}"
+      },
+      "units": {
+        "weekly": "Weeks",
+        "monthly": "Months",
+        "yearly": "Years"
+      },
+      "next": "Next: {date}",
+      "statusPaused": "Paused",
+      "statusEnded": "Ended",
+      "startedOn": "Started {date}",
+      "onHold": "On hold: its account or category is archived. Restore it to continue.",
+      "actionsFor": "Actions for {name}",
+      "edit": "Edit",
+      "pause": "Pause",
+      "resume": "Resume",
+      "delete": "Delete",
+      "createTitle": "Add recurring transaction",
+      "editTitle": "Edit recurring transaction",
+      "dialogDescription": "Transactions are created automatically, one for each date.",
+      "scheduleLocked": "The type and schedule can't be changed. Delete this and add a new one instead.",
+      "repeats": "Repeats",
+      "everyN": "Every how many",
+      "startsOn": "Starts on",
+      "endsOn": "Ends on (optional)",
+      "endsOnHint": "Leave empty to repeat until you stop it.",
+      "save": "Save",
+      "saving": "Saving…",
+      "create": "Add",
+      "creating": "Adding…",
+      "cancel": "Cancel",
+      "toastCreated": "Recurring transaction added.",
+      "toastSaved": "Changes saved.",
+      "toastPaused": "Paused.",
+      "toastResumed": "Resumed. Missed dates are skipped.",
+      "toastDeleted": "Recurring transaction deleted.",
+      "errorLoad": "Couldn't load your recurring transactions.",
+      "errorSave": "Couldn't save. Try again.",
+      "errorArchived": "That account or category is archived. Choose another.",
+      "errorDelete": "Couldn't delete. Try again.",
+      "errorEndBeforeStart": "The end date can't be before the start date.",
+      "errorInterval": "Enter a number from 1 to {max}.",
+      "deleteTitle": "Delete this recurring transaction?",
+      "deleteDescription": "No new transactions will be created. The ones already created stay."
     }
   }
 }

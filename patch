@@ -1,959 +1,2371 @@
-diff --git a/apps/api/src/money/budgets/budget-progress.spec.ts b/apps/api/src/money/budgets/budget-progress.spec.ts
-index b63fe52..06947c0 100644
---- a/apps/api/src/money/budgets/budget-progress.spec.ts
-+++ b/apps/api/src/money/budgets/budget-progress.spec.ts
-@@ -3,11 +3,26 @@ import { budgetProgress } from '@lifeos/shared';
- describe('budgetProgress', () => {
-   it('is ok below 80%, warning from 80% up to the limit, over past it', () => {
-     expect(budgetProgress('0', '100000')).toEqual({ percent: 0, tone: 'ok' });
--    expect(budgetProgress('79999', '100000')).toEqual({ percent: 79, tone: 'ok' });
--    expect(budgetProgress('80000', '100000')).toEqual({ percent: 80, tone: 'warning' });
--    expect(budgetProgress('100000', '100000')).toEqual({ percent: 100, tone: 'warning' });
--    expect(budgetProgress('100001', '100000')).toEqual({ percent: 100, tone: 'over' });
--    expect(budgetProgress('250000', '100000')).toEqual({ percent: 250, tone: 'over' });
-+    expect(budgetProgress('79999', '100000')).toEqual({
-+      percent: 79,
-+      tone: 'ok',
-+    });
-+    expect(budgetProgress('80000', '100000')).toEqual({
-+      percent: 80,
-+      tone: 'warning',
-+    });
-+    expect(budgetProgress('100000', '100000')).toEqual({
-+      percent: 100,
-+      tone: 'warning',
-+    });
-+    expect(budgetProgress('100001', '100000')).toEqual({
-+      percent: 100,
-+      tone: 'over',
-+    });
-+    expect(budgetProgress('250000', '100000')).toEqual({
-+      percent: 250,
-+      tone: 'over',
-+    });
+diff --git a/apps/api/src/money/accounts/accounts.service.spec.ts b/apps/api/src/money/accounts/accounts.service.spec.ts
+index f7fafb8..e490bc5 100644
+--- a/apps/api/src/money/accounts/accounts.service.spec.ts
++++ b/apps/api/src/money/accounts/accounts.service.spec.ts
+@@ -22,6 +22,7 @@ function setup() {
+       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+       deleteMany: vi.fn(),
+     },
++    recurringTransaction: { count: vi.fn().mockResolvedValue(0) },
+     transaction: {
+       count: vi.fn().mockResolvedValue(0),
+       groupBy: vi.fn().mockResolvedValue([]),
+@@ -126,6 +127,19 @@ describe('AccountsService', () => {
+     );
    });
  
-   it('never divides by a missing limit', () => {
-@@ -15,6 +30,8 @@ describe('budgetProgress', () => {
-   });
- 
-   it('is exact for amounts above 2^53', () => {
--    expect(budgetProgress('9007199254740993', '9007199254740993').tone).toBe('warning');
-+    expect(budgetProgress('9007199254740993', '9007199254740993').tone).toBe(
-+      'warning',
++  it('refuses to delete an account that a recurring rule uses', async () => {
++    const { prisma, service } = setup();
++    prisma.recurringTransaction.count.mockResolvedValueOnce(1);
++    await expect(service.remove('u1', 'c1')).rejects.toBeInstanceOf(
++      ConflictException,
 +    );
-   });
- });
-diff --git a/apps/api/src/money/transactions/summary.spec.ts b/apps/api/src/money/transactions/summary.spec.ts
-index 713df04..50b7a49 100644
---- a/apps/api/src/money/transactions/summary.spec.ts
-+++ b/apps/api/src/money/transactions/summary.spec.ts
-@@ -1,4 +1,4 @@
--import { summarize } from './summary';
-+import { breakdown, summarize } from './summary';
- 
- describe('summarize', () => {
-   it('totals income, expense and net per currency, sorted by currency', () => {
-@@ -28,3 +28,32 @@ describe('summarize', () => {
-     ).toBe('9007199254740993');
-   });
- });
++    expect(prisma.recurringTransaction.count.mock.calls[0][0].where).toEqual({
++      userId: 'u1',
++      OR: [{ accountId: 'c1' }, { toAccountId: 'c1' }],
++    });
++    expect(prisma.account.deleteMany).not.toHaveBeenCalled();
++  });
 +
-+describe('breakdown', () => {
-+  it('sorts by currency, then largest first, and keeps uncategorized', () => {
-+    expect(
-+      breakdown([
-+        { categoryId: 'a', currency: 'MAD', sum: 100n },
-+        { categoryId: null, currency: 'MAD', sum: 900n },
-+        { categoryId: 'b', currency: 'EUR', sum: 5n },
-+        { categoryId: 'c', currency: 'MAD', sum: 400n },
-+      ]),
-+    ).toEqual([
-+      { categoryId: 'b', currency: 'EUR', total: '5' },
-+      { categoryId: null, currency: 'MAD', total: '900' },
-+      { categoryId: 'c', currency: 'MAD', total: '400' },
-+      { categoryId: 'a', currency: 'MAD', total: '100' },
+   it('refuses to delete an account that has transactions', async () => {
+     const { prisma, service } = setup();
+     prisma.transaction.count.mockResolvedValueOnce(3);
+diff --git a/apps/api/src/money/accounts/accounts.service.ts b/apps/api/src/money/accounts/accounts.service.ts
+index 1828d52..acf8488 100644
+--- a/apps/api/src/money/accounts/accounts.service.ts
++++ b/apps/api/src/money/accounts/accounts.service.ts
+@@ -98,6 +98,14 @@ export class AccountsService {
+         'This account has transactions. Archive it instead.',
+       );
+     }
++    const rules = await this.prisma.recurringTransaction.count({
++      where: { userId, OR: [{ accountId: id }, { toAccountId: id }] },
++    });
++    if (rules > 0) {
++      throw new ConflictException(
++        'This account has recurring transactions. Archive it instead.',
++      );
++    }
+     const { count } = await this.prisma.account.deleteMany({
+       where: { id, userId },
+     });
+diff --git a/apps/api/src/money/categories/categories.service.spec.ts b/apps/api/src/money/categories/categories.service.spec.ts
+index 0a7cbf4..cfb0a76 100644
+--- a/apps/api/src/money/categories/categories.service.spec.ts
++++ b/apps/api/src/money/categories/categories.service.spec.ts
+@@ -31,6 +31,7 @@ function setup() {
+       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+     },
+     transaction: { count: vi.fn().mockResolvedValue(0) },
++    recurringTransaction: { count: vi.fn().mockResolvedValue(0) },
+   };
+   return { prisma, service: new CategoriesService(prisma as never) };
+ }
+@@ -178,6 +179,16 @@ describe('CategoriesService', () => {
+     });
+   });
+ 
++  it('refuses to delete a category that a recurring rule uses', async () => {
++    const { prisma, service } = setup();
++    prisma.category.findFirst.mockResolvedValue(row());
++    prisma.recurringTransaction.count.mockResolvedValueOnce(1);
++    await expect(service.remove('u1', 'c1')).rejects.toBeInstanceOf(
++      ConflictException,
++    );
++    expect(prisma.category.deleteMany).not.toHaveBeenCalled();
++  });
++
+   it('refuses to delete a category that has transactions', async () => {
+     const { prisma, service } = setup();
+     prisma.category.findFirst.mockResolvedValue(row());
+diff --git a/apps/api/src/money/categories/categories.service.ts b/apps/api/src/money/categories/categories.service.ts
+index 42b4c16..43a30b0 100644
+--- a/apps/api/src/money/categories/categories.service.ts
++++ b/apps/api/src/money/categories/categories.service.ts
+@@ -85,6 +85,14 @@ export class CategoriesService {
+         'This category has transactions. Archive it instead.',
+       );
+     }
++    const rules = await this.prisma.recurringTransaction.count({
++      where: { userId, categoryId: id },
++    });
++    if (rules > 0) {
++      throw new ConflictException(
++        'This category has recurring transactions. Archive it instead.',
++      );
++    }
+     await this.prisma.category.deleteMany({ where: { id, userId } });
+   }
+ 
+diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
+index 989a202..1075f2d 100644
+--- a/apps/api/src/money/money-data-purger.spec.ts
++++ b/apps/api/src/money/money-data-purger.spec.ts
+@@ -16,13 +16,17 @@ describe('MoneyDataPurger', () => {
+       step('categories') as never,
+       step('transactions') as never,
+       step('budgets') as never,
++      step('recurring') as never,
+     );
+     purger.onModuleInit();
+     expect(registry.register).toHaveBeenCalledWith(purger);
+ 
+     await purger.purge('u1');
+-    expect(order[0]).toBe('transactions');
+-    expect(order).toHaveLength(4);
++    expect(order).toHaveLength(5);
++    expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
++    expect(order.indexOf('transactions')).toBeLessThan(
++      order.indexOf('accounts'),
++    );
+     expect(order.indexOf('budgets')).toBeLessThan(order.indexOf('categories'));
+   });
+ });
+diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
+index 3746783..906d8c2 100644
+--- a/apps/api/src/money/money-data-purger.ts
++++ b/apps/api/src/money/money-data-purger.ts
+@@ -6,6 +6,7 @@ import {
+ import { AccountsService } from './accounts/accounts.service';
+ import { CategoriesService } from './categories/categories.service';
+ import { BudgetsService } from './budgets/budgets.service';
++import { RecurringService } from './recurring/recurring.service';
+ import { TransactionsService } from './transactions/transactions.service';
+ 
+ @Injectable()
+@@ -18,6 +19,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+     private readonly categories: CategoriesService,
+     private readonly transactions: TransactionsService,
+     private readonly budgets: BudgetsService,
++    private readonly recurring: RecurringService,
+   ) {}
+ 
+   onModuleInit() {
+@@ -26,7 +28,8 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+ 
+   /** Erases everything the user stored in Money. New Money tables go here (children first). */
+   async purge(userId: string) {
+-    // Children first: transactions reference both accounts and categories.
++    // Children first: transactions and recurring rules reference both accounts and categories.
++    await this.recurring.removeAllForUser(userId);
+     await this.transactions.removeAllForUser(userId);
+     await this.budgets.removeAllForUser(userId);
+     await this.categories.removeAllForUser(userId);
+diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
+index 848c1fd..9442c6c 100644
+--- a/apps/api/src/money/money.module.ts
++++ b/apps/api/src/money/money.module.ts
+@@ -7,6 +7,9 @@ import { BudgetsService } from './budgets/budgets.service';
+ import { MoneyDataPurger } from './money-data-purger';
+ import { CategoriesController } from './categories/categories.controller';
+ import { CategoriesService } from './categories/categories.service';
++import { RecurringController } from './recurring/recurring.controller';
++import { RecurringScheduler } from './recurring/recurring.scheduler';
++import { RecurringService } from './recurring/recurring.service';
+ import { TransactionsController } from './transactions/transactions.controller';
+ import { TransactionsService } from './transactions/transactions.service';
+ 
+@@ -17,6 +20,7 @@ import { TransactionsService } from './transactions/transactions.service';
+     CategoriesController,
+     TransactionsController,
+     BudgetsController,
++    RecurringController,
+   ],
+   providers: [
+     AccountsService,
+@@ -24,6 +28,8 @@ import { TransactionsService } from './transactions/transactions.service';
+     CategoriesService,
+     TransactionsService,
+     BudgetsService,
++    RecurringService,
++    RecurringScheduler,
+   ],
+ })
+ export class MoneyModule {}
+diff --git a/apps/api/src/money/recurring/recurring-schedule.spec.ts b/apps/api/src/money/recurring/recurring-schedule.spec.ts
+new file mode 100644
+index 0000000..9d2a256
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring-schedule.spec.ts
+@@ -0,0 +1,102 @@
++import {
++  dueOccurrences,
++  nextOccurrence,
++  occurrenceDate,
++  skipBefore,
++  type Schedule,
++} from './recurring-schedule';
++
++const monthly = (over: Partial<Schedule> = {}): Schedule => ({
++  startsOn: '2026-01-31',
++  endsOn: null,
++  frequency: 'monthly',
++  interval: 1,
++  runCount: 0,
++  ...over,
++});
++
++describe('occurrenceDate', () => {
++  it('clamps the day in short months without drifting', () => {
++    const dates = [0, 1, 2, 3].map((i) =>
++      occurrenceDate('2026-01-31', 'monthly', 1, i),
++    );
++    expect(dates).toEqual([
++      '2026-01-31',
++      '2026-02-28',
++      '2026-03-31',
++      '2026-04-30',
 +    ]);
 +  });
 +
-+  it('drops empty sums and stays exact above 2^53', () => {
-+    expect(breakdown([{ categoryId: 'a', currency: 'MAD', sum: 0n }])).toEqual(
-+      [],
-+    );
-+    expect(
-+      breakdown([
-+        { categoryId: 'a', currency: 'MAD', sum: 9_007_199_254_740_993n },
-+      ])[0].total,
-+    ).toBe('9007199254740993');
++  it('handles weekly, every-N and year changes', () => {
++    expect(occurrenceDate('2026-12-28', 'weekly', 1, 1)).toBe('2027-01-04');
++    expect(occurrenceDate('2026-12-28', 'weekly', 2, 2)).toBe('2027-01-25');
++    expect(occurrenceDate('2026-11-15', 'monthly', 3, 2)).toBe('2027-05-15');
++    expect(occurrenceDate('2026-11-15', 'monthly', 1, 2)).toBe('2027-01-15');
++  });
++
++  it('moves a 29 February to 28 February in non-leap years', () => {
++    expect(occurrenceDate('2028-02-29', 'yearly', 1, 1)).toBe('2029-02-28');
++    expect(occurrenceDate('2028-02-29', 'yearly', 1, 4)).toBe('2032-02-29');
 +  });
 +});
-diff --git a/apps/api/src/money/transactions/summary.ts b/apps/api/src/money/transactions/summary.ts
-index 13cf085..5a088ba 100644
---- a/apps/api/src/money/transactions/summary.ts
-+++ b/apps/api/src/money/transactions/summary.ts
-@@ -1,4 +1,4 @@
--import type { TransactionsSummary } from '@lifeos/shared';
-+import type { SpendingBreakdown, TransactionsSummary } from '@lifeos/shared';
- 
- export type SumRow = {
-   currency: string;
-@@ -24,3 +24,29 @@ export function summarize(rows: SumRow[]): TransactionsSummary['totals'] {
-       net: (t.income - t.expense).toString(),
-     }));
- }
 +
-+export type CategorySumRow = {
-+  categoryId: string | null;
-+  currency: string;
-+  sum: bigint;
++describe('nextOccurrence', () => {
++  it('is null once past the end date', () => {
++    expect(nextOccurrence(monthly({ endsOn: '2026-01-31' }))).toBe(
++      '2026-01-31',
++    );
++    expect(nextOccurrence(monthly({ endsOn: '2026-01-31', runCount: 1 }))).toBe(
++      null,
++    );
++  });
++});
++
++describe('dueOccurrences', () => {
++  it('creates nothing before the first date', () => {
++    expect(dueOccurrences(monthly(), '2026-01-30')).toEqual({
++      dates: [],
++      nextRunOn: '2026-01-31',
++    });
++  });
++
++  it('includes today and catches up on missed months, oldest first', () => {
++    expect(dueOccurrences(monthly(), '2026-03-31')).toEqual({
++      dates: ['2026-01-31', '2026-02-28', '2026-03-31'],
++      nextRunOn: '2026-04-30',
++    });
++  });
++
++  it('resumes from the run count', () => {
++    expect(
++      dueOccurrences(monthly({ runCount: 2 }), '2026-03-31').dates,
++    ).toEqual(['2026-03-31']);
++  });
++
++  it('stops at the end date and reports the series as ended', () => {
++    expect(
++      dueOccurrences(monthly({ endsOn: '2026-02-28' }), '2026-12-31'),
++    ).toEqual({ dates: ['2026-01-31', '2026-02-28'], nextRunOn: null });
++  });
++
++  it('caps one run and leaves the rest due', () => {
++    const result = dueOccurrences(
++      { ...monthly(), frequency: 'weekly', startsOn: '2020-01-01' },
++      '2026-12-31',
++      5,
++    );
++    expect(result.dates).toHaveLength(5);
++    expect(result.nextRunOn).toBe('2020-02-05');
++  });
++});
++
++describe('skipBefore', () => {
++  it('skips everything before today but keeps today', () => {
++    expect(skipBefore(monthly({ startsOn: '2026-01-15' }), '2026-04-15')).toBe(
++      3,
++    );
++    expect(skipBefore(monthly({ startsOn: '2026-01-15' }), '2026-04-16')).toBe(
++      4,
++    );
++  });
++});
+diff --git a/apps/api/src/money/recurring/recurring-schedule.ts b/apps/api/src/money/recurring/recurring-schedule.ts
+new file mode 100644
+index 0000000..083b402
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring-schedule.ts
+@@ -0,0 +1,77 @@
++import type { RecurrenceFrequency } from '@lifeos/shared';
++
++export type Schedule = {
++  /** YYYY-MM-DD */
++  startsOn: string;
++  endsOn: string | null;
++  frequency: RecurrenceFrequency;
++  interval: number;
++  /** How many occurrences have been created already. */
++  runCount: number;
 +};
 +
-+/** Expense totals per category, grouped by currency (A to Z), largest first within each. */
-+export function breakdown(rows: CategorySumRow[]): SpendingBreakdown['items'] {
-+  return rows
-+    .filter((r) => r.sum > 0n)
-+    .sort((a, b) =>
-+      a.currency !== b.currency
-+        ? a.currency.localeCompare(b.currency)
-+        : a.sum === b.sum
-+          ? 0
-+          : a.sum > b.sum
-+            ? -1
-+            : 1,
-+    )
-+    .map((r) => ({
-+      categoryId: r.categoryId,
-+      currency: r.currency,
-+      total: r.sum.toString(),
-+    }));
++/** One catch-up run never creates more than this many per rule (a year of daily-ish rules). */
++export const MAX_CATCH_UP = 366;
++
++const iso = (d: Date) => d.toISOString().slice(0, 10);
++
++/**
++ * The date of occurrence number `index` (0 is `startsOn`). Always computed from the start date,
++ * never from the previous occurrence, so a rule on the 31st goes 31 Jan, 28 Feb, 31 Mar.
++ */
++export function occurrenceDate(
++  startsOn: string,
++  frequency: RecurrenceFrequency,
++  interval: number,
++  index: number,
++): string {
++  const [y, m, d] = startsOn.split('-').map(Number);
++  if (frequency === 'weekly') {
++    return iso(new Date(Date.UTC(y, m - 1, d + index * interval * 7)));
++  }
++  const months = index * interval * (frequency === 'yearly' ? 12 : 1);
++  const total = m - 1 + months;
++  const year = y + Math.floor(total / 12);
++  const month = ((total % 12) + 12) % 12;
++  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
++  return iso(new Date(Date.UTC(year, month, Math.min(d, lastDay))));
 +}
-diff --git a/apps/api/src/money/transactions/transactions.controller.ts b/apps/api/src/money/transactions/transactions.controller.ts
-index 78313f1..228b479 100644
---- a/apps/api/src/money/transactions/transactions.controller.ts
-+++ b/apps/api/src/money/transactions/transactions.controller.ts
-@@ -19,6 +19,7 @@ import {
-   createTransactionSchema,
-   listTransactionsQuerySchema,
-   transactionFiltersSchema,
-+  spendingBreakdownSchema,
-   transactionsSummarySchema,
-   type TransactionFilters,
-   transactionIdSchema,
-@@ -96,6 +97,22 @@ export class TransactionsController {
-     return this.transactions.summary(user.id, query);
-   }
- 
-+  @Get('spending')
-+  @ApiQuery({ name: 'accountId', required: false })
-+  @ApiQuery({ name: 'categoryId', required: false })
-+  @ApiQuery({ name: 'from', required: false, description: 'YYYY-MM-DD' })
-+  @ApiQuery({ name: 'to', required: false, description: 'YYYY-MM-DD' })
-+  @ApiQuery({ name: 'q', required: false, description: 'Search the note' })
-+  @ZodResponse(200, spendingBreakdownSchema)
-+  @ApiErrors(400, 401, 403)
-+  spending(
-+    @CurrentUser() user: { id: string },
-+    @Query(new ZodValidationPipe(transactionFiltersSchema))
-+    query: TransactionFilters,
++
++/** The next occurrence to create, or null when the series has ended. */
++export function nextOccurrence(s: Schedule): string | null {
++  const date = occurrenceDate(s.startsOn, s.frequency, s.interval, s.runCount);
++  return s.endsOn && date > s.endsOn ? null : date;
++}
++
++/** Every occurrence due on or before `today` (oldest first), and what comes after them. */
++export function dueOccurrences(
++  s: Schedule,
++  today: string,
++  cap = MAX_CATCH_UP,
++): { dates: string[]; nextRunOn: string | null } {
++  const dates: string[] = [];
++  let index = s.runCount;
++  while (dates.length < cap) {
++    const date = occurrenceDate(s.startsOn, s.frequency, s.interval, index);
++    if (s.endsOn && date > s.endsOn) return { dates, nextRunOn: null };
++    if (date > today) return { dates, nextRunOn: date };
++    dates.push(date);
++    index += 1;
++  }
++  // Hit the cap: whatever is next stays due for the following run.
++  return { dates, nextRunOn: nextOccurrence({ ...s, runCount: index }) };
++}
++
++/** The run count after skipping every occurrence before `today`. Used when a rule is resumed. */
++export function skipBefore(s: Schedule, today: string, limit = 10_000): number {
++  let index = s.runCount;
++  while (
++    index - s.runCount < limit &&
++    occurrenceDate(s.startsOn, s.frequency, s.interval, index) < today
 +  ) {
-+    return this.transactions.spending(user.id, query);
++    index += 1;
++  }
++  return index;
++}
++
++export const todayUtc = (now = new Date()) => iso(now);
+diff --git a/apps/api/src/money/recurring/recurring.controller.ts b/apps/api/src/money/recurring/recurring.controller.ts
+new file mode 100644
+index 0000000..f780f27
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring.controller.ts
+@@ -0,0 +1,88 @@
++import {
++  Body,
++  Controller,
++  Delete,
++  Get,
++  HttpCode,
++  Param,
++  Patch,
++  Post,
++} from '@nestjs/common';
++import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
++import {
++  createRecurringSchema,
++  recurringIdSchema,
++  recurringListSchema,
++  recurringSchema,
++  runRecurringResultSchema,
++  updateRecurringSchema,
++  type CreateRecurringInput,
++  type UpdateRecurringInput,
++} from '@lifeos/shared';
++import { CurrentUser } from '../../auth/current-user.decorator';
++import { ApiErrors, ZodBody, ZodResponse } from '../../common/openapi';
++import { ZodValidationPipe } from '../../common/zod-validation.pipe';
++import { RequireTool } from '../../users/tools/tool-access';
++import { RecurringService } from './recurring.service';
++
++const idPipe = new ZodValidationPipe(recurringIdSchema);
++
++@ApiTags('money')
++@ApiBearerAuth()
++@ApiCookieAuth('access_token')
++@RequireTool('money')
++@Controller('money/recurring')
++export class RecurringController {
++  constructor(private readonly recurring: RecurringService) {}
++
++  @Get()
++  @ZodResponse(200, recurringListSchema)
++  @ApiErrors(401, 403)
++  list(@CurrentUser() user: { id: string }) {
++    return this.recurring.list(user.id);
 +  }
 +
-   @Post()
-   @ZodBody(createTransactionSchema)
-   @ZodResponse(201, transactionSchema)
++  /** Creates anything that is due now. The app calls it on open so nothing waits for the daily job. */
++  @Post('run')
++  @HttpCode(200)
++  @ZodResponse(200, runRecurringResultSchema)
++  @ApiErrors(401, 403)
++  async run(@CurrentUser() user: { id: string }) {
++    return { created: await this.recurring.runDue(user.id) };
++  }
++
++  @Post()
++  @ZodBody(createRecurringSchema)
++  @ZodResponse(201, recurringSchema)
++  @ApiErrors(400, 401, 403, 404, 409)
++  create(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(createRecurringSchema))
++    body: CreateRecurringInput,
++  ) {
++    return this.recurring.create(user.id, body);
++  }
++
++  @Patch(':id')
++  @ZodBody(updateRecurringSchema)
++  @ZodResponse(200, recurringSchema)
++  @ApiErrors(400, 401, 403, 404, 409)
++  update(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Body(new ZodValidationPipe(updateRecurringSchema))
++    body: UpdateRecurringInput,
++  ) {
++    return this.recurring.update(user.id, id, body);
++  }
++
++  @Delete(':id')
++  @HttpCode(204)
++  @ApiErrors(401, 403, 404)
++  async remove(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++  ) {
++    await this.recurring.remove(user.id, id);
++  }
++}
+diff --git a/apps/api/src/money/recurring/recurring.mapper.ts b/apps/api/src/money/recurring/recurring.mapper.ts
+new file mode 100644
+index 0000000..963f7c7
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring.mapper.ts
+@@ -0,0 +1,47 @@
++import type {
++  Recurring,
++  RecurrenceFrequency,
++  TransactionType,
++} from '@lifeos/shared';
++
++export type RecurringRow = {
++  id: string;
++  type: TransactionType;
++  amount: bigint;
++  currency: string;
++  accountId: string;
++  toAccountId: string | null;
++  categoryId: string | null;
++  note: string | null;
++  frequency: RecurrenceFrequency;
++  interval: number;
++  startsOn: Date;
++  endsOn: Date | null;
++  runCount: number;
++  nextRunOn: Date | null;
++  paused: boolean;
++  createdAt: Date;
++};
++
++const day = (d: Date) => d.toISOString().slice(0, 10);
++
++/** Dates are calendar days stored at UTC midnight. BigInt in, strings out. */
++export function toRecurringDto(row: RecurringRow): Recurring {
++  return {
++    id: row.id,
++    type: row.type,
++    amount: row.amount.toString(),
++    currency: row.currency,
++    accountId: row.accountId,
++    toAccountId: row.toAccountId,
++    categoryId: row.categoryId,
++    note: row.note,
++    frequency: row.frequency,
++    interval: row.interval,
++    startsOn: day(row.startsOn),
++    endsOn: row.endsOn ? day(row.endsOn) : null,
++    nextRunOn: row.nextRunOn ? day(row.nextRunOn) : null,
++    paused: row.paused,
++    createdAt: row.createdAt.toISOString(),
++  };
++}
+diff --git a/apps/api/src/money/recurring/recurring.scheduler.ts b/apps/api/src/money/recurring/recurring.scheduler.ts
+new file mode 100644
+index 0000000..fa16d9f
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring.scheduler.ts
+@@ -0,0 +1,19 @@
++import { Injectable, Logger } from '@nestjs/common';
++import { Cron } from '@nestjs/schedule';
++import { RecurringService } from './recurring.service';
++
++@Injectable()
++export class RecurringScheduler {
++  private readonly logger = new Logger(RecurringScheduler.name);
++
++  constructor(private readonly recurring: RecurringService) {}
++
++  // Every day at 00:05 UTC. Opening the app also catches up (see POST /money/recurring/run).
++  @Cron('5 0 * * *', { name: 'recurring-transactions', timeZone: 'UTC' })
++  async handleCron() {
++    const created = await this.recurring.runAllDue();
++    if (created > 0) {
++      this.logger.log(`Created ${created} recurring transaction(s)`);
++    }
++  }
++}
+diff --git a/apps/api/src/money/recurring/recurring.service.spec.ts b/apps/api/src/money/recurring/recurring.service.spec.ts
+new file mode 100644
+index 0000000..5fcd786
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring.service.spec.ts
+@@ -0,0 +1,232 @@
++import { ConflictException, NotFoundException } from '@nestjs/common';
++import { RecurringService } from './recurring.service';
++
++const rule = (over = {}) => ({
++  id: 'r1',
++  userId: 'u1',
++  type: 'expense' as const,
++  amount: 50_000n,
++  currency: 'MAD',
++  accountId: 'a1',
++  toAccountId: null as string | null,
++  categoryId: 'k1' as string | null,
++  note: 'Rent' as string | null,
++  frequency: 'monthly' as const,
++  interval: 1,
++  startsOn: new Date('2026-09-01T00:00:00.000Z'),
++  endsOn: null as Date | null,
++  runCount: 0,
++  nextRunOn: new Date('2026-09-01T00:00:00.000Z') as Date | null,
++  paused: false,
++  createdAt: new Date('2026-08-30T10:00:00.000Z'),
++  ...over,
++});
++
++function setup() {
++  const prisma = {
++    recurringTransaction: {
++      findMany: vi.fn().mockResolvedValue([]),
++      findFirst: vi.fn(),
++      create: vi.fn().mockImplementation(({ data }) => rule(data)),
++      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
++      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++    },
++    transaction: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
++    $transaction: vi.fn(),
++  };
++  prisma.$transaction.mockImplementation((fn) => fn(prisma));
++  const transactions = { checkRefs: vi.fn().mockResolvedValue('MAD') };
++  return {
++    prisma,
++    transactions,
++    service: new RecurringService(prisma as never, transactions as never),
++  };
++}
++
++describe('RecurringService', () => {
++  describe('create', () => {
++    it('validates the references and stores the first run date', async () => {
++      const { prisma, transactions, service } = setup();
++      await service.create('u1', {
++        type: 'expense',
++        amount: '50000',
++        accountId: 'a1',
++        categoryId: 'k1',
++        frequency: 'monthly',
++        startsOn: '2026-12-05',
++      });
++      expect(transactions.checkRefs).toHaveBeenCalledWith('u1', {
++        type: 'expense',
++        accountId: 'a1',
++        toAccountId: null,
++        categoryId: 'k1',
++      });
++      const data = prisma.recurringTransaction.create.mock.calls[0][0].data;
++      expect(data.userId).toBe('u1');
++      expect(data.interval).toBe(1);
++      expect(data.runCount).toBe(0);
++      expect(data.nextRunOn).toEqual(new Date('2026-12-05T00:00:00.000Z'));
++    });
++
++    it('stores no category on a transfer', async () => {
++      const { prisma, transactions, service } = setup();
++      await service.create('u1', {
++        type: 'transfer',
++        amount: '1000',
++        accountId: 'a1',
++        toAccountId: 'a2',
++        frequency: 'weekly',
++        interval: 2,
++        startsOn: '2026-12-05',
++      });
++      expect(transactions.checkRefs.mock.calls[0][1]).toEqual({
++        type: 'transfer',
++        accountId: 'a1',
++        toAccountId: 'a2',
++        categoryId: null,
++      });
++      expect(
++        prisma.recurringTransaction.create.mock.calls[0][0].data.interval,
++      ).toBe(2);
++    });
++  });
++
++  describe('runDue', () => {
++    it('creates every missed occurrence and advances the rule in one transaction', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
++      const created = await service.runDue('u1', '2026-11-29');
++
++      expect(created).toBe(3);
++      expect(
++        prisma.recurringTransaction.findMany.mock.calls[0][0].where,
++      ).toEqual({
++        userId: 'u1',
++        paused: false,
++        nextRunOn: { lte: new Date('2026-11-29T00:00:00.000Z') },
++      });
++      expect(prisma.recurringTransaction.updateMany.mock.calls[0][0]).toEqual({
++        where: { id: 'r1', userId: 'u1', runCount: 0 },
++        data: {
++          runCount: 3,
++          nextRunOn: new Date('2026-12-01T00:00:00.000Z'),
++        },
++      });
++      const rows = prisma.transaction.createMany.mock.calls[0][0].data;
++      expect(
++        rows.map((r: { date: Date }) => r.date.toISOString().slice(0, 10)),
++      ).toEqual(['2026-09-01', '2026-10-01', '2026-11-01']);
++      expect(rows[0]).toMatchObject({
++        userId: 'u1',
++        type: 'expense',
++        amount: 50_000n,
++        currency: 'MAD',
++        accountId: 'a1',
++        categoryId: 'k1',
++        note: 'Rent',
++      });
++    });
++
++    it('creates nothing when another run already took these occurrences', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
++      prisma.recurringTransaction.updateMany.mockResolvedValueOnce({
++        count: 0,
++      });
++      expect(await service.runDue('u1', '2026-11-29')).toBe(0);
++      expect(prisma.transaction.createMany).not.toHaveBeenCalled();
++    });
++
++    it('leaves a rule on hold while its account or category is archived', async () => {
++      const { prisma, transactions, service } = setup();
++      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
++      transactions.checkRefs.mockRejectedValueOnce(
++        new ConflictException('This account is archived'),
++      );
++      expect(await service.runDue('u1', '2026-11-29')).toBe(0);
++      expect(prisma.$transaction).not.toHaveBeenCalled();
++    });
++
++    it('ends the series after the last occurrence', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findMany.mockResolvedValue([
++        rule({ endsOn: new Date('2026-10-01T00:00:00.000Z') }),
++      ]);
++      await service.runDue('u1', '2026-11-29');
++      expect(
++        prisma.recurringTransaction.updateMany.mock.calls[0][0].data,
++      ).toEqual({ runCount: 2, nextRunOn: null });
++    });
++  });
++
++  describe('runAllDue', () => {
++    it('keeps going when one rule fails', async () => {
++      const { prisma, transactions, service } = setup();
++      prisma.recurringTransaction.findMany.mockResolvedValue([
++        rule({ id: 'bad' }),
++        rule({ id: 'good' }),
++      ]);
++      transactions.checkRefs
++        .mockRejectedValueOnce(new Error('db down'))
++        .mockResolvedValue('MAD');
++      expect(await service.runAllDue('2026-09-01')).toBe(1);
++    });
++  });
++
++  describe('update', () => {
++    it('skips what was missed while paused when resuming', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findFirst.mockResolvedValue(
++        rule({ paused: true, runCount: 1 }),
++      );
++      await service.update('u1', 'r1', { paused: false }, '2026-11-29');
++      const data = prisma.recurringTransaction.updateMany.mock.calls[0][0].data;
++      // Occurrences: Sep 1 (done), Oct 1, Nov 1, Dec 1 -> next is Dec 1, run count 3.
++      expect(data.runCount).toBe(3);
++      expect(data.nextRunOn).toEqual(new Date('2026-12-01T00:00:00.000Z'));
++      expect(data.paused).toBe(false);
++    });
++
++    it('recomputes the next run when the end date changes', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findFirst.mockResolvedValue(
++        rule({ runCount: 2, nextRunOn: new Date('2026-11-01T00:00:00.000Z') }),
++      );
++      await service.update('u1', 'r1', { endsOn: '2026-10-15' });
++      expect(
++        prisma.recurringTransaction.updateMany.mock.calls[0][0].data.nextRunOn,
++      ).toBe(null);
++    });
++
++    it('is scoped to the user', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findFirst.mockResolvedValue(null);
++      await expect(service.update('u1', 'x', {})).rejects.toBeInstanceOf(
++        NotFoundException,
++      );
++      expect(
++        prisma.recurringTransaction.findFirst.mock.calls[0][0].where,
++      ).toEqual({ id: 'x', userId: 'u1' });
++    });
++  });
++
++  it('removes only the rule, scoped to the user', async () => {
++    const { prisma, service } = setup();
++    await service.remove('u1', 'r1');
++    expect(
++      prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
++    ).toEqual({ id: 'r1', userId: 'u1' });
++    prisma.recurringTransaction.deleteMany.mockResolvedValueOnce({ count: 0 });
++    await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
++      NotFoundException,
++    );
++  });
++
++  it('erases every rule of a user for the data purge', async () => {
++    const { prisma, service } = setup();
++    await service.removeAllForUser('u1');
++    expect(
++      prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
++    ).toEqual({ userId: 'u1' });
++  });
++});
+diff --git a/apps/api/src/money/recurring/recurring.service.ts b/apps/api/src/money/recurring/recurring.service.ts
+new file mode 100644
+index 0000000..d554605
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring.service.ts
+@@ -0,0 +1,255 @@
++import {
++  BadRequestException,
++  HttpException,
++  Injectable,
++  Logger,
++  NotFoundException,
++} from '@nestjs/common';
++import type {
++  CreateRecurringInput,
++  Recurring,
++  RecurringList,
++  UpdateRecurringInput,
++} from '@lifeos/shared';
++import { PrismaService } from '../../prisma/prisma.service';
++import { toDbDate } from '../transactions/transactions.mapper';
++import {
++  TransactionsService,
++  type TransactionRefs,
++} from '../transactions/transactions.service';
++import { toRecurringDto, type RecurringRow } from './recurring.mapper';
++import {
++  dueOccurrences,
++  nextOccurrence,
++  skipBefore,
++  todayUtc,
++  type Schedule,
++} from './recurring-schedule';
++
++const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
++
++@Injectable()
++export class RecurringService {
++  private readonly logger = new Logger(RecurringService.name);
++
++  constructor(
++    private readonly prisma: PrismaService,
++    private readonly transactions: TransactionsService,
++  ) {}
++
++  async list(userId: string): Promise<RecurringList> {
++    const rows: RecurringRow[] =
++      await this.prisma.recurringTransaction.findMany({
++        where: { userId },
++        orderBy: [
++          { nextRunOn: { sort: 'asc', nulls: 'last' } },
++          { createdAt: 'asc' },
++        ],
++      });
++    return { recurring: rows.map(toRecurringDto) };
++  }
++
++  async get(userId: string, id: string): Promise<Recurring> {
++    return toRecurringDto(await this.getOwned(userId, id));
++  }
++
++  async create(
++    userId: string,
++    input: CreateRecurringInput,
++  ): Promise<Recurring> {
++    const refs: TransactionRefs = {
++      type: input.type,
++      accountId: input.accountId,
++      toAccountId: input.type === 'transfer' ? input.toAccountId : null,
++      categoryId: input.type === 'transfer' ? null : input.categoryId,
++    };
++    const currency = await this.transactions.checkRefs(userId, refs);
++    const interval = input.interval ?? 1;
++    const next = nextOccurrence({
++      startsOn: input.startsOn,
++      endsOn: input.endsOn ?? null,
++      frequency: input.frequency,
++      interval,
++      runCount: 0,
++    });
++    const row = await this.prisma.recurringTransaction.create({
++      data: {
++        userId,
++        ...refs,
++        currency,
++        amount: BigInt(input.amount),
++        note: input.note?.trim() || null,
++        frequency: input.frequency,
++        interval,
++        startsOn: toDbDate(input.startsOn),
++        endsOn: input.endsOn ? toDbDate(input.endsOn) : null,
++        runCount: 0,
++        nextRunOn: next ? toDbDate(next) : null,
++      },
++    });
++    return toRecurringDto(row);
++  }
++
++  async update(
++    userId: string,
++    id: string,
++    input: UpdateRecurringInput,
++    today = todayUtc(),
++  ): Promise<Recurring> {
++    const existing = await this.getOwned(userId, id);
++    const refs: TransactionRefs = {
++      type: existing.type,
++      accountId: input.accountId ?? existing.accountId,
++      toAccountId: input.toAccountId ?? existing.toAccountId,
++      categoryId: input.categoryId ?? existing.categoryId,
++    };
++    // A rule keeps an account or category that was archived since, like a transaction does.
++    const currency = await this.transactions.checkRefs(userId, refs, existing);
++
++    const startsOn = day(existing.startsOn)!;
++    const endsOn =
++      input.endsOn !== undefined ? input.endsOn : day(existing.endsOn);
++    if (endsOn && endsOn < startsOn) {
++      throw new BadRequestException('`endsOn` must not be before `startsOn`');
++    }
++    const paused = input.paused ?? existing.paused;
++    const schedule: Schedule = {
++      startsOn,
++      endsOn,
++      frequency: existing.frequency,
++      interval: existing.interval,
++      runCount: existing.runCount,
++    };
++    // Occurrences missed while paused are skipped, not created in a burst.
++    const runCount =
++      existing.paused && !paused
++        ? skipBefore(schedule, today)
++        : existing.runCount;
++    const next = nextOccurrence({ ...schedule, runCount });
++
++    await this.prisma.recurringTransaction.updateMany({
++      where: { id, userId },
++      data: {
++        accountId: refs.accountId,
++        toAccountId: refs.toAccountId,
++        categoryId: refs.categoryId,
++        currency,
++        paused,
++        runCount,
++        endsOn: endsOn ? toDbDate(endsOn) : null,
++        nextRunOn: next ? toDbDate(next) : null,
++        ...(input.amount !== undefined && { amount: BigInt(input.amount) }),
++        ...(input.note !== undefined && { note: input.note?.trim() || null }),
++      },
++    });
++    return this.get(userId, id);
++  }
++
++  /** Stops the rule. Transactions it already created stay. */
++  async remove(userId: string, id: string): Promise<void> {
++    const { count } = await this.prisma.recurringTransaction.deleteMany({
++      where: { id, userId },
++    });
++    if (count === 0) throw new NotFoundException('Recurring rule not found');
++  }
++
++  /** Creates what is due for one user. Returns how many transactions were created. */
++  async runDue(userId: string, today = todayUtc()): Promise<number> {
++    const rules: RecurringRow[] =
++      await this.prisma.recurringTransaction.findMany({
++        where: { userId, paused: false, nextRunOn: { lte: toDbDate(today) } },
++      });
++    let created = 0;
++    for (const rule of rules) {
++      created += await this.processRule({ ...rule, userId }, today);
++    }
++    return created;
++  }
++
++  /** The daily job: everyone's due rules. A failing rule never blocks the others. */
++  async runAllDue(today = todayUtc()): Promise<number> {
++    const rules: (RecurringRow & { userId: string })[] =
++      await this.prisma.recurringTransaction.findMany({
++        where: { paused: false, nextRunOn: { lte: toDbDate(today) } },
++      });
++    let created = 0;
++    for (const rule of rules) {
++      try {
++        created += await this.processRule(rule, today);
++      } catch (error) {
++        this.logger.error(`Recurring rule ${rule.id} failed`, error as Error);
++      }
++    }
++    return created;
++  }
++
++  /**
++   * Creates the due occurrences and moves the rule forward in one database transaction. The
++   * update only matches the run count we read, so two runs at once can't create them twice.
++   * A rule whose account or category is archived stays due ("on hold") until it is restored.
++   */
++  private async processRule(
++    rule: RecurringRow & { userId: string },
++    today: string,
++  ): Promise<number> {
++    const { userId } = rule;
++    const schedule: Schedule = {
++      startsOn: day(rule.startsOn)!,
++      endsOn: day(rule.endsOn),
++      frequency: rule.frequency,
++      interval: rule.interval,
++      runCount: rule.runCount,
++    };
++    const { dates, nextRunOn } = dueOccurrences(schedule, today);
++    if (dates.length === 0) return 0;
++
++    const refs: TransactionRefs = {
++      type: rule.type,
++      accountId: rule.accountId,
++      toAccountId: rule.toAccountId,
++      categoryId: rule.categoryId,
++    };
++    let currency: string;
++    try {
++      currency = await this.transactions.checkRefs(userId, refs);
++    } catch (error) {
++      if (error instanceof HttpException) return 0;
++      throw error;
++    }
++
++    return this.prisma.$transaction(async (tx) => {
++      const { count } = await tx.recurringTransaction.updateMany({
++        where: { id: rule.id, userId, runCount: rule.runCount },
++        data: {
++          runCount: rule.runCount + dates.length,
++          nextRunOn: nextRunOn ? toDbDate(nextRunOn) : null,
++        },
++      });
++      if (count === 0) return 0;
++      await tx.transaction.createMany({
++        data: dates.map((date) => ({
++          userId,
++          ...refs,
++          currency,
++          amount: rule.amount,
++          date: toDbDate(date),
++          note: rule.note,
++        })),
++      });
++      return dates.length;
++    });
++  }
++
++  private async getOwned(userId: string, id: string) {
++    const row = await this.prisma.recurringTransaction.findFirst({
++      where: { id, userId },
++    });
++    if (!row) throw new NotFoundException('Recurring rule not found');
++    return row;
++  }
++
++  /** Used by the data-deletion job. Runs before accounts and categories are erased. */
++  async removeAllForUser(userId: string): Promise<void> {
++    await this.prisma.recurringTransaction.deleteMany({ where: { userId } });
++  }
++}
 diff --git a/apps/api/src/money/transactions/transactions.service.ts b/apps/api/src/money/transactions/transactions.service.ts
-index fbab99b..9f8aede 100644
+index 9f8aede..eb0c4af 100644
 --- a/apps/api/src/money/transactions/transactions.service.ts
 +++ b/apps/api/src/money/transactions/transactions.service.ts
-@@ -8,6 +8,7 @@ import type {
-   CreateTransactionInput,
-   ListTransactionsQuery,
-   TransactionFilters,
-+  SpendingBreakdown,
-   TransactionsSummary,
-   Transaction,
-   TransactionsResponse,
-@@ -15,7 +16,7 @@ import type {
-   UpdateTransactionInput,
- } from '@lifeos/shared';
- import { PrismaService } from '../../prisma/prisma.service';
--import { summarize } from './summary';
-+import { breakdown, summarize } from './summary';
+@@ -19,7 +19,7 @@ import { PrismaService } from '../../prisma/prisma.service';
+ import { breakdown, summarize } from './summary';
  import { toDbDate, toTransactionDto } from './transactions.mapper';
  
- type Refs = {
-@@ -78,6 +79,38 @@ export class TransactionsService {
-     };
-   }
- 
-+  /** Expenses per category for the same filters (the type filter is ignored: always expenses). */
-+  async spending(
-+    userId: string,
-+    filters: TransactionFilters,
-+  ): Promise<SpendingBreakdown> {
-+    const rows = await this.prisma.transaction.groupBy({
-+      by: ['categoryId', 'currency'],
-+      where: {
-+        AND: [
-+          this.where(userId, { ...filters, type: undefined }),
-+          { type: 'expense' },
-+        ],
-+      },
-+      _sum: { amount: true },
-+    });
-+    return {
-+      items: breakdown(
-+        rows.map(
-+          (r: {
-+            categoryId: string | null;
-+            currency: string;
-+            _sum: { amount: bigint | null };
-+          }) => ({
-+            categoryId: r.categoryId,
-+            currency: r.currency,
-+            sum: r._sum.amount ?? 0n,
-+          }),
-+        ),
-+      ),
-+    };
-+  }
-+
-   async get(userId: string, id: string): Promise<Transaction> {
-     return toTransactionDto(await this.getOwned(userId, id));
-   }
+-type Refs = {
++export type TransactionRefs = {
+   type: TransactionType;
+   accountId: string;
+   toAccountId: string | null;
+@@ -119,7 +119,7 @@ export class TransactionsService {
+     userId: string,
+     input: CreateTransactionInput,
+   ): Promise<Transaction> {
+-    const refs: Refs = {
++    const refs: TransactionRefs = {
+       type: input.type,
+       accountId: input.accountId,
+       toAccountId: input.type === 'transfer' ? input.toAccountId : null,
+@@ -145,7 +145,7 @@ export class TransactionsService {
+     input: UpdateTransactionInput,
+   ): Promise<Transaction> {
+     const existing = await this.getOwned(userId, id);
+-    const refs: Refs = {
++    const refs: TransactionRefs = {
+       type: existing.type,
+       accountId: input.accountId ?? existing.accountId,
+       toAccountId: input.toAccountId ?? existing.toAccountId,
+@@ -203,10 +203,10 @@ export class TransactionsService {
+    * Returns the currency to store. `previous` lets an existing transaction keep an account
+    * or category that was archived since, but a newly chosen one can't be archived.
+    */
+-  private async checkRefs(
++  async checkRefs(
+     userId: string,
+-    refs: Refs,
+-    previous?: Omit<Refs, 'type'>,
++    refs: TransactionRefs,
++    previous?: Omit<TransactionRefs, 'type'>,
+   ): Promise<string> {
+     const account = await this.ownedAccount(
+       userId,
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index b40ee56..6d569c2 100644
+index 6d569c2..0a33c2a 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -487,6 +487,27 @@
-       "removeDescription": "تتوقف ابتداءً من {month}. تحتفظ بها الأشهر السابقة، فلا يتغير سجلّك.",
-       "historyTitle": "المتبقي حسب الشهر",
-       "historyDescription": "ما سمح به كل شهر، وما أنفقته، وما بقي."
+@@ -152,7 +152,8 @@
+     "budgets": "الميزانيات",
+     "goals": "الأهداف",
+     "reports": "التقارير",
+-    "tools": "الأدوات"
++    "tools": "الأدوات",
++    "recurring": "المتكررة"
+   },
+   "Shell": {
+     "mainDashboard": "لوحة التحكم الرئيسية",
+@@ -508,6 +509,65 @@
+       "recentTitle": "الأحدث",
+       "seeAll": "عرض الكل",
+       "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
 +    },
-+    "dashboard": {
-+      "errorLoad": "تعذّر تحميل هذا.",
-+      "emptyTitle": "ابدأ بحساب",
-+      "emptyDescription": "أضف المكان الذي توجد فيه أموالك (نقد، بنك، محفظة) لتدبّ الحياة في لوحتك.",
-+      "emptyAction": "إضافة حساب",
-+      "balanceTitle": "الرصيد الإجمالي",
-+      "acrossAccounts": "موزّعة على {count, plural, one {حساب واحد} two {حسابين} few {# حسابات} many {# حساباً} other {# حساب}}",
-+      "monthTitle": "{month}",
-+      "seeTransactions": "المعاملات",
-+      "monthEmpty": "لا شيء مسجّل هذا الشهر بعد.",
-+      "spendingTitle": "أين ذهبت أموالك",
-+      "spent": "المنفق",
-+      "other": "أخرى",
-+      "percent": "{value}٪",
-+      "donutLabel": "إنفاق هذا الشهر، المجموع {total}",
-+      "budgetsTitle": "الميزانيات",
-+      "seeBudgets": "كل الميزانيات",
-+      "recentTitle": "الأحدث",
-+      "seeAll": "عرض الكل",
-+      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
++    "recurring": {
++      "description": "الإيجار، الراتب، الاشتراكات: اضبطها مرة واحدة وتُنشأ المعاملات تلقائياً في اليوم المناسب.",
++      "add": "إضافة معاملة متكررة",
++      "emptyTitle": "لا شيء متكرر بعد",
++      "emptyDescription": "أضف إيجاراً أو راتباً أو اشتراكاً وسيُسجَّل تلقائياً.",
++      "needAccount": "أضف حساباً أولاً، ثم يمكنك إعداد معاملات متكررة.",
++      "groups": {
++        "active": "النشطة",
++        "paused": "المتوقفة مؤقتاً",
++        "ended": "المنتهية"
++      },
++      "every": {
++        "weekly": "{interval, plural, one {كل أسبوع} two {كل أسبوعين} few {كل # أسابيع} many {كل # أسبوعاً} other {كل # أسبوع}}",
++        "monthly": "{interval, plural, one {كل شهر} two {كل شهرين} few {كل # أشهر} many {كل # شهراً} other {كل # شهر}}",
++        "yearly": "{interval, plural, one {كل سنة} two {كل سنتين} few {كل # سنوات} many {كل # سنة} other {كل # سنة}}"
++      },
++      "units": {
++        "weekly": "أسابيع",
++        "monthly": "أشهر",
++        "yearly": "سنوات"
++      },
++      "next": "التالية: {date}",
++      "statusPaused": "متوقفة مؤقتاً",
++      "statusEnded": "منتهية",
++      "startedOn": "بدأت في {date}",
++      "onHold": "معلّقة: حسابها أو فئتها مؤرشف. استعده للمتابعة.",
++      "actionsFor": "إجراءات {name}",
++      "edit": "تعديل",
++      "pause": "إيقاف مؤقت",
++      "resume": "استئناف",
++      "delete": "حذف",
++      "createTitle": "إضافة معاملة متكررة",
++      "editTitle": "تعديل المعاملة المتكررة",
++      "dialogDescription": "تُنشأ المعاملات تلقائياً، واحدة لكل تاريخ.",
++      "scheduleLocked": "لا يمكن تغيير النوع والتكرار. احذفها وأضف واحدة جديدة.",
++      "repeats": "تتكرر",
++      "everyN": "كل كم",
++      "startsOn": "تبدأ في",
++      "endsOn": "تنتهي في (اختياري)",
++      "endsOnHint": "اتركه فارغاً لتتكرر حتى توقفها.",
++      "save": "حفظ",
++      "saving": "جارٍ الحفظ…",
++      "create": "إضافة",
++      "creating": "جارٍ الإضافة…",
++      "cancel": "إلغاء",
++      "toastCreated": "تمت إضافة المعاملة المتكررة.",
++      "toastSaved": "تم حفظ التغييرات.",
++      "toastPaused": "تم الإيقاف مؤقتاً.",
++      "toastResumed": "تم الاستئناف. تُتجاوز التواريخ الفائتة.",
++      "toastDeleted": "تم حذف المعاملة المتكررة.",
++      "errorLoad": "تعذّر تحميل معاملاتك المتكررة.",
++      "errorSave": "تعذّر الحفظ. حاول مرة أخرى.",
++      "errorArchived": "هذا الحساب أو الفئة مؤرشف. اختر آخر.",
++      "errorDelete": "تعذّر الحذف. حاول مرة أخرى.",
++      "errorEndBeforeStart": "لا يمكن أن يسبق تاريخ الانتهاء تاريخ البدء.",
++      "errorInterval": "أدخل رقماً من 1 إلى {max}.",
++      "deleteTitle": "حذف هذه المعاملة المتكررة؟",
++      "deleteDescription": "لن تُنشأ معاملات جديدة. تبقى المعاملات التي أُنشئت سابقاً."
      }
    }
  }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 822567d..31d64e8 100644
+index 31d64e8..328067b 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -487,6 +487,27 @@
-       "removeDescription": "It stops from {month} onwards. Earlier months keep it, so your history doesn't change.",
-       "historyTitle": "Leftover by month",
-       "historyDescription": "What each month allowed, what you spent and what was left."
+@@ -152,7 +152,8 @@
+     "budgets": "Budgets",
+     "goals": "Goals",
+     "reports": "Reports",
+-    "tools": "Tools"
++    "tools": "Tools",
++    "recurring": "Recurring"
+   },
+   "Shell": {
+     "mainDashboard": "Main dashboard",
+@@ -508,6 +509,65 @@
+       "recentTitle": "Recent",
+       "seeAll": "See all",
+       "recentEmpty": "No transactions yet. Use the + button to add one."
 +    },
-+    "dashboard": {
-+      "errorLoad": "Couldn't load this.",
-+      "emptyTitle": "Start with an account",
-+      "emptyDescription": "Add where your money lives (cash, a bank, a wallet) and your dashboard comes alive.",
-+      "emptyAction": "Add an account",
-+      "balanceTitle": "Total balance",
-+      "acrossAccounts": "Across {count, plural, one {# account} other {# accounts}}",
-+      "monthTitle": "{month}",
-+      "seeTransactions": "Transactions",
-+      "monthEmpty": "Nothing recorded this month yet.",
-+      "spendingTitle": "Where your money went",
-+      "spent": "Spent",
-+      "other": "Other",
-+      "percent": "{value}%",
-+      "donutLabel": "Spending this month, {total} in total",
-+      "budgetsTitle": "Budgets",
-+      "seeBudgets": "All budgets",
-+      "recentTitle": "Recent",
-+      "seeAll": "See all",
-+      "recentEmpty": "No transactions yet. Use the + button to add one."
++    "recurring": {
++      "description": "Rent, salary, subscriptions: set it once and the transactions are created for you on the right day.",
++      "add": "Add recurring",
++      "emptyTitle": "Nothing recurring yet",
++      "emptyDescription": "Add rent, a salary or a subscription and it will be recorded automatically.",
++      "needAccount": "Add an account first, then you can set up recurring transactions.",
++      "groups": {
++        "active": "Active",
++        "paused": "Paused",
++        "ended": "Ended"
++      },
++      "every": {
++        "weekly": "{interval, plural, one {Every week} other {Every # weeks}}",
++        "monthly": "{interval, plural, one {Every month} other {Every # months}}",
++        "yearly": "{interval, plural, one {Every year} other {Every # years}}"
++      },
++      "units": {
++        "weekly": "Weeks",
++        "monthly": "Months",
++        "yearly": "Years"
++      },
++      "next": "Next: {date}",
++      "statusPaused": "Paused",
++      "statusEnded": "Ended",
++      "startedOn": "Started {date}",
++      "onHold": "On hold: its account or category is archived. Restore it to continue.",
++      "actionsFor": "Actions for {name}",
++      "edit": "Edit",
++      "pause": "Pause",
++      "resume": "Resume",
++      "delete": "Delete",
++      "createTitle": "Add recurring transaction",
++      "editTitle": "Edit recurring transaction",
++      "dialogDescription": "Transactions are created automatically, one for each date.",
++      "scheduleLocked": "The type and schedule can't be changed. Delete this and add a new one instead.",
++      "repeats": "Repeats",
++      "everyN": "Every how many",
++      "startsOn": "Starts on",
++      "endsOn": "Ends on (optional)",
++      "endsOnHint": "Leave empty to repeat until you stop it.",
++      "save": "Save",
++      "saving": "Saving…",
++      "create": "Add",
++      "creating": "Adding…",
++      "cancel": "Cancel",
++      "toastCreated": "Recurring transaction added.",
++      "toastSaved": "Changes saved.",
++      "toastPaused": "Paused.",
++      "toastResumed": "Resumed. Missed dates are skipped.",
++      "toastDeleted": "Recurring transaction deleted.",
++      "errorLoad": "Couldn't load your recurring transactions.",
++      "errorSave": "Couldn't save. Try again.",
++      "errorArchived": "That account or category is archived. Choose another.",
++      "errorDelete": "Couldn't delete. Try again.",
++      "errorEndBeforeStart": "The end date can't be before the start date.",
++      "errorInterval": "Enter a number from 1 to {max}.",
++      "deleteTitle": "Delete this recurring transaction?",
++      "deleteDescription": "No new transactions will be created. The ones already created stay."
      }
    }
  }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index 6dbf6d2..23c2e0e 100644
+index 23c2e0e..3dfbd48 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -487,6 +487,27 @@
-       "removeDescription": "Il s'arrête à partir de {month}. Les mois précédents le conservent, votre historique ne change donc pas.",
-       "historyTitle": "Reste par mois",
-       "historyDescription": "Ce que chaque mois permettait, ce que vous avez dépensé et ce qu'il restait."
+@@ -152,7 +152,8 @@
+     "budgets": "Budgets",
+     "goals": "Objectifs",
+     "reports": "Rapports",
+-    "tools": "Outils"
++    "tools": "Outils",
++    "recurring": "Récurrentes"
+   },
+   "Shell": {
+     "mainDashboard": "Tableau de bord principal",
+@@ -508,6 +509,65 @@
+       "recentTitle": "Récent",
+       "seeAll": "Tout voir",
+       "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
 +    },
-+    "dashboard": {
-+      "errorLoad": "Impossible de charger ceci.",
-+      "emptyTitle": "Commencez par un compte",
-+      "emptyDescription": "Ajoutez où se trouve votre argent (espèces, banque, portefeuille) et votre tableau de bord prend vie.",
-+      "emptyAction": "Ajouter un compte",
-+      "balanceTitle": "Solde total",
-+      "acrossAccounts": "Sur {count, plural, one {# compte} other {# comptes}}",
-+      "monthTitle": "{month}",
-+      "seeTransactions": "Transactions",
-+      "monthEmpty": "Rien d'enregistré ce mois-ci.",
-+      "spendingTitle": "Où est parti votre argent",
-+      "spent": "Dépensé",
-+      "other": "Autres",
-+      "percent": "{value} %",
-+      "donutLabel": "Dépenses du mois, {total} au total",
-+      "budgetsTitle": "Budgets",
-+      "seeBudgets": "Tous les budgets",
-+      "recentTitle": "Récent",
-+      "seeAll": "Tout voir",
-+      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
++    "recurring": {
++      "description": "Loyer, salaire, abonnements : configurez-le une fois et les transactions sont créées pour vous au bon jour.",
++      "add": "Ajouter une récurrence",
++      "emptyTitle": "Rien de récurrent pour l'instant",
++      "emptyDescription": "Ajoutez un loyer, un salaire ou un abonnement et il sera enregistré automatiquement.",
++      "needAccount": "Ajoutez d'abord un compte, puis vous pourrez créer des transactions récurrentes.",
++      "groups": {
++        "active": "Actives",
++        "paused": "En pause",
++        "ended": "Terminées"
++      },
++      "every": {
++        "weekly": "{interval, plural, one {Chaque semaine} other {Toutes les # semaines}}",
++        "monthly": "{interval, plural, one {Chaque mois} other {Tous les # mois}}",
++        "yearly": "{interval, plural, one {Chaque année} other {Tous les # ans}}"
++      },
++      "units": {
++        "weekly": "Semaines",
++        "monthly": "Mois",
++        "yearly": "Années"
++      },
++      "next": "Prochaine : {date}",
++      "statusPaused": "En pause",
++      "statusEnded": "Terminée",
++      "startedOn": "Commencée le {date}",
++      "onHold": "En attente : son compte ou sa catégorie est archivé. Restaurez-le pour continuer.",
++      "actionsFor": "Actions pour {name}",
++      "edit": "Modifier",
++      "pause": "Mettre en pause",
++      "resume": "Reprendre",
++      "delete": "Supprimer",
++      "createTitle": "Ajouter une transaction récurrente",
++      "editTitle": "Modifier la transaction récurrente",
++      "dialogDescription": "Les transactions sont créées automatiquement, une par date.",
++      "scheduleLocked": "Le type et la fréquence ne peuvent pas être modifiés. Supprimez celle-ci et ajoutez-en une nouvelle.",
++      "repeats": "Se répète",
++      "everyN": "Tous les combien",
++      "startsOn": "Commence le",
++      "endsOn": "Se termine le (facultatif)",
++      "endsOnHint": "Laissez vide pour répéter jusqu'à ce que vous l'arrêtiez.",
++      "save": "Enregistrer",
++      "saving": "Enregistrement…",
++      "create": "Ajouter",
++      "creating": "Ajout…",
++      "cancel": "Annuler",
++      "toastCreated": "Transaction récurrente ajoutée.",
++      "toastSaved": "Modifications enregistrées.",
++      "toastPaused": "Mise en pause.",
++      "toastResumed": "Reprise. Les dates manquées sont ignorées.",
++      "toastDeleted": "Transaction récurrente supprimée.",
++      "errorLoad": "Impossible de charger vos transactions récurrentes.",
++      "errorSave": "Impossible d'enregistrer. Réessayez.",
++      "errorArchived": "Ce compte ou cette catégorie est archivé. Choisissez-en un autre.",
++      "errorDelete": "Impossible de supprimer. Réessayez.",
++      "errorEndBeforeStart": "La date de fin ne peut pas précéder la date de début.",
++      "errorInterval": "Saisissez un nombre de 1 à {max}.",
++      "deleteTitle": "Supprimer cette transaction récurrente ?",
++      "deleteDescription": "Plus aucune transaction ne sera créée. Celles déjà créées restent."
      }
    }
  }
-diff --git a/apps/web/src/app/[locale]/(app)/money/page.tsx b/apps/web/src/app/[locale]/(app)/money/page.tsx
-index 422565a..d3ca3a5 100644
---- a/apps/web/src/app/[locale]/(app)/money/page.tsx
-+++ b/apps/web/src/app/[locale]/(app)/money/page.tsx
-@@ -1,10 +1,5 @@
--import { useTranslations } from "next-intl";
-+import { DashboardView } from "@/features/money/dashboard/dashboard-view";
- 
- export default function MoneyPage() {
--  const ts = useTranslations("Shell");
--  return (
--    <div className="grid gap-2">
--      <p className="text-muted-foreground">{ts("comingSoonText")}</p>
--    </div>
--  );
-+  return <DashboardView />;
- }
-diff --git a/apps/web/src/features/money/categories/category-style.ts b/apps/web/src/features/money/categories/category-style.ts
-index 4fede8c..65025d3 100644
---- a/apps/web/src/features/money/categories/category-style.ts
-+++ b/apps/web/src/features/money/categories/category-style.ts
-@@ -72,3 +72,17 @@ export const categoryColorClasses: Record<CategoryColor, { tint: string; swatch:
-   green: { tint: "bg-cat-green/15 text-cat-green", swatch: "bg-cat-green" },
-   slate: { tint: "bg-cat-slate/15 text-cat-slate", swatch: "bg-cat-slate" },
- };
-+
-+/** For SVG strokes (the spending donut). */
-+export const categoryStrokeClasses: Record<CategoryColor, string> = {
-+  teal: "stroke-cat-teal",
-+  blue: "stroke-cat-blue",
-+  indigo: "stroke-cat-indigo",
-+  purple: "stroke-cat-purple",
-+  pink: "stroke-cat-pink",
-+  red: "stroke-cat-red",
-+  orange: "stroke-cat-orange",
-+  amber: "stroke-cat-amber",
-+  green: "stroke-cat-green",
-+  slate: "stroke-cat-slate",
-+};
-diff --git a/apps/web/src/features/money/dashboard/budgets-glance.tsx b/apps/web/src/features/money/dashboard/budgets-glance.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/money/recurring/page.tsx b/apps/web/src/app/[locale]/(app)/money/recurring/page.tsx
 new file mode 100644
-index 0000000..fdb509f
+index 0000000..f429d1f
 --- /dev/null
-+++ b/apps/web/src/features/money/dashboard/budgets-glance.tsx
-@@ -0,0 +1,77 @@
-+"use client";
++++ b/apps/web/src/app/[locale]/(app)/money/recurring/page.tsx
+@@ -0,0 +1,5 @@
++import { RecurringView } from "@/features/money/recurring/recurring-view";
 +
-+import { budgetProgress, type Budget, type Category } from "@lifeos/shared";
-+import { Wallet } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { CategoryBadge } from "@/features/money/categories/category-badge";
-+import { useCategoryName } from "@/features/money/categories/use-categories";
-+import { useFormatAmount } from "@/features/money/shared/amount";
-+import { ProgressRing } from "@/features/money/shared/progress-ring";
-+import { cn } from "@/lib/utils";
-+
-+const MAX = 4;
-+const textTone = { ok: "text-money", warning: "text-warning", over: "text-expense" } as const;
-+
-+/** The budgets closest to (or past) their limit, so trouble shows first. */
-+export function BudgetsGlance({
-+  budgets,
-+  categoryById,
-+}: {
-+  budgets: Budget[];
-+  categoryById: Map<string, Category>;
-+}) {
-+  const t = useTranslations("Money.budgets");
-+  const nameOf = useCategoryName();
-+  const format = useFormatAmount();
-+
-+  const ranked = budgets
-+    .map((budget) => ({ budget, ...budgetProgress(budget.spent, budget.amount) }))
-+    .sort((a, b) => b.percent - a.percent)
-+    .slice(0, MAX);
-+
-+  return (
-+    <ul className="grid gap-3 sm:grid-cols-2">
-+      {ranked.map(({ budget, percent, tone }) => {
-+        const category = budget.categoryId ? categoryById.get(budget.categoryId) : undefined;
-+        const name = category ? nameOf(category) : t("overall");
-+        const over = budget.remaining.startsWith("-");
-+        return (
-+          <li key={budget.id} className="flex items-center gap-3 rounded-2xl bg-muted/40 p-3">
-+            <ProgressRing
-+              percent={percent}
-+              tone={tone}
-+              label={t("ringLabel", { percent })}
-+              size={56}
-+              stroke={7}
-+              className="text-xs"
-+            >
-+              {percent}%
-+            </ProgressRing>
-+            <div className="min-w-0 flex-1">
-+              <p className="flex items-center gap-2">
-+                {category ? (
-+                  <CategoryBadge
-+                    icon={category.icon}
-+                    color={category.color}
-+                    className="size-6 rounded-md [&_svg]:size-3.5"
-+                  />
-+                ) : (
-+                  <Wallet aria-hidden className="size-4 text-money" />
-+                )}
-+                <span dir="auto" className="truncate font-bold">
-+                  {name}
-+                </span>
-+              </p>
-+              <p className={cn("text-sm font-bold", textTone[tone])}>
-+                {over
-+                  ? t("over", { amount: format(budget.remaining.slice(1), budget.currency) })
-+                  : t("left", { amount: format(budget.remaining, budget.currency) })}
-+                <span className="sr-only">· {t(`status.${tone}`)}</span>
-+              </p>
-+            </div>
-+          </li>
-+        );
-+      })}
-+    </ul>
-+  );
++export default function RecurringPage() {
++  return <RecurringView />;
 +}
 diff --git a/apps/web/src/features/money/dashboard/dashboard-view.tsx b/apps/web/src/features/money/dashboard/dashboard-view.tsx
-new file mode 100644
-index 0000000..96f41d4
---- /dev/null
+index 96f41d4..0002778 100644
+--- a/apps/web/src/features/money/dashboard/dashboard-view.tsx
 +++ b/apps/web/src/features/money/dashboard/dashboard-view.tsx
-@@ -0,0 +1,195 @@
-+"use client";
+@@ -3,11 +3,12 @@
+ import { sumByCurrency } from "@lifeos/shared";
+ import { ArrowRight, Wallet } from "lucide-react";
+ import { useLocale, useTranslations } from "next-intl";
+-import { useMemo } from "react";
++import { useEffect, useMemo } from "react";
+ import { Button } from "@/components/ui/button";
+ import { useAccounts } from "@/features/money/accounts/use-accounts";
+ import { useBudgets } from "@/features/money/budgets/use-budgets";
+ import { useCategories } from "@/features/money/categories/use-categories";
++import { useRunDueRecurring } from "@/features/money/recurring/use-recurring";
+ import { Amount } from "@/features/money/shared/amount";
+ import {
+   currentPeriod,
+@@ -71,6 +72,10 @@ export function DashboardView() {
+   const budgets = useBudgets(month);
+   const recent = useRecentTransactions(5);
+ 
++  // Create recurring transactions that came due since the last visit.
++  const { mutate: runDue } = useRunDueRecurring();
++  useEffect(() => runDue(), [runDue]);
 +
-+import { sumByCurrency } from "@lifeos/shared";
-+import { ArrowRight, Wallet } from "lucide-react";
-+import { useLocale, useTranslations } from "next-intl";
-+import { useMemo } from "react";
-+import { Button } from "@/components/ui/button";
-+import { useAccounts } from "@/features/money/accounts/use-accounts";
-+import { useBudgets } from "@/features/money/budgets/use-budgets";
-+import { useCategories } from "@/features/money/categories/use-categories";
-+import { Amount } from "@/features/money/shared/amount";
-+import {
-+  currentPeriod,
-+  monthLabel,
-+  periodBounds,
-+  periodMonth,
-+} from "@/features/money/transactions/period";
-+import { TransactionsSummaryCards } from "@/features/money/transactions/transactions-summary";
-+import {
-+  useRecentTransactions,
-+  useSpendingBreakdown,
-+  useTransactionsSummary,
-+} from "@/features/money/transactions/use-transactions";
-+import { Link } from "@/i18n/navigation";
-+import { BudgetsGlance } from "./budgets-glance";
-+import { RecentTransactions } from "./recent-transactions";
-+import { SpendingDonut } from "./spending-donut";
-+
-+function Section({
-+  title,
-+  href,
-+  linkLabel,
-+  children,
-+}: {
-+  title: string;
-+  href?: string;
-+  linkLabel?: string;
-+  children: React.ReactNode;
-+}) {
-+  return (
-+    <section className="grid gap-4 rounded-3xl border-2 border-border bg-card p-5">
-+      <div className="flex items-center justify-between gap-3">
-+        <h2 className="text-xl">{title}</h2>
-+        {href && linkLabel && (
-+          <Button asChild variant="ghost" size="sm">
-+            <Link href={href}>
-+              {linkLabel}
-+              <ArrowRight aria-hidden className="rtl:-scale-x-100" />
-+            </Link>
-+          </Button>
-+        )}
-+      </div>
-+      {children}
-+    </section>
-+  );
-+}
-+
-+export function DashboardView() {
-+  const t = useTranslations("Money.dashboard");
-+  const tc = useTranslations("Common");
-+  const locale = useLocale();
-+
-+  const period = useMemo(() => currentPeriod(), []);
-+  const filters = useMemo(() => periodBounds(period), [period]);
-+  const month = periodMonth(period);
-+
-+  const accountsQuery = useAccounts();
-+  const categoriesQuery = useCategories();
-+  const summary = useTransactionsSummary(filters);
-+  const spending = useSpendingBreakdown(filters);
-+  const budgets = useBudgets(month);
-+  const recent = useRecentTransactions(5);
-+
-+  const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
-+  const active = useMemo(() => accounts.filter((a) => a.archivedAt === null), [accounts]);
-+  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
-+  const categoryById = useMemo(
-+    () => new Map((categoriesQuery.data?.categories ?? []).map((c) => [c.id, c])),
-+    [categoriesQuery.data],
-+  );
-+  const balances = useMemo(
-+    () => sumByCurrency(active.map((a) => ({ currency: a.currency, amount: a.balance }))),
-+    [active],
-+  );
-+
-+  if (accountsQuery.isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
-+  if (accountsQuery.isError) {
-+    return (
-+      <div className="flex flex-wrap items-center gap-3">
-+        <p role="alert" className="text-destructive">
-+          {t("errorLoad")}
-+        </p>
-+        <Button variant="outline" size="sm" onClick={() => accountsQuery.refetch()}>
-+          {tc("retry")}
-+        </Button>
-+      </div>
-+    );
-+  }
-+
-+  if (active.length === 0) {
-+    return (
-+      <section className="mx-auto grid max-w-xl justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
-+        <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+          <Wallet aria-hidden className="size-6" />
-+        </span>
-+        <h2 className="text-xl">{t("emptyTitle")}</h2>
-+        <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+        <Button asChild>
-+          <Link href="/money/accounts">{t("emptyAction")}</Link>
-+        </Button>
-+      </section>
-+    );
-+  }
-+
-+  const expenseItems = spending.data?.items ?? [];
-+  const spendingCurrencies = [...new Set(expenseItems.map((i) => i.currency))];
-+
-+  return (
-+    <div className="mx-auto grid max-w-4xl gap-6">
-+      <section aria-label={t("balanceTitle")} className="grid gap-3">
-+        <div className="grid gap-4 rounded-3xl border-2 border-money bg-card p-6">
-+          <p className="text-sm font-bold text-muted-foreground">{t("balanceTitle")}</p>
-+          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
-+            {balances.map((b) => (
-+              <Amount
-+                key={b.currency}
-+                minor={b.total}
-+                currency={b.currency}
-+                className="text-4xl font-extrabold"
-+              />
-+            ))}
-+          </div>
-+          <p className="text-sm text-muted-foreground">
-+            {t("acrossAccounts", { count: active.length })}
-+          </p>
-+        </div>
-+      </section>
-+
-+      <Section
-+        title={t("monthTitle", { month: monthLabel(month, locale) })}
-+        href="/money/transactions"
-+        linkLabel={t("seeTransactions")}
-+      >
-+        {summary.data && summary.data.totals.length > 0 ? (
-+          <TransactionsSummaryCards totals={summary.data.totals} />
-+        ) : (
-+          <p className="text-muted-foreground">
-+            {summary.isError ? t("errorLoad") : t("monthEmpty")}
-+          </p>
-+        )}
-+      </Section>
-+
-+      {spendingCurrencies.length > 0 && (
-+        <Section title={t("spendingTitle")}>
-+          <div className="grid gap-6">
-+            {spendingCurrencies.map((currency) => (
-+              <div key={currency} className="grid gap-3">
-+                {spendingCurrencies.length > 1 && (
-+                  <p className="font-extrabold">
-+                    <bdi dir="ltr">{currency}</bdi>
-+                  </p>
-+                )}
-+                <SpendingDonut
-+                  items={expenseItems.filter((i) => i.currency === currency)}
-+                  currency={currency}
-+                  categoryById={categoryById}
-+                />
-+              </div>
-+            ))}
-+          </div>
-+        </Section>
-+      )}
-+
-+      {budgets.data && budgets.data.budgets.length > 0 && (
-+        <Section title={t("budgetsTitle")} href="/money/budgets" linkLabel={t("seeBudgets")}>
-+          <BudgetsGlance budgets={budgets.data.budgets} categoryById={categoryById} />
-+        </Section>
-+      )}
-+
-+      <Section title={t("recentTitle")} href="/money/transactions" linkLabel={t("seeAll")}>
-+        {recent.data && recent.data.transactions.length > 0 ? (
-+          <RecentTransactions
-+            transactions={recent.data.transactions}
-+            accountById={accountById}
-+            categoryById={categoryById}
-+          />
-+        ) : (
-+          <p className="text-muted-foreground">
-+            {recent.isError ? t("errorLoad") : t("recentEmpty")}
-+          </p>
-+        )}
-+      </Section>
-+    </div>
-+  );
-+}
-diff --git a/apps/web/src/features/money/dashboard/recent-transactions.tsx b/apps/web/src/features/money/dashboard/recent-transactions.tsx
+   const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
+   const active = useMemo(() => accounts.filter((a) => a.archivedAt === null), [accounts]);
+   const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+diff --git a/apps/web/src/features/money/recurring/delete-recurring-dialog.tsx b/apps/web/src/features/money/recurring/delete-recurring-dialog.tsx
 new file mode 100644
-index 0000000..213b7b7
+index 0000000..b719a69
 --- /dev/null
-+++ b/apps/web/src/features/money/dashboard/recent-transactions.tsx
-@@ -0,0 +1,85 @@
++++ b/apps/web/src/features/money/recurring/delete-recurring-dialog.tsx
+@@ -0,0 +1,60 @@
 +"use client";
 +
-+import type { Account, Category, Transaction } from "@lifeos/shared";
-+import { ArrowLeftRight } from "lucide-react";
-+import { useLocale, useTranslations } from "next-intl";
-+import { CategoryBadge } from "@/features/money/categories/category-badge";
-+import { useCategoryName } from "@/features/money/categories/use-categories";
-+import { Amount } from "@/features/money/shared/amount";
-+import { cn } from "@/lib/utils";
-+
-+/** A compact, read-only list. Editing happens on the Transactions page. */
-+export function RecentTransactions({
-+  transactions,
-+  accountById,
-+  categoryById,
-+}: {
-+  transactions: Transaction[];
-+  accountById: Map<string, Account>;
-+  categoryById: Map<string, Category>;
-+}) {
-+  const t = useTranslations("Money.transactions");
-+  const nameOf = useCategoryName();
-+  const locale = useLocale();
-+  const dayFormat = new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
-+    day: "numeric",
-+    month: "short",
-+    timeZone: "UTC",
-+  });
-+
-+  return (
-+    <ul className="grid gap-1">
-+      {transactions.map((tx) => {
-+        const category = tx.categoryId ? categoryById.get(tx.categoryId) : undefined;
-+        const isTransfer = tx.type === "transfer";
-+        const title = isTransfer
-+          ? t("transferTitle")
-+          : category
-+            ? nameOf(category)
-+            : t("uncategorized");
-+        const account = accountById.get(tx.accountId);
-+        const subtitle = isTransfer
-+          ? t("transferRoute", {
-+              from: account?.name ?? "",
-+              to: (tx.toAccountId && accountById.get(tx.toAccountId)?.name) || "",
-+            })
-+          : [account?.name, tx.note].filter(Boolean).join(" · ");
-+        const sign = tx.type === "expense" ? "-" : "";
-+
-+        return (
-+          <li key={tx.id} className="flex items-center gap-3 rounded-2xl p-2">
-+            {isTransfer ? (
-+              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground">
-+                <ArrowLeftRight aria-hidden className="size-5 rtl:-scale-x-100" />
-+              </span>
-+            ) : (
-+              <CategoryBadge icon={category?.icon ?? "tag"} color={category?.color ?? "slate"} />
-+            )}
-+            <div className="min-w-0 flex-1">
-+              <p dir="auto" className="truncate font-bold">
-+                {title}
-+              </p>
-+              <p dir="auto" className="truncate text-sm text-muted-foreground">
-+                {subtitle}
-+              </p>
-+            </div>
-+            <div className="grid justify-items-end">
-+              <Amount
-+                minor={`${sign}${tx.amount}`}
-+                currency={tx.currency}
-+                className={cn(
-+                  "font-extrabold",
-+                  tx.type === "income" && "text-income",
-+                  tx.type === "expense" && "text-expense",
-+                )}
-+              />
-+              <span className="text-xs text-muted-foreground">
-+                {dayFormat.format(new Date(`${tx.date}T00:00:00Z`))}
-+              </span>
-+            </div>
-+          </li>
-+        );
-+      })}
-+    </ul>
-+  );
-+}
-diff --git a/apps/web/src/features/money/dashboard/spending-donut.tsx b/apps/web/src/features/money/dashboard/spending-donut.tsx
-new file mode 100644
-index 0000000..35c0ce5
---- /dev/null
-+++ b/apps/web/src/features/money/dashboard/spending-donut.tsx
-@@ -0,0 +1,163 @@
-+"use client";
-+
-+import type { Category, CategoryColor, SpendingBreakdown } from "@lifeos/shared";
++import type { Recurring } from "@lifeos/shared";
 +import { useTranslations } from "next-intl";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { useDeleteRecurring } from "./use-recurring";
++
++/** Stops the rule. Transactions it already created are kept. */
++export function DeleteRecurringDialog({
++  rule,
++  onOpenChange,
++}: {
++  rule: Recurring | null;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Money.recurring");
++  const remove = useDeleteRecurring();
++
++  return (
++    <Dialog open={!!rule} onOpenChange={onOpenChange}>
++      {rule && (
++        <DialogContent data-tool="money" className="sm:max-w-md">
++          <DialogHeader>
++            <DialogTitle className="text-xl font-extrabold">{t("deleteTitle")}</DialogTitle>
++            <DialogDescription>{t("deleteDescription")}</DialogDescription>
++          </DialogHeader>
++          <DialogFooter>
++            <Button variant="outline" onClick={() => onOpenChange(false)}>
++              {t("cancel")}
++            </Button>
++            <Button
++              variant="destructive"
++              disabled={remove.isPending}
++              onClick={() =>
++                remove.mutate(rule.id, {
++                  onSuccess: () => {
++                    toast.success(t("toastDeleted"));
++                    onOpenChange(false);
++                  },
++                  onError: () => toast.error(t("errorDelete")),
++                })
++              }
++            >
++              {t("delete")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      )}
++    </Dialog>
++  );
++}
+diff --git a/apps/web/src/features/money/recurring/recurring-dialog.tsx b/apps/web/src/features/money/recurring/recurring-dialog.tsx
+new file mode 100644
+index 0000000..41b3085
+--- /dev/null
++++ b/apps/web/src/features/money/recurring/recurring-dialog.tsx
+@@ -0,0 +1,395 @@
++"use client";
++
++import {
++  MAX_RECURRENCE_INTERVAL,
++  RECURRENCE_FREQUENCIES,
++  TRANSACTION_TYPES,
++  minorToInput,
++  parseAmount,
++  type Account,
++  type Category,
++  type CreateRecurringInput,
++  type Recurring,
++  type RecurrenceFrequency,
++  type TransactionType,
++} from "@lifeos/shared";
++import { useLocale, useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { OptionSelect } from "@/components/ui/select";
++import { AccountSelect } from "@/features/money/accounts/account-select";
 +import { CategoryBadge } from "@/features/money/categories/category-badge";
-+import { categoryStrokeClasses } from "@/features/money/categories/category-style";
 +import { useCategoryName } from "@/features/money/categories/use-categories";
-+import { Amount, useFormatAmount } from "@/features/money/shared/amount";
++import { dayLabel } from "@/features/money/transactions/period";
++import { localDay } from "@/features/money/transactions/transaction-helpers";
++import { ApiRequestError } from "@/lib/api";
++import { cn } from "@/lib/utils";
++import { useCreateRecurring, useUpdateRecurring } from "./use-recurring";
++
++export function RecurringDialog({
++  open,
++  rule,
++  accounts,
++  categories,
++  onOpenChange,
++}: {
++  open: boolean;
++  /** Present when editing, absent when adding. */
++  rule?: Recurring;
++  accounts: Account[];
++  categories: Category[];
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Money.recurring");
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
++      <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">
++            {rule ? t("editTitle") : t("createTitle")}
++          </DialogTitle>
++          <DialogDescription>{t("dialogDescription")}</DialogDescription>
++        </DialogHeader>
++        <RecurringForm
++          rule={rule}
++          accounts={accounts}
++          categories={categories}
++          onDone={() => onOpenChange(false)}
++        />
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function RecurringForm({
++  rule,
++  accounts,
++  categories,
++  onDone,
++}: {
++  rule?: Recurring;
++  accounts: Account[];
++  categories: Category[];
++  onDone: () => void;
++}) {
++  const t = useTranslations("Money.recurring");
++  const tt = useTranslations("Money.transactions");
++  const tv = useTranslations("Validation");
++  const locale = useLocale();
++  const nameOf = useCategoryName();
++  const create = useCreateRecurring();
++  const update = useUpdateRecurring();
++  const pending = create.isPending || update.isPending;
++
++  // An existing rule keeps an account or category that was archived since.
++  const usableAccounts = accounts.filter(
++    (a) => a.archivedAt === null || a.id === rule?.accountId || a.id === rule?.toAccountId,
++  );
++
++  const [type, setType] = useState<TransactionType>(rule?.type ?? "expense");
++  const [amount, setAmount] = useState(rule ? minorToInput(rule.amount, rule.currency) : "");
++  const [accountId, setAccountId] = useState(rule?.accountId ?? usableAccounts[0]?.id ?? "");
++  const [toAccountId, setToAccountId] = useState(rule?.toAccountId ?? "");
++  const [categoryId, setCategoryId] = useState(rule?.categoryId ?? "");
++  const [frequency, setFrequency] = useState<RecurrenceFrequency>(rule?.frequency ?? "monthly");
++  const [interval, setInterval] = useState(String(rule?.interval ?? 1));
++  const [startsOn, setStartsOn] = useState(rule?.startsOn ?? localDay());
++  const [endsOn, setEndsOn] = useState(rule?.endsOn ?? "");
++  const [note, setNote] = useState(rule?.note ?? "");
++  const [errors, setErrors] = useState<Record<string, string>>({});
++
++  const account = accounts.find((a) => a.id === accountId);
++  const isTransfer = type === "transfer";
++  const toOptions = usableAccounts.filter(
++    (a) => a.id !== accountId && a.currency === account?.currency,
++  );
++  const categoryOptions = categories.filter(
++    (c) => c.kind === type && (c.archivedAt === null || c.id === rule?.categoryId),
++  );
++
++  function chooseAccount(id: string) {
++    setAccountId(id);
++    // A transfer destination has to share the new source's currency.
++    const next = accounts.find((a) => a.id === id);
++    const target = accounts.find((a) => a.id === toAccountId);
++    if (target && (target.id === id || target.currency !== next?.currency)) setToAccountId("");
++  }
++
++  function chooseType(next: TransactionType) {
++    setType(next);
++    setCategoryId("");
++    setToAccountId("");
++  }
++
++  function submit(event: React.FormEvent) {
++    event.preventDefault();
++    const found: Record<string, string> = {};
++
++    const minor = parseAmount(amount.trim(), account?.currency ?? "MAD");
++    if (minor === null || minor === "0") found.amount = "amount";
++    if (!accountId) found.accountId = "required";
++    if (isTransfer && !toAccountId) found.toAccountId = "required";
++    if (!isTransfer && !categoryId) found.categoryId = "required";
++
++    const count = Number(interval);
++    if (!rule && (!Number.isInteger(count) || count < 1 || count > MAX_RECURRENCE_INTERVAL)) {
++      found.interval = "interval";
++    }
++    if (!rule && !startsOn) found.startsOn = "required";
++    if (endsOn && startsOn && endsOn < startsOn) found.endsOn = "endBeforeStart";
++
++    setErrors(found);
++    if (Object.keys(found).length > 0 || minor === null) return;
++
++    const callbacks = {
++      onSuccess: () => {
++        toast.success(t(rule ? "toastSaved" : "toastCreated"));
++        onDone();
++      },
++      onError: (error: Error) =>
++        toast.error(
++          error instanceof ApiRequestError && error.status === 409
++            ? t("errorArchived")
++            : t("errorSave"),
++        ),
++    };
++
++    if (rule) {
++      update.mutate(
++        {
++          id: rule.id,
++          input: {
++            amount: minor,
++            accountId,
++            note: note.trim() || null,
++            endsOn: endsOn || null,
++            ...(isTransfer ? { toAccountId } : { categoryId }),
++          },
++        },
++        callbacks,
++      );
++      return;
++    }
++
++    const schedule = {
++      amount: minor,
++      accountId,
++      frequency,
++      interval: count,
++      startsOn,
++      endsOn: endsOn || undefined,
++      note: note.trim() || undefined,
++    };
++    const input: CreateRecurringInput =
++      type === "transfer" ? { type, toAccountId, ...schedule } : { type, categoryId, ...schedule };
++    create.mutate(input, callbacks);
++  }
++
++  const error = (key: string) =>
++    errors[key] ? (
++      <p role="alert" className="text-sm text-destructive">
++        {errors[key] === "endBeforeStart"
++          ? t("errorEndBeforeStart")
++          : errors[key] === "interval"
++            ? t("errorInterval", { max: MAX_RECURRENCE_INTERVAL })
++            : tv(errors[key] as "amount" | "required")}
++      </p>
++    ) : null;
++
++  return (
++    <form noValidate className="grid gap-5" onSubmit={submit}>
++      {rule ? (
++        <p className="text-sm text-muted-foreground">
++          <span className="font-bold text-foreground">{tt(`types.${rule.type}`)}</span>
++          {" · "}
++          {t(`every.${rule.frequency}`, { interval: rule.interval })}
++          {" · "}
++          {t("startedOn", { date: dayLabel(rule.startsOn, locale) })}
++          <br />
++          {t("scheduleLocked")}
++        </p>
++      ) : (
++        <fieldset className="grid gap-2">
++          <legend className="mb-2 text-sm font-bold">{tt("type")}</legend>
++          <div className="grid grid-cols-3 gap-2">
++            {TRANSACTION_TYPES.map((value) => (
++              <button
++                key={value}
++                type="button"
++                aria-pressed={type === value}
++                onClick={() => chooseType(value)}
++                className={cn(
++                  "flex items-center justify-center rounded-xl border-2 border-border p-3 text-sm font-bold transition-colors",
++                  type === value && "border-primary bg-primary/10 text-primary",
++                )}
++              >
++                {tt(`types.${value}`)}
++              </button>
++            ))}
++          </div>
++        </fieldset>
++      )}
++
++      <div className="grid gap-2">
++        <Label htmlFor="rec-amount">
++          {tt("amount")}
++          {account && <bdi dir="ltr"> ({account.currency})</bdi>}
++        </Label>
++        <Input
++          id="rec-amount"
++          dir="ltr"
++          inputMode="decimal"
++          autoComplete="off"
++          autoFocus
++          placeholder="0.00"
++          value={amount}
++          onChange={(e) => setAmount(e.target.value)}
++          aria-invalid={!!errors.amount}
++        />
++        {error("amount")}
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="rec-account">{isTransfer ? tt("fromAccount") : tt("account")}</Label>
++        <AccountSelect
++          id="rec-account"
++          accounts={usableAccounts}
++          value={accountId}
++          onValueChange={chooseAccount}
++        />
++      </div>
++
++      {isTransfer ? (
++        <div className="grid gap-2">
++          <Label htmlFor="rec-to">{tt("toAccount")}</Label>
++          <AccountSelect
++            id="rec-to"
++            accounts={toOptions}
++            value={toAccountId}
++            placeholder={tt("chooseAccount")}
++            invalid={!!errors.toAccountId}
++            onValueChange={setToAccountId}
++          />
++          {toOptions.length === 0 && account && (
++            <p className="text-sm text-muted-foreground">
++              {tt("noMatchingAccount", { currency: account.currency })}
++            </p>
++          )}
++          {error("toAccountId")}
++        </div>
++      ) : (
++        <fieldset className="grid gap-2">
++          <legend className="mb-2 text-sm font-bold">{tt("category")}</legend>
++          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
++            {categoryOptions.map((c) => (
++              <button
++                key={c.id}
++                type="button"
++                aria-pressed={categoryId === c.id}
++                onClick={() => setCategoryId(c.id)}
++                className={cn(
++                  "flex items-center gap-2 rounded-xl border-2 border-border p-2 text-start text-sm font-bold transition-colors",
++                  categoryId === c.id && "border-primary bg-primary/10",
++                )}
++              >
++                <CategoryBadge icon={c.icon} color={c.color} className="size-8 rounded-xl" />
++                <span dir="auto" className="min-w-0 truncate">
++                  {nameOf(c)}
++                </span>
++              </button>
++            ))}
++          </div>
++          {error("categoryId")}
++        </fieldset>
++      )}
++
++      {!rule && (
++        <div className="grid gap-2">
++          <Label htmlFor="rec-interval">{t("repeats")}</Label>
++          <div className="grid grid-cols-[6rem_1fr] gap-2">
++            <Input
++              id="rec-interval"
++              dir="ltr"
++              inputMode="numeric"
++              autoComplete="off"
++              aria-label={t("everyN")}
++              value={interval}
++              onChange={(e) => setInterval(e.target.value.replace(/\D/g, "").slice(0, 2))}
++              aria-invalid={!!errors.interval}
++            />
++            <OptionSelect
++              id="rec-frequency"
++              value={frequency}
++              onValueChange={(v) => setFrequency(v as RecurrenceFrequency)}
++              options={RECURRENCE_FREQUENCIES.map((f) => ({ value: f, label: t(`units.${f}`) }))}
++            />
++          </div>
++          {error("interval")}
++        </div>
++      )}
++
++      {!rule && (
++        <div className="grid gap-2">
++          <Label htmlFor="rec-start">{t("startsOn")}</Label>
++          <Input
++            id="rec-start"
++            type="date"
++            dir="ltr"
++            value={startsOn}
++            onChange={(e) => setStartsOn(e.target.value)}
++            aria-invalid={!!errors.startsOn}
++          />
++          {error("startsOn")}
++        </div>
++      )}
++
++      <div className="grid gap-2">
++        <Label htmlFor="rec-end">{t("endsOn")}</Label>
++        <Input
++          id="rec-end"
++          type="date"
++          dir="ltr"
++          value={endsOn}
++          onChange={(e) => setEndsOn(e.target.value)}
++          aria-invalid={!!errors.endsOn}
++        />
++        <p className="text-sm text-muted-foreground">{t("endsOnHint")}</p>
++        {error("endsOn")}
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="rec-note">{tt("note")}</Label>
++        <Input
++          id="rec-note"
++          dir="auto"
++          autoComplete="off"
++          maxLength={200}
++          placeholder={tt("notePlaceholder")}
++          value={note}
++          onChange={(e) => setNote(e.target.value)}
++        />
++      </div>
++
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {t("cancel")}
++        </Button>
++        <Button type="submit" disabled={pending}>
++          {rule ? (pending ? t("saving") : t("save")) : pending ? t("creating") : t("create")}
++        </Button>
++      </DialogFooter>
++    </form>
++  );
++}
+diff --git a/apps/web/src/features/money/recurring/recurring-row.tsx b/apps/web/src/features/money/recurring/recurring-row.tsx
+new file mode 100644
+index 0000000..67a5899
+--- /dev/null
++++ b/apps/web/src/features/money/recurring/recurring-row.tsx
+@@ -0,0 +1,145 @@
++"use client";
++
++import type { Account, Category, Recurring } from "@lifeos/shared";
++import {
++  ArrowLeftRight,
++  EllipsisVertical,
++  Pause,
++  Pencil,
++  Play,
++  Trash2,
++  TriangleAlert,
++} from "lucide-react";
++import { useLocale, useTranslations } from "next-intl";
++import { Button } from "@/components/ui/button";
++import {
++  DropdownMenu,
++  DropdownMenuContent,
++  DropdownMenuItem,
++  DropdownMenuSeparator,
++  DropdownMenuTrigger,
++} from "@/components/ui/dropdown-menu";
++import { CategoryBadge } from "@/features/money/categories/category-badge";
++import { useCategoryName } from "@/features/money/categories/use-categories";
++import { Amount } from "@/features/money/shared/amount";
++import { dayLabel } from "@/features/money/transactions/period";
 +import { cn } from "@/lib/utils";
 +
-+const MAX_SLICES = 5;
-+const SIZE = 168;
-+const STROKE = 22;
-+
-+type Slice = {
-+  key: string;
-+  name: string;
-+  total: bigint;
-+  color: CategoryColor | null;
-+  category: Category | null;
-+};
-+
-+/** Where the money went this month, for one currency. The five biggest categories, then "Other". */
-+export function SpendingDonut({
-+  items,
-+  currency,
-+  categoryById,
++export function RecurringRow({
++  rule,
++  account,
++  toAccount,
++  category,
++  onEdit,
++  onTogglePause,
++  onDelete,
 +}: {
-+  items: SpendingBreakdown["items"];
-+  currency: string;
-+  categoryById: Map<string, Category>;
++  rule: Recurring;
++  account: Account | undefined;
++  toAccount: Account | undefined;
++  category: Category | undefined;
++  onEdit: () => void;
++  onTogglePause: () => void;
++  onDelete: () => void;
 +}) {
-+  const t = useTranslations("Money.dashboard");
++  const t = useTranslations("Money.recurring");
 +  const tt = useTranslations("Money.transactions");
 +  const nameOf = useCategoryName();
-+  const format = useFormatAmount();
++  const locale = useLocale();
++  const isTransfer = rule.type === "transfer";
 +
-+  const all: Slice[] = items.map((item) => {
-+    const category = item.categoryId ? (categoryById.get(item.categoryId) ?? null) : null;
-+    return {
-+      key: item.categoryId ?? "none",
-+      name: category ? nameOf(category) : tt("uncategorized"),
-+      total: BigInt(item.total),
-+      color: category?.color ?? "slate",
-+      category,
-+    };
-+  });
-+  const shown = all.slice(0, MAX_SLICES);
-+  const rest = all.slice(MAX_SLICES);
-+  const slices: Slice[] =
-+    rest.length > 0
-+      ? [
-+          ...shown,
-+          {
-+            key: "other",
-+            name: t("other"),
-+            total: rest.reduce((sum, s) => sum + s.total, BigInt(0)),
-+            color: null,
-+            category: null,
-+          },
-+        ]
-+      : shown;
++  const title = isTransfer
++    ? tt("transferTitle")
++    : category
++      ? nameOf(category)
++      : tt("uncategorized");
++  const subtitle = isTransfer
++    ? tt("transferRoute", { from: account?.name ?? "", to: toAccount?.name ?? "" })
++    : [account?.name, rule.note].filter(Boolean).join(" · ");
 +
-+  const total = slices.reduce((sum, s) => sum + s.total, BigInt(0));
-+  if (total <= BigInt(0)) return null;
-+
-+  const radius = (SIZE - STROKE) / 2;
-+  const circumference = 2 * Math.PI * radius;
-+  const shares = slices.map((slice) => Number((slice.total * BigInt(10000)) / total) / 10000);
-+  const arcs = slices.map((slice, i) => {
-+    const before = shares.slice(0, i).reduce((sum, v) => sum + v, 0);
-+    return {
-+      slice,
-+      share: shares[i],
-+      length: shares[i] * circumference,
-+      offset: before * circumference,
-+    };
-+  });
++  const ended = !rule.paused && rule.nextRunOn === null;
++  // Due runs wait while an account or category is archived.
++  const onHold =
++    !rule.paused &&
++    !ended &&
++    (account?.archivedAt != null || toAccount?.archivedAt != null || category?.archivedAt != null);
 +
 +  return (
-+    <div className="grid items-center gap-6 sm:grid-cols-[auto_1fr]">
-+      <div
-+        role="img"
-+        aria-label={t("donutLabel", { total: format(total.toString(), currency) })}
-+        className="relative mx-auto grid place-items-center"
-+        style={{ width: SIZE, height: SIZE }}
-+      >
-+        <svg
-+          width={SIZE}
-+          height={SIZE}
-+          viewBox={`0 0 ${SIZE} ${SIZE}`}
-+          className="-rotate-90"
-+          aria-hidden
-+        >
-+          <circle
-+            cx={SIZE / 2}
-+            cy={SIZE / 2}
-+            r={radius}
-+            fill="none"
-+            strokeWidth={STROKE}
-+            className="stroke-border"
-+          />
-+          {arcs.map(({ slice, length, offset: start }) => (
-+            <circle
-+              key={slice.key}
-+              cx={SIZE / 2}
-+              cy={SIZE / 2}
-+              r={radius}
-+              fill="none"
-+              strokeWidth={STROKE}
-+              strokeDasharray={`${Math.max(length - 2, 0)} ${circumference}`}
-+              strokeDashoffset={-start}
-+              className={
-+                slice.color ? categoryStrokeClasses[slice.color] : "stroke-muted-foreground"
-+              }
-+            />
-+          ))}
-+        </svg>
-+        <div aria-hidden className="absolute grid max-w-[7rem] place-items-center text-center">
-+          <span className="text-xs font-bold text-muted-foreground">{t("spent")}</span>
-+          <Amount
-+            minor={total.toString()}
-+            currency={currency}
-+            className="text-base font-extrabold"
-+          />
-+        </div>
++    <li
++      className={cn(
++        "flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3",
++        (rule.paused || ended) && "opacity-75",
++      )}
++    >
++      {isTransfer ? (
++        <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground">
++          <ArrowLeftRight aria-hidden className="size-5 rtl:-scale-x-100" />
++        </span>
++      ) : (
++        <CategoryBadge icon={category?.icon ?? "tag"} color={category?.color ?? "slate"} />
++      )}
++
++      <div className="min-w-0 flex-1">
++        <p dir="auto" className="truncate font-extrabold">
++          {title}
++        </p>
++        <p dir="auto" className="truncate text-sm text-muted-foreground">
++          {subtitle}
++        </p>
++        <p className="text-sm text-muted-foreground">
++          {t(`every.${rule.frequency}`, { interval: rule.interval })}
++          {" · "}
++          {rule.paused
++            ? t("statusPaused")
++            : ended
++              ? t("statusEnded")
++              : t("next", { date: dayLabel(rule.nextRunOn!, locale) })}
++        </p>
++        {onHold && (
++          <p className="mt-1 flex items-center gap-1.5 text-sm font-bold text-warning">
++            <TriangleAlert aria-hidden className="size-4 shrink-0" />
++            {t("onHold")}
++          </p>
++        )}
 +      </div>
 +
-+      <ul className="grid gap-2">
-+        {arcs.map(({ slice, share }) => (
-+          <li key={slice.key} className="flex items-center gap-3">
-+            {slice.category ? (
-+              <CategoryBadge
-+                icon={slice.category.icon}
-+                color={slice.category.color}
-+                className="size-8 rounded-lg"
++      <p
++        className={cn(
++          "shrink-0 text-lg font-extrabold",
++          rule.type === "income" && "text-income",
++          rule.type === "expense" && "text-expense",
++        )}
++      >
++        <Amount
++          minor={rule.type === "expense" ? `-${rule.amount}` : rule.amount}
++          currency={rule.currency}
++        />
++      </p>
++
++      <DropdownMenu>
++        <DropdownMenuTrigger asChild>
++          <Button variant="ghost" size="icon-sm" aria-label={t("actionsFor", { name: title })}>
++            <EllipsisVertical aria-hidden />
++          </Button>
++        </DropdownMenuTrigger>
++        <DropdownMenuContent align="end">
++          <DropdownMenuItem onSelect={onEdit}>
++            <Pencil aria-hidden />
++            {t("edit")}
++          </DropdownMenuItem>
++          {!ended && (
++            <DropdownMenuItem onSelect={onTogglePause}>
++              {rule.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
++              {rule.paused ? t("resume") : t("pause")}
++            </DropdownMenuItem>
++          )}
++          <DropdownMenuSeparator />
++          <DropdownMenuItem onSelect={onDelete} className="text-destructive focus:text-destructive">
++            <Trash2 aria-hidden />
++            {t("delete")}
++          </DropdownMenuItem>
++        </DropdownMenuContent>
++      </DropdownMenu>
++    </li>
++  );
++}
+diff --git a/apps/web/src/features/money/recurring/recurring-view.tsx b/apps/web/src/features/money/recurring/recurring-view.tsx
+new file mode 100644
+index 0000000..62a1c8e
+--- /dev/null
++++ b/apps/web/src/features/money/recurring/recurring-view.tsx
+@@ -0,0 +1,127 @@
++"use client";
++
++import type { Recurring } from "@lifeos/shared";
++import { Plus, Repeat } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { useEffect, useMemo, useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { useAccounts } from "@/features/money/accounts/use-accounts";
++import { useCategories } from "@/features/money/categories/use-categories";
++import { DeleteRecurringDialog } from "./delete-recurring-dialog";
++import { RecurringDialog } from "./recurring-dialog";
++import { RecurringRow } from "./recurring-row";
++import { useRecurring, useRunDueRecurring, useUpdateRecurring } from "./use-recurring";
++
++export function RecurringView() {
++  const t = useTranslations("Money.recurring");
++  const tc = useTranslations("Common");
++  const { data, isPending, isError, refetch } = useRecurring();
++  const accountsQuery = useAccounts();
++  const categoriesQuery = useCategories();
++  const update = useUpdateRecurring();
++
++  // Catch up on anything that came due since the last visit.
++  const { mutate: runDue } = useRunDueRecurring();
++  useEffect(() => runDue(), [runDue]);
++
++  // null = closed, {} = add, { rule } = edit
++  const [dialog, setDialog] = useState<{ rule?: Recurring } | null>(null);
++  const [deleting, setDeleting] = useState<Recurring | null>(null);
++
++  const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
++  const categories = useMemo(() => categoriesQuery.data?.categories ?? [], [categoriesQuery.data]);
++  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
++  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
++
++  const rules = data?.recurring ?? [];
++  const groups = [
++    { key: "active", rules: rules.filter((r) => !r.paused && r.nextRunOn !== null) },
++    { key: "paused", rules: rules.filter((r) => r.paused) },
++    { key: "ended", rules: rules.filter((r) => !r.paused && r.nextRunOn === null) },
++  ].filter((g) => g.rules.length > 0);
++
++  const hasAccounts = accounts.some((a) => a.archivedAt === null);
++
++  function togglePause(rule: Recurring) {
++    update.mutate(
++      { id: rule.id, input: { paused: !rule.paused } },
++      {
++        onSuccess: () => toast.success(t(rule.paused ? "toastResumed" : "toastPaused")),
++        onError: () => toast.error(t("errorSave")),
++      },
++    );
++  }
++
++  return (
++    <div className="mx-auto grid max-w-3xl gap-6">
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++        <Button onClick={() => setDialog({})} disabled={!hasAccounts}>
++          <Plus aria-hidden />
++          {t("add")}
++        </Button>
++      </div>
++
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++
++      {isError && (
++        <div className="flex flex-wrap items-center gap-3">
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
++            {tc("retry")}
++          </Button>
++        </div>
++      )}
++
++      {data && rules.length === 0 && (
++        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
++          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
++            <Repeat aria-hidden className="size-6" />
++          </span>
++          <h2 className="text-xl">{t("emptyTitle")}</h2>
++          <p className="text-muted-foreground">
++            {hasAccounts ? t("emptyDescription") : t("needAccount")}
++          </p>
++          {hasAccounts && (
++            <Button onClick={() => setDialog({})}>
++              <Plus aria-hidden />
++              {t("add")}
++            </Button>
++          )}
++        </section>
++      )}
++
++      {groups.map((group) => (
++        <section key={group.key} className="grid gap-3">
++          <h2 className="text-xl">{t(`groups.${group.key as "active" | "paused" | "ended"}`)}</h2>
++          <ul className="grid gap-3">
++            {group.rules.map((rule) => (
++              <RecurringRow
++                key={rule.id}
++                rule={rule}
++                account={accountById.get(rule.accountId)}
++                toAccount={rule.toAccountId ? accountById.get(rule.toAccountId) : undefined}
++                category={rule.categoryId ? categoryById.get(rule.categoryId) : undefined}
++                onEdit={() => setDialog({ rule })}
++                onTogglePause={() => togglePause(rule)}
++                onDelete={() => setDeleting(rule)}
 +              />
-+            ) : (
-+              <span
-+                aria-hidden
-+                className={cn(
-+                  "size-8 shrink-0 rounded-lg",
-+                  slice.key === "other" ? "bg-muted-foreground/30" : "bg-cat-slate/15",
-+                )}
-+              />
-+            )}
-+            <span dir="auto" className="min-w-0 flex-1 truncate font-bold">
-+              {slice.name}
-+            </span>
-+            <span className="text-sm text-muted-foreground tabular-nums">
-+              {t("percent", { value: Math.round(share * 100) })}
-+            </span>
-+            <Amount
-+              minor={slice.total.toString()}
-+              currency={currency}
-+              className="text-sm font-extrabold"
-+            />
-+          </li>
-+        ))}
-+      </ul>
++            ))}
++          </ul>
++        </section>
++      ))}
++
++      <RecurringDialog
++        open={dialog !== null}
++        rule={dialog?.rule}
++        accounts={accounts}
++        categories={categories}
++        onOpenChange={(open) => !open && setDialog(null)}
++      />
++      <DeleteRecurringDialog rule={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/money/transactions/use-transactions.ts b/apps/web/src/features/money/transactions/use-transactions.ts
-index 7c39bf5..fb556bb 100644
---- a/apps/web/src/features/money/transactions/use-transactions.ts
-+++ b/apps/web/src/features/money/transactions/use-transactions.ts
-@@ -3,6 +3,7 @@
- import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
- import type {
-   CreateTransactionInput,
-+  SpendingBreakdown,
-   Transaction,
-   TransactionFilters,
-   TransactionsResponse,
-@@ -47,6 +48,22 @@ export function useTransactionsSummary(filters: TransactionFilters) {
-   });
+diff --git a/apps/web/src/features/money/recurring/use-recurring.ts b/apps/web/src/features/money/recurring/use-recurring.ts
+new file mode 100644
+index 0000000..779b211
+--- /dev/null
++++ b/apps/web/src/features/money/recurring/use-recurring.ts
+@@ -0,0 +1,74 @@
++"use client";
++
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import type {
++  CreateRecurringInput,
++  Recurring,
++  RecurringList,
++  RunRecurringResult,
++  UpdateRecurringInput,
++} from "@lifeos/shared";
++import { accountsKey } from "@/features/money/accounts/use-accounts";
++import { budgetsKey } from "@/features/money/budgets/use-budgets";
++import { transactionsKey } from "@/features/money/transactions/use-transactions";
++import { api } from "@/lib/api";
++
++export const recurringKey = ["money", "recurring"] as const;
++
++export function useRecurring() {
++  return useQuery({
++    queryKey: recurringKey,
++    queryFn: () => api<RecurringList>("/money/recurring"),
++  });
++}
++
++function useRefreshRules() {
++  const qc = useQueryClient();
++  return () => qc.invalidateQueries({ queryKey: recurringKey });
++}
++
++export function useCreateRecurring() {
++  const onSuccess = useRefreshRules();
++  return useMutation({
++    mutationFn: (input: CreateRecurringInput) =>
++      api<Recurring>("/money/recurring", { method: "POST", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++export function useUpdateRecurring() {
++  const onSuccess = useRefreshRules();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: UpdateRecurringInput }) =>
++      api<Recurring>(`/money/recurring/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++export function useDeleteRecurring() {
++  const onSuccess = useRefreshRules();
++  return useMutation({
++    mutationFn: (id: string) => api<void>(`/money/recurring/${id}`, { method: "DELETE" }),
++    onSuccess,
++  });
++}
++
++/**
++ * Asks the API to create whatever is due now, so nothing waits for the daily job. When it
++ * created something, everything that shows transactions is refetched.
++ */
++export function useRunDueRecurring() {
++  const qc = useQueryClient();
++  return useMutation({
++    mutationFn: () => api<RunRecurringResult>("/money/recurring/run", { method: "POST" }),
++    onSuccess: ({ created }) => {
++      if (created === 0) return;
++      return Promise.all([
++        qc.invalidateQueries({ queryKey: recurringKey }),
++        qc.invalidateQueries({ queryKey: transactionsKey }),
++        qc.invalidateQueries({ queryKey: accountsKey }),
++        qc.invalidateQueries({ queryKey: budgetsKey }),
++      ]);
++    },
++  });
++}
+diff --git a/apps/web/src/features/money/transactions/period.ts b/apps/web/src/features/money/transactions/period.ts
+index d90c046..f51b09b 100644
+--- a/apps/web/src/features/money/transactions/period.ts
++++ b/apps/web/src/features/money/transactions/period.ts
+@@ -35,3 +35,13 @@ export function monthLabel(month: string, locale: string): string {
+     timeZone: "UTC",
+   }).format(new Date(Date.UTC(year, m - 1, 1)));
  }
- 
-+/** Expenses per category for the same filters. */
-+export function useSpendingBreakdown(filters: TransactionFilters) {
-+  return useQuery({
-+    queryKey: [...transactionsKey, "spending", filters],
-+    queryFn: () => api<SpendingBreakdown>(`/money/transactions/spending?${filterParams(filters)}`),
-+  });
++
++/** "5 Dec 2026" in the viewer's language. `day` is "YYYY-MM-DD". */
++export function dayLabel(day: string, locale: string): string {
++  return new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
++    day: "numeric",
++    month: "short",
++    year: "numeric",
++    timeZone: "UTC",
++  }).format(new Date(`${day}T00:00:00Z`));
 +}
+diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
+index 3ec5b61..3456a6e 100644
+--- a/apps/web/src/features/shell/navigation.ts
++++ b/apps/web/src/features/shell/navigation.ts
+@@ -4,6 +4,7 @@ import {
+   Landmark,
+   LayoutDashboard,
+   PiggyBank,
++  Repeat,
+   Settings,
+   Tags,
+   Target,
+@@ -20,6 +21,7 @@ export type NavKey =
+   | "accounts"
+   | "categories"
+   | "transactions"
++  | "recurring"
+   | "budgets"
+   | "goals"
+   | "reports"
+@@ -40,6 +42,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
+     { key: "accounts", href: "/money/accounts", icon: Landmark, enabled: true },
+     { key: "categories", href: "/money/categories", icon: Tags, enabled: true },
+     { key: "transactions", href: "/money/transactions", icon: ArrowLeftRight, enabled: true },
++    { key: "recurring", href: "/money/recurring", icon: Repeat, enabled: true },
+     { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
+     { key: "goals", href: "/money/goals", icon: Target, enabled: false },
+     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index a6db32c..9551c07 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -9,3 +9,4 @@ export * from "./money-units";
+ export * from "./categories";
+ export * from "./transactions";
+ export * from "./budgets";
++export * from "./recurring";
+diff --git a/packages/shared/src/recurring.ts b/packages/shared/src/recurring.ts
+new file mode 100644
+index 0000000..6b39172
+--- /dev/null
++++ b/packages/shared/src/recurring.ts
+@@ -0,0 +1,108 @@
++import { z } from "zod";
++import { currencySchema } from "./common";
++import { minorUnitsSchema } from "./money";
++import {
++  positiveMinorUnitsSchema,
++  transactionDateSchema,
++  transactionTypeSchema,
++} from "./transactions";
 +
-+/** The latest few transactions, newest first. */
-+export function useRecentTransactions(limit = 5) {
-+  return useQuery({
-+    queryKey: [...transactionsKey, "recent", limit],
-+    queryFn: () => api<TransactionsResponse>(`/money/transactions?limit=${limit}`),
-+  });
-+}
++const idSchema = z.cuid();
++const noteSchema = z.string().trim().max(200);
 +
- /** A transaction changes account balances and budget progress too, so those are refetched. */
- function useRefresh() {
-   const qc = useQueryClient();
-diff --git a/packages/shared/src/transactions.ts b/packages/shared/src/transactions.ts
-index 54673de..f29cc57 100644
---- a/packages/shared/src/transactions.ts
-+++ b/packages/shared/src/transactions.ts
-@@ -134,3 +134,16 @@ export const transactionsSummarySchema = z.object({
-   ),
- });
- export type TransactionsSummary = z.infer<typeof transactionsSummarySchema>;
++export const RECURRENCE_FREQUENCIES = ["weekly", "monthly", "yearly"] as const;
++export const recurrenceFrequencySchema = z.enum(RECURRENCE_FREQUENCIES);
++export type RecurrenceFrequency = z.infer<typeof recurrenceFrequencySchema>;
 +
-+export const spendingBreakdownSchema = z.object({
-+  /** Expenses grouped by category and currency, largest first within each currency. */
-+  items: z.array(
-+    z.object({
-+      /** null = expenses without a category. */
-+      categoryId: z.string().nullable(),
-+      currency: currencySchema,
-+      total: minorUnitsSchema,
-+    }),
-+  ),
++export const MAX_RECURRENCE_INTERVAL = 12;
++/** "Every N weeks/months/years". */
++const intervalSchema = z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL);
++
++export const recurringSchema = z.object({
++  id: z.string(),
++  type: transactionTypeSchema,
++  amount: minorUnitsSchema,
++  currency: currencySchema,
++  accountId: z.string(),
++  toAccountId: z.string().nullable(),
++  categoryId: z.string().nullable(),
++  note: z.string().nullable(),
++  frequency: recurrenceFrequencySchema,
++  interval: z.number().int(),
++  /** The first occurrence. The day of the month is taken from it (clamped in short months). */
++  startsOn: transactionDateSchema,
++  endsOn: transactionDateSchema.nullable(),
++  /** The next transaction to be created. Null once the series has ended. */
++  nextRunOn: transactionDateSchema.nullable(),
++  paused: z.boolean(),
++  createdAt: z.iso.datetime(),
 +});
-+export type SpendingBreakdown = z.infer<typeof spendingBreakdownSchema>;
++export type Recurring = z.infer<typeof recurringSchema>;
++
++export const recurringListSchema = z.object({ recurring: z.array(recurringSchema) });
++export type RecurringList = z.infer<typeof recurringListSchema>;
++
++const scheduleFields = {
++  frequency: recurrenceFrequencySchema,
++  interval: intervalSchema.default(1),
++  startsOn: transactionDateSchema,
++  /** Inclusive. Leave out to repeat until stopped. */
++  endsOn: transactionDateSchema.optional(),
++  note: noteSchema.optional(),
++};
++
++const validEnd = (v: { startsOn: string; endsOn?: string }) => !v.endsOn || v.endsOn >= v.startsOn;
++const endError = { message: "`endsOn` must not be before `startsOn`", path: ["endsOn"] };
++
++const createCashFlowSchema = z
++  .strictObject({
++    type: z.enum(["income", "expense"]),
++    amount: positiveMinorUnitsSchema,
++    accountId: idSchema,
++    categoryId: idSchema,
++    ...scheduleFields,
++  })
++  .refine(validEnd, endError);
++
++const createTransferSchema = z
++  .strictObject({
++    type: z.literal("transfer"),
++    amount: positiveMinorUnitsSchema,
++    accountId: idSchema.describe("Source account"),
++    toAccountId: idSchema.describe("Destination account, in the same currency"),
++    ...scheduleFields,
++  })
++  .refine(validEnd, endError)
++  .refine((v) => v.accountId !== v.toAccountId, {
++    message: "Choose two different accounts",
++    path: ["toAccountId"],
++  });
++
++export const createRecurringSchema = z.discriminatedUnion("type", [
++  createCashFlowSchema,
++  createTransferSchema,
++]);
++export type CreateRecurringInput = z.input<typeof createRecurringSchema>;
++
++// type, frequency, interval and startsOn are not editable: delete the rule and add a new one.
++export const updateRecurringSchema = z.strictObject({
++  amount: positiveMinorUnitsSchema.optional(),
++  accountId: idSchema.optional(),
++  toAccountId: idSchema.optional(),
++  categoryId: idSchema.optional(),
++  /** null clears the note. */
++  note: noteSchema.nullable().optional(),
++  /** null repeats until stopped. */
++  endsOn: transactionDateSchema.nullable().optional(),
++  /** Resuming skips the occurrences missed while paused. */
++  paused: z.boolean().optional(),
++});
++export type UpdateRecurringInput = z.input<typeof updateRecurringSchema>;
++
++export const recurringIdSchema = idSchema;
++
++export const runRecurringResultSchema = z.object({
++  /** How many transactions were created. */
++  created: z.number().int(),
++});
++export type RunRecurringResult = z.infer<typeof runRecurringResultSchema>;

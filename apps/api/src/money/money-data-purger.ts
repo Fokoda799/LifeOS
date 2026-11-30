@@ -6,6 +6,7 @@ import {
 import { AccountsService } from './accounts/accounts.service';
 import { CategoriesService } from './categories/categories.service';
 import { BudgetsService } from './budgets/budgets.service';
+import { RecurringService } from './recurring/recurring.service';
 import { TransactionsService } from './transactions/transactions.service';
 
 @Injectable()
@@ -18,6 +19,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly categories: CategoriesService,
     private readonly transactions: TransactionsService,
     private readonly budgets: BudgetsService,
+    private readonly recurring: RecurringService,
   ) {}
 
   onModuleInit() {
@@ -26,7 +28,8 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
 
   /** Erases everything the user stored in Money. New Money tables go here (children first). */
   async purge(userId: string) {
-    // Children first: transactions reference both accounts and categories.
+    // Children first: transactions and recurring rules reference both accounts and categories.
+    await this.recurring.removeAllForUser(userId);
     await this.transactions.removeAllForUser(userId);
     await this.budgets.removeAllForUser(userId);
     await this.categories.removeAllForUser(userId);

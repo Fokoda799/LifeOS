@@ -19,7 +19,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { breakdown, summarize } from './summary';
 import { toDbDate, toTransactionDto } from './transactions.mapper';
 
-type Refs = {
+export type TransactionRefs = {
   type: TransactionType;
   accountId: string;
   toAccountId: string | null;
@@ -119,7 +119,7 @@ export class TransactionsService {
     userId: string,
     input: CreateTransactionInput,
   ): Promise<Transaction> {
-    const refs: Refs = {
+    const refs: TransactionRefs = {
       type: input.type,
       accountId: input.accountId,
       toAccountId: input.type === 'transfer' ? input.toAccountId : null,
@@ -145,7 +145,7 @@ export class TransactionsService {
     input: UpdateTransactionInput,
   ): Promise<Transaction> {
     const existing = await this.getOwned(userId, id);
-    const refs: Refs = {
+    const refs: TransactionRefs = {
       type: existing.type,
       accountId: input.accountId ?? existing.accountId,
       toAccountId: input.toAccountId ?? existing.toAccountId,
@@ -203,10 +203,10 @@ export class TransactionsService {
    * Returns the currency to store. `previous` lets an existing transaction keep an account
    * or category that was archived since, but a newly chosen one can't be archived.
    */
-  private async checkRefs(
+  async checkRefs(
     userId: string,
-    refs: Refs,
-    previous?: Omit<Refs, 'type'>,
+    refs: TransactionRefs,
+    previous?: Omit<TransactionRefs, 'type'>,
   ): Promise<string> {
     const account = await this.ownedAccount(
       userId,

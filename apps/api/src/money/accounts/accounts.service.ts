@@ -98,6 +98,14 @@ export class AccountsService {
         'This account has transactions. Archive it instead.',
       );
     }
+    const rules = await this.prisma.recurringTransaction.count({
+      where: { userId, OR: [{ accountId: id }, { toAccountId: id }] },
+    });
+    if (rules > 0) {
+      throw new ConflictException(
+        'This account has recurring transactions. Archive it instead.',
+      );
+    }
     const { count } = await this.prisma.account.deleteMany({
       where: { id, userId },
     });
