@@ -7,6 +7,9 @@ import { BudgetsService } from './budgets/budgets.service';
 import { MoneyDataPurger } from './money-data-purger';
 import { CategoriesController } from './categories/categories.controller';
 import { CategoriesService } from './categories/categories.service';
+import { RecurringController } from './recurring/recurring.controller';
+import { RecurringScheduler } from './recurring/recurring.scheduler';
+import { RecurringService } from './recurring/recurring.service';
 import { TransactionsController } from './transactions/transactions.controller';
 import { TransactionsService } from './transactions/transactions.service';
 
@@ -17,6 +20,7 @@ import { TransactionsService } from './transactions/transactions.service';
     CategoriesController,
     TransactionsController,
     BudgetsController,
+    RecurringController,
   ],
   providers: [
     AccountsService,
@@ -24,6 +28,8 @@ import { TransactionsService } from './transactions/transactions.service';
     CategoriesService,
     TransactionsService,
     BudgetsService,
+    RecurringService,
+    RecurringScheduler,
   ],
 })
 export class MoneyModule {}

@@ -85,6 +85,14 @@ export class CategoriesService {
         'This category has transactions. Archive it instead.',
       );
     }
+    const rules = await this.prisma.recurringTransaction.count({
+      where: { userId, categoryId: id },
+    });
+    if (rules > 0) {
+      throw new ConflictException(
+        'This category has recurring transactions. Archive it instead.',
+      );
+    }
     await this.prisma.category.deleteMany({ where: { id, userId } });
   }
 

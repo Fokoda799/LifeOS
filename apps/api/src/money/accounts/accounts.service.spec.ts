@@ -22,6 +22,7 @@ function setup() {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       deleteMany: vi.fn(),
     },
+    recurringTransaction: { count: vi.fn().mockResolvedValue(0) },
     transaction: {
       count: vi.fn().mockResolvedValue(0),
       groupBy: vi.fn().mockResolvedValue([]),
@@ -124,6 +125,19 @@ describe('AccountsService', () => {
     await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('refuses to delete an account that a recurring rule uses', async () => {
+    const { prisma, service } = setup();
+    prisma.recurringTransaction.count.mockResolvedValueOnce(1);
+    await expect(service.remove('u1', 'c1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(prisma.recurringTransaction.count.mock.calls[0][0].where).toEqual({
+      userId: 'u1',
+      OR: [{ accountId: 'c1' }, { toAccountId: 'c1' }],
+    });
+    expect(prisma.account.deleteMany).not.toHaveBeenCalled();
   });
 
   it('refuses to delete an account that has transactions', async () => {

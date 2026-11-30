@@ -152,7 +152,8 @@
     "budgets": "Budgets",
     "goals": "Objectifs",
     "reports": "Rapports",
-    "tools": "Outils"
+    "tools": "Outils",
+    "recurring": "Récurrentes"
   },
   "Shell": {
     "mainDashboard": "Tableau de bord principal",
@@ -508,6 +509,65 @@
       "recentTitle": "Récent",
       "seeAll": "Tout voir",
       "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
+    },
+    "recurring": {
+      "description": "Loyer, salaire, abonnements : configurez-le une fois et les transactions sont créées pour vous au bon jour.",
+      "add": "Ajouter une récurrence",
+      "emptyTitle": "Rien de récurrent pour l'instant",
+      "emptyDescription": "Ajoutez un loyer, un salaire ou un abonnement et il sera enregistré automatiquement.",
+      "needAccount": "Ajoutez d'abord un compte, puis vous pourrez créer des transactions récurrentes.",
+      "groups": {
+        "active": "Actives",
+        "paused": "En pause",
+        "ended": "Terminées"
+      },
+      "every": {
+        "weekly": "{interval, plural, one {Chaque semaine} other {Toutes les # semaines}}",
+        "monthly": "{interval, plural, one {Chaque mois} other {Tous les # mois}}",
+        "yearly": "{interval, plural, one {Chaque année} other {Tous les # ans}}"
+      },
+      "units": {
+        "weekly": "Semaines",
+        "monthly": "Mois",
+        "yearly": "Années"
+      },
+      "next": "Prochaine : {date}",
+      "statusPaused": "En pause",
+      "statusEnded": "Terminée",
+      "startedOn": "Commencée le {date}",
+      "onHold": "En attente : son compte ou sa catégorie est archivé. Restaurez-le pour continuer.",
+      "actionsFor": "Actions pour {name}",
+      "edit": "Modifier",
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "delete": "Supprimer",
+      "createTitle": "Ajouter une transaction récurrente",
+      "editTitle": "Modifier la transaction récurrente",
+      "dialogDescription": "Les transactions sont créées automatiquement, une par date.",
+      "scheduleLocked": "Le type et la fréquence ne peuvent pas être modifiés. Supprimez celle-ci et ajoutez-en une nouvelle.",
+      "repeats": "Se répète",
+      "everyN": "Tous les combien",
+      "startsOn": "Commence le",
+      "endsOn": "Se termine le (facultatif)",
+      "endsOnHint": "Laissez vide pour répéter jusqu'à ce que vous l'arrêtiez.",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "create": "Ajouter",
+      "creating": "Ajout…",
+      "cancel": "Annuler",
+      "toastCreated": "Transaction récurrente ajoutée.",
+      "toastSaved": "Modifications enregistrées.",
+      "toastPaused": "Mise en pause.",
+      "toastResumed": "Reprise. Les dates manquées sont ignorées.",
+      "toastDeleted": "Transaction récurrente supprimée.",
+      "errorLoad": "Impossible de charger vos transactions récurrentes.",
+      "errorSave": "Impossible d'enregistrer. Réessayez.",
+      "errorArchived": "Ce compte ou cette catégorie est archivé. Choisissez-en un autre.",
+      "errorDelete": "Impossible de supprimer. Réessayez.",
+      "errorEndBeforeStart": "La date de fin ne peut pas précéder la date de début.",
+      "errorInterval": "Saisissez un nombre de 1 à {max}.",
+      "deleteTitle": "Supprimer cette transaction récurrente ?",
+      "deleteDescription": "Plus aucune transaction ne sera créée. Celles déjà créées restent."
     }
   }
 }
