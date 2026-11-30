@@ -1,1125 +1,959 @@
 diff --git a/apps/api/src/money/budgets/budget-progress.spec.ts b/apps/api/src/money/budgets/budget-progress.spec.ts
-new file mode 100644
-index 0000000..b63fe52
---- /dev/null
+index b63fe52..06947c0 100644
+--- a/apps/api/src/money/budgets/budget-progress.spec.ts
 +++ b/apps/api/src/money/budgets/budget-progress.spec.ts
-@@ -0,0 +1,20 @@
-+import { budgetProgress } from '@lifeos/shared';
+@@ -3,11 +3,26 @@ import { budgetProgress } from '@lifeos/shared';
+ describe('budgetProgress', () => {
+   it('is ok below 80%, warning from 80% up to the limit, over past it', () => {
+     expect(budgetProgress('0', '100000')).toEqual({ percent: 0, tone: 'ok' });
+-    expect(budgetProgress('79999', '100000')).toEqual({ percent: 79, tone: 'ok' });
+-    expect(budgetProgress('80000', '100000')).toEqual({ percent: 80, tone: 'warning' });
+-    expect(budgetProgress('100000', '100000')).toEqual({ percent: 100, tone: 'warning' });
+-    expect(budgetProgress('100001', '100000')).toEqual({ percent: 100, tone: 'over' });
+-    expect(budgetProgress('250000', '100000')).toEqual({ percent: 250, tone: 'over' });
++    expect(budgetProgress('79999', '100000')).toEqual({
++      percent: 79,
++      tone: 'ok',
++    });
++    expect(budgetProgress('80000', '100000')).toEqual({
++      percent: 80,
++      tone: 'warning',
++    });
++    expect(budgetProgress('100000', '100000')).toEqual({
++      percent: 100,
++      tone: 'warning',
++    });
++    expect(budgetProgress('100001', '100000')).toEqual({
++      percent: 100,
++      tone: 'over',
++    });
++    expect(budgetProgress('250000', '100000')).toEqual({
++      percent: 250,
++      tone: 'over',
++    });
+   });
+ 
+   it('never divides by a missing limit', () => {
+@@ -15,6 +30,8 @@ describe('budgetProgress', () => {
+   });
+ 
+   it('is exact for amounts above 2^53', () => {
+-    expect(budgetProgress('9007199254740993', '9007199254740993').tone).toBe('warning');
++    expect(budgetProgress('9007199254740993', '9007199254740993').tone).toBe(
++      'warning',
++    );
+   });
+ });
+diff --git a/apps/api/src/money/transactions/summary.spec.ts b/apps/api/src/money/transactions/summary.spec.ts
+index 713df04..50b7a49 100644
+--- a/apps/api/src/money/transactions/summary.spec.ts
++++ b/apps/api/src/money/transactions/summary.spec.ts
+@@ -1,4 +1,4 @@
+-import { summarize } from './summary';
++import { breakdown, summarize } from './summary';
+ 
+ describe('summarize', () => {
+   it('totals income, expense and net per currency, sorted by currency', () => {
+@@ -28,3 +28,32 @@ describe('summarize', () => {
+     ).toBe('9007199254740993');
+   });
+ });
 +
-+describe('budgetProgress', () => {
-+  it('is ok below 80%, warning from 80% up to the limit, over past it', () => {
-+    expect(budgetProgress('0', '100000')).toEqual({ percent: 0, tone: 'ok' });
-+    expect(budgetProgress('79999', '100000')).toEqual({ percent: 79, tone: 'ok' });
-+    expect(budgetProgress('80000', '100000')).toEqual({ percent: 80, tone: 'warning' });
-+    expect(budgetProgress('100000', '100000')).toEqual({ percent: 100, tone: 'warning' });
-+    expect(budgetProgress('100001', '100000')).toEqual({ percent: 100, tone: 'over' });
-+    expect(budgetProgress('250000', '100000')).toEqual({ percent: 250, tone: 'over' });
++describe('breakdown', () => {
++  it('sorts by currency, then largest first, and keeps uncategorized', () => {
++    expect(
++      breakdown([
++        { categoryId: 'a', currency: 'MAD', sum: 100n },
++        { categoryId: null, currency: 'MAD', sum: 900n },
++        { categoryId: 'b', currency: 'EUR', sum: 5n },
++        { categoryId: 'c', currency: 'MAD', sum: 400n },
++      ]),
++    ).toEqual([
++      { categoryId: 'b', currency: 'EUR', total: '5' },
++      { categoryId: null, currency: 'MAD', total: '900' },
++      { categoryId: 'c', currency: 'MAD', total: '400' },
++      { categoryId: 'a', currency: 'MAD', total: '100' },
++    ]);
 +  });
 +
-+  it('never divides by a missing limit', () => {
-+    expect(budgetProgress('500', '0')).toEqual({ percent: 0, tone: 'ok' });
-+  });
-+
-+  it('is exact for amounts above 2^53', () => {
-+    expect(budgetProgress('9007199254740993', '9007199254740993').tone).toBe('warning');
++  it('drops empty sums and stays exact above 2^53', () => {
++    expect(breakdown([{ categoryId: 'a', currency: 'MAD', sum: 0n }])).toEqual(
++      [],
++    );
++    expect(
++      breakdown([
++        { categoryId: 'a', currency: 'MAD', sum: 9_007_199_254_740_993n },
++      ])[0].total,
++    ).toBe('9007199254740993');
 +  });
 +});
+diff --git a/apps/api/src/money/transactions/summary.ts b/apps/api/src/money/transactions/summary.ts
+index 13cf085..5a088ba 100644
+--- a/apps/api/src/money/transactions/summary.ts
++++ b/apps/api/src/money/transactions/summary.ts
+@@ -1,4 +1,4 @@
+-import type { TransactionsSummary } from '@lifeos/shared';
++import type { SpendingBreakdown, TransactionsSummary } from '@lifeos/shared';
+ 
+ export type SumRow = {
+   currency: string;
+@@ -24,3 +24,29 @@ export function summarize(rows: SumRow[]): TransactionsSummary['totals'] {
+       net: (t.income - t.expense).toString(),
+     }));
+ }
++
++export type CategorySumRow = {
++  categoryId: string | null;
++  currency: string;
++  sum: bigint;
++};
++
++/** Expense totals per category, grouped by currency (A to Z), largest first within each. */
++export function breakdown(rows: CategorySumRow[]): SpendingBreakdown['items'] {
++  return rows
++    .filter((r) => r.sum > 0n)
++    .sort((a, b) =>
++      a.currency !== b.currency
++        ? a.currency.localeCompare(b.currency)
++        : a.sum === b.sum
++          ? 0
++          : a.sum > b.sum
++            ? -1
++            : 1,
++    )
++    .map((r) => ({
++      categoryId: r.categoryId,
++      currency: r.currency,
++      total: r.sum.toString(),
++    }));
++}
+diff --git a/apps/api/src/money/transactions/transactions.controller.ts b/apps/api/src/money/transactions/transactions.controller.ts
+index 78313f1..228b479 100644
+--- a/apps/api/src/money/transactions/transactions.controller.ts
++++ b/apps/api/src/money/transactions/transactions.controller.ts
+@@ -19,6 +19,7 @@ import {
+   createTransactionSchema,
+   listTransactionsQuerySchema,
+   transactionFiltersSchema,
++  spendingBreakdownSchema,
+   transactionsSummarySchema,
+   type TransactionFilters,
+   transactionIdSchema,
+@@ -96,6 +97,22 @@ export class TransactionsController {
+     return this.transactions.summary(user.id, query);
+   }
+ 
++  @Get('spending')
++  @ApiQuery({ name: 'accountId', required: false })
++  @ApiQuery({ name: 'categoryId', required: false })
++  @ApiQuery({ name: 'from', required: false, description: 'YYYY-MM-DD' })
++  @ApiQuery({ name: 'to', required: false, description: 'YYYY-MM-DD' })
++  @ApiQuery({ name: 'q', required: false, description: 'Search the note' })
++  @ZodResponse(200, spendingBreakdownSchema)
++  @ApiErrors(400, 401, 403)
++  spending(
++    @CurrentUser() user: { id: string },
++    @Query(new ZodValidationPipe(transactionFiltersSchema))
++    query: TransactionFilters,
++  ) {
++    return this.transactions.spending(user.id, query);
++  }
++
+   @Post()
+   @ZodBody(createTransactionSchema)
+   @ZodResponse(201, transactionSchema)
+diff --git a/apps/api/src/money/transactions/transactions.service.ts b/apps/api/src/money/transactions/transactions.service.ts
+index fbab99b..9f8aede 100644
+--- a/apps/api/src/money/transactions/transactions.service.ts
++++ b/apps/api/src/money/transactions/transactions.service.ts
+@@ -8,6 +8,7 @@ import type {
+   CreateTransactionInput,
+   ListTransactionsQuery,
+   TransactionFilters,
++  SpendingBreakdown,
+   TransactionsSummary,
+   Transaction,
+   TransactionsResponse,
+@@ -15,7 +16,7 @@ import type {
+   UpdateTransactionInput,
+ } from '@lifeos/shared';
+ import { PrismaService } from '../../prisma/prisma.service';
+-import { summarize } from './summary';
++import { breakdown, summarize } from './summary';
+ import { toDbDate, toTransactionDto } from './transactions.mapper';
+ 
+ type Refs = {
+@@ -78,6 +79,38 @@ export class TransactionsService {
+     };
+   }
+ 
++  /** Expenses per category for the same filters (the type filter is ignored: always expenses). */
++  async spending(
++    userId: string,
++    filters: TransactionFilters,
++  ): Promise<SpendingBreakdown> {
++    const rows = await this.prisma.transaction.groupBy({
++      by: ['categoryId', 'currency'],
++      where: {
++        AND: [
++          this.where(userId, { ...filters, type: undefined }),
++          { type: 'expense' },
++        ],
++      },
++      _sum: { amount: true },
++    });
++    return {
++      items: breakdown(
++        rows.map(
++          (r: {
++            categoryId: string | null;
++            currency: string;
++            _sum: { amount: bigint | null };
++          }) => ({
++            categoryId: r.categoryId,
++            currency: r.currency,
++            sum: r._sum.amount ?? 0n,
++          }),
++        ),
++      ),
++    };
++  }
++
+   async get(userId: string, id: string): Promise<Transaction> {
+     return toTransactionDto(await this.getOwned(userId, id));
+   }
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 6a02a56..b40ee56 100644
+index b40ee56..6d569c2 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -445,6 +445,48 @@
-       "addAnother": "إضافة أخرى",
-       "add": "إضافة",
-       "adding": "جارٍ الإضافة…"
+@@ -487,6 +487,27 @@
+       "removeDescription": "تتوقف ابتداءً من {month}. تحتفظ بها الأشهر السابقة، فلا يتغير سجلّك.",
+       "historyTitle": "المتبقي حسب الشهر",
+       "historyDescription": "ما سمح به كل شهر، وما أنفقته، وما بقي."
 +    },
-+    "budgets": {
-+      "description": "حدّد حداً شهرياً لكل فئة، أو حداً واحداً لكل إنفاقك. يبدأ كل شهر من جديد، ويُحفظ ما تبقى لك في السجل.",
-+      "add": "إضافة ميزانية",
-+      "overall": "كل الإنفاق",
-+      "spentOf": "{spent} من {limit}",
-+      "left": "المتبقي {amount}",
-+      "over": "تجاوز بمقدار {amount}",
-+      "status": {
-+        "ok": "ضمن الحد",
-+        "warning": "قريب من الحد",
-+        "over": "تجاوزت الميزانية"
-+      },
-+      "ringLabel": "تم استخدام {percent}٪ من الميزانية",
-+      "actionsFor": "إجراءات {name}",
-+      "edit": "تعديل",
-+      "remove": "إزالة",
-+      "emptyTitle": "لا توجد ميزانيات هذا الشهر",
-+      "emptyDescription": "أضف حداً لفئة، أو لكل إنفاقك، لترى أين وصلت.",
-+      "createTitle": "إضافة ميزانية",
-+      "editTitle": "تعديل الميزانية",
-+      "dialogDescription": "يتكرر الحد كل شهر ابتداءً من الشهر المعروض.",
-+      "scope": "تنطبق على",
-+      "currency": "العملة",
-+      "amount": "الحد الشهري",
-+      "fromMonth": "ابتداءً من {month}. تحتفظ الأشهر السابقة بحدّها.",
-+      "locked": "لا يمكن تغيير الفئة والعملة. أزل الميزانية وأضف ميزانية جديدة.",
-+      "save": "حفظ",
-+      "saving": "جارٍ الحفظ…",
-+      "create": "إضافة الميزانية",
-+      "creating": "جارٍ الإضافة…",
-+      "cancel": "إلغاء",
-+      "toastSaved": "تم حفظ الميزانية.",
-+      "toastRemoved": "تمت إزالة الميزانية.",
-+      "errorSave": "تعذّر حفظ الميزانية. حاول مرة أخرى.",
-+      "errorArchived": "هذه الفئة مؤرشفة. اختر فئة أخرى.",
-+      "errorLoad": "تعذّر تحميل ميزانياتك.",
-+      "errorRemove": "تعذّرت إزالة الميزانية. حاول مرة أخرى.",
-+      "removeTitle": "إزالة هذه الميزانية؟",
-+      "removeDescription": "تتوقف ابتداءً من {month}. تحتفظ بها الأشهر السابقة، فلا يتغير سجلّك.",
-+      "historyTitle": "المتبقي حسب الشهر",
-+      "historyDescription": "ما سمح به كل شهر، وما أنفقته، وما بقي."
++    "dashboard": {
++      "errorLoad": "تعذّر تحميل هذا.",
++      "emptyTitle": "ابدأ بحساب",
++      "emptyDescription": "أضف المكان الذي توجد فيه أموالك (نقد، بنك، محفظة) لتدبّ الحياة في لوحتك.",
++      "emptyAction": "إضافة حساب",
++      "balanceTitle": "الرصيد الإجمالي",
++      "acrossAccounts": "موزّعة على {count, plural, one {حساب واحد} two {حسابين} few {# حسابات} many {# حساباً} other {# حساب}}",
++      "monthTitle": "{month}",
++      "seeTransactions": "المعاملات",
++      "monthEmpty": "لا شيء مسجّل هذا الشهر بعد.",
++      "spendingTitle": "أين ذهبت أموالك",
++      "spent": "المنفق",
++      "other": "أخرى",
++      "percent": "{value}٪",
++      "donutLabel": "إنفاق هذا الشهر، المجموع {total}",
++      "budgetsTitle": "الميزانيات",
++      "seeBudgets": "كل الميزانيات",
++      "recentTitle": "الأحدث",
++      "seeAll": "عرض الكل",
++      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
      }
    }
  }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 3d62ed2..822567d 100644
+index 822567d..31d64e8 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -445,6 +445,48 @@
-       "addAnother": "Add another",
-       "add": "Add",
-       "adding": "Adding…"
+@@ -487,6 +487,27 @@
+       "removeDescription": "It stops from {month} onwards. Earlier months keep it, so your history doesn't change.",
+       "historyTitle": "Leftover by month",
+       "historyDescription": "What each month allowed, what you spent and what was left."
 +    },
-+    "budgets": {
-+      "description": "Set a monthly limit per category, or one for all your spending. Each month starts fresh, and what you have left is kept in the history.",
-+      "add": "Add budget",
-+      "overall": "All spending",
-+      "spentOf": "{spent} of {limit}",
-+      "left": "{amount} left",
-+      "over": "{amount} over",
-+      "status": {
-+        "ok": "On track",
-+        "warning": "Close to the limit",
-+        "over": "Over budget"
-+      },
-+      "ringLabel": "{percent}% of the budget used",
-+      "actionsFor": "Actions for {name}",
-+      "edit": "Edit",
-+      "remove": "Remove",
-+      "emptyTitle": "No budgets this month",
-+      "emptyDescription": "Add a limit for a category, or for all your spending, to see how you're doing.",
-+      "createTitle": "Add budget",
-+      "editTitle": "Edit budget",
-+      "dialogDescription": "A limit repeats every month from the month you are viewing.",
-+      "scope": "Applies to",
-+      "currency": "Currency",
-+      "amount": "Monthly limit",
-+      "fromMonth": "From {month} onwards. Earlier months keep their limit.",
-+      "locked": "The category and currency can't be changed. Remove the budget and add a new one instead.",
-+      "save": "Save",
-+      "saving": "Saving…",
-+      "create": "Add budget",
-+      "creating": "Adding…",
-+      "cancel": "Cancel",
-+      "toastSaved": "Budget saved.",
-+      "toastRemoved": "Budget removed.",
-+      "errorSave": "Couldn't save the budget. Try again.",
-+      "errorArchived": "That category is archived. Choose another.",
-+      "errorLoad": "Couldn't load your budgets.",
-+      "errorRemove": "Couldn't remove the budget. Try again.",
-+      "removeTitle": "Remove this budget?",
-+      "removeDescription": "It stops from {month} onwards. Earlier months keep it, so your history doesn't change.",
-+      "historyTitle": "Leftover by month",
-+      "historyDescription": "What each month allowed, what you spent and what was left."
++    "dashboard": {
++      "errorLoad": "Couldn't load this.",
++      "emptyTitle": "Start with an account",
++      "emptyDescription": "Add where your money lives (cash, a bank, a wallet) and your dashboard comes alive.",
++      "emptyAction": "Add an account",
++      "balanceTitle": "Total balance",
++      "acrossAccounts": "Across {count, plural, one {# account} other {# accounts}}",
++      "monthTitle": "{month}",
++      "seeTransactions": "Transactions",
++      "monthEmpty": "Nothing recorded this month yet.",
++      "spendingTitle": "Where your money went",
++      "spent": "Spent",
++      "other": "Other",
++      "percent": "{value}%",
++      "donutLabel": "Spending this month, {total} in total",
++      "budgetsTitle": "Budgets",
++      "seeBudgets": "All budgets",
++      "recentTitle": "Recent",
++      "seeAll": "See all",
++      "recentEmpty": "No transactions yet. Use the + button to add one."
      }
    }
  }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index fe685e4..6dbf6d2 100644
+index 6dbf6d2..23c2e0e 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -445,6 +445,48 @@
-       "addAnother": "En ajouter une autre",
-       "add": "Ajouter",
-       "adding": "Ajout…"
+@@ -487,6 +487,27 @@
+       "removeDescription": "Il s'arrête à partir de {month}. Les mois précédents le conservent, votre historique ne change donc pas.",
+       "historyTitle": "Reste par mois",
+       "historyDescription": "Ce que chaque mois permettait, ce que vous avez dépensé et ce qu'il restait."
 +    },
-+    "budgets": {
-+      "description": "Fixez une limite mensuelle par catégorie, ou une seule pour toutes vos dépenses. Chaque mois repart de zéro et ce qu'il vous reste est conservé dans l'historique.",
-+      "add": "Ajouter un budget",
-+      "overall": "Toutes les dépenses",
-+      "spentOf": "{spent} sur {limit}",
-+      "left": "{amount} restants",
-+      "over": "{amount} de dépassement",
-+      "status": {
-+        "ok": "Dans les clous",
-+        "warning": "Proche de la limite",
-+        "over": "Budget dépassé"
-+      },
-+      "ringLabel": "{percent} % du budget utilisé",
-+      "actionsFor": "Actions pour {name}",
-+      "edit": "Modifier",
-+      "remove": "Retirer",
-+      "emptyTitle": "Aucun budget ce mois-ci",
-+      "emptyDescription": "Ajoutez une limite pour une catégorie, ou pour toutes vos dépenses, afin de voir où vous en êtes.",
-+      "createTitle": "Ajouter un budget",
-+      "editTitle": "Modifier le budget",
-+      "dialogDescription": "Une limite se répète chaque mois à partir du mois affiché.",
-+      "scope": "S'applique à",
-+      "currency": "Devise",
-+      "amount": "Limite mensuelle",
-+      "fromMonth": "À partir de {month}. Les mois précédents gardent leur limite.",
-+      "locked": "La catégorie et la devise ne peuvent pas être modifiées. Retirez le budget et ajoutez-en un nouveau.",
-+      "save": "Enregistrer",
-+      "saving": "Enregistrement…",
-+      "create": "Ajouter le budget",
-+      "creating": "Ajout…",
-+      "cancel": "Annuler",
-+      "toastSaved": "Budget enregistré.",
-+      "toastRemoved": "Budget retiré.",
-+      "errorSave": "Impossible d'enregistrer le budget. Réessayez.",
-+      "errorArchived": "Cette catégorie est archivée. Choisissez-en une autre.",
-+      "errorLoad": "Impossible de charger vos budgets.",
-+      "errorRemove": "Impossible de retirer le budget. Réessayez.",
-+      "removeTitle": "Retirer ce budget ?",
-+      "removeDescription": "Il s'arrête à partir de {month}. Les mois précédents le conservent, votre historique ne change donc pas.",
-+      "historyTitle": "Reste par mois",
-+      "historyDescription": "Ce que chaque mois permettait, ce que vous avez dépensé et ce qu'il restait."
++    "dashboard": {
++      "errorLoad": "Impossible de charger ceci.",
++      "emptyTitle": "Commencez par un compte",
++      "emptyDescription": "Ajoutez où se trouve votre argent (espèces, banque, portefeuille) et votre tableau de bord prend vie.",
++      "emptyAction": "Ajouter un compte",
++      "balanceTitle": "Solde total",
++      "acrossAccounts": "Sur {count, plural, one {# compte} other {# comptes}}",
++      "monthTitle": "{month}",
++      "seeTransactions": "Transactions",
++      "monthEmpty": "Rien d'enregistré ce mois-ci.",
++      "spendingTitle": "Où est parti votre argent",
++      "spent": "Dépensé",
++      "other": "Autres",
++      "percent": "{value} %",
++      "donutLabel": "Dépenses du mois, {total} au total",
++      "budgetsTitle": "Budgets",
++      "seeBudgets": "Tous les budgets",
++      "recentTitle": "Récent",
++      "seeAll": "Tout voir",
++      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
      }
    }
  }
-diff --git a/apps/web/src/app/[locale]/(app)/money/budgets/page.tsx b/apps/web/src/app/[locale]/(app)/money/budgets/page.tsx
-new file mode 100644
-index 0000000..49dd288
---- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/money/budgets/page.tsx
-@@ -0,0 +1,5 @@
-+import { BudgetsView } from "@/features/money/budgets/budgets-view";
+diff --git a/apps/web/src/app/[locale]/(app)/money/page.tsx b/apps/web/src/app/[locale]/(app)/money/page.tsx
+index 422565a..d3ca3a5 100644
+--- a/apps/web/src/app/[locale]/(app)/money/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/money/page.tsx
+@@ -1,10 +1,5 @@
+-import { useTranslations } from "next-intl";
++import { DashboardView } from "@/features/money/dashboard/dashboard-view";
+ 
+ export default function MoneyPage() {
+-  const ts = useTranslations("Shell");
+-  return (
+-    <div className="grid gap-2">
+-      <p className="text-muted-foreground">{ts("comingSoonText")}</p>
+-    </div>
+-  );
++  return <DashboardView />;
+ }
+diff --git a/apps/web/src/features/money/categories/category-style.ts b/apps/web/src/features/money/categories/category-style.ts
+index 4fede8c..65025d3 100644
+--- a/apps/web/src/features/money/categories/category-style.ts
++++ b/apps/web/src/features/money/categories/category-style.ts
+@@ -72,3 +72,17 @@ export const categoryColorClasses: Record<CategoryColor, { tint: string; swatch:
+   green: { tint: "bg-cat-green/15 text-cat-green", swatch: "bg-cat-green" },
+   slate: { tint: "bg-cat-slate/15 text-cat-slate", swatch: "bg-cat-slate" },
+ };
 +
-+export default function BudgetsPage() {
-+  return <BudgetsView />;
-+}
-diff --git a/apps/web/src/features/money/budgets/budget-card.tsx b/apps/web/src/features/money/budgets/budget-card.tsx
++/** For SVG strokes (the spending donut). */
++export const categoryStrokeClasses: Record<CategoryColor, string> = {
++  teal: "stroke-cat-teal",
++  blue: "stroke-cat-blue",
++  indigo: "stroke-cat-indigo",
++  purple: "stroke-cat-purple",
++  pink: "stroke-cat-pink",
++  red: "stroke-cat-red",
++  orange: "stroke-cat-orange",
++  amber: "stroke-cat-amber",
++  green: "stroke-cat-green",
++  slate: "stroke-cat-slate",
++};
+diff --git a/apps/web/src/features/money/dashboard/budgets-glance.tsx b/apps/web/src/features/money/dashboard/budgets-glance.tsx
 new file mode 100644
-index 0000000..10aaa8b
+index 0000000..fdb509f
 --- /dev/null
-+++ b/apps/web/src/features/money/budgets/budget-card.tsx
-@@ -0,0 +1,132 @@
++++ b/apps/web/src/features/money/dashboard/budgets-glance.tsx
+@@ -0,0 +1,77 @@
 +"use client";
 +
-+import { budgetProgress, type Budget, type BudgetTone, type Category } from "@lifeos/shared";
-+import {
-+  CircleAlert,
-+  CircleCheck,
-+  EllipsisVertical,
-+  Pencil,
-+  Trash2,
-+  TriangleAlert,
-+  Wallet,
-+} from "lucide-react";
++import { budgetProgress, type Budget, type Category } from "@lifeos/shared";
++import { Wallet } from "lucide-react";
 +import { useTranslations } from "next-intl";
-+import { Button } from "@/components/ui/button";
-+import {
-+  DropdownMenu,
-+  DropdownMenuContent,
-+  DropdownMenuItem,
-+  DropdownMenuSeparator,
-+  DropdownMenuTrigger,
-+} from "@/components/ui/dropdown-menu";
 +import { CategoryBadge } from "@/features/money/categories/category-badge";
 +import { useCategoryName } from "@/features/money/categories/use-categories";
-+import { Amount, useFormatAmount } from "@/features/money/shared/amount";
++import { useFormatAmount } from "@/features/money/shared/amount";
 +import { ProgressRing } from "@/features/money/shared/progress-ring";
 +import { cn } from "@/lib/utils";
 +
-+const statusStyle: Record<BudgetTone, { icon: typeof CircleCheck; text: string }> = {
-+  ok: { icon: CircleCheck, text: "text-money" },
-+  warning: { icon: TriangleAlert, text: "text-warning" },
-+  over: { icon: CircleAlert, text: "text-expense" },
-+};
++const MAX = 4;
++const textTone = { ok: "text-money", warning: "text-warning", over: "text-expense" } as const;
 +
-+export function BudgetCard({
-+  budget,
-+  category,
-+  onEdit,
-+  onRemove,
++/** The budgets closest to (or past) their limit, so trouble shows first. */
++export function BudgetsGlance({
++  budgets,
++  categoryById,
 +}: {
-+  budget: Budget;
-+  category: Category | undefined;
-+  onEdit: () => void;
-+  onRemove: () => void;
++  budgets: Budget[];
++  categoryById: Map<string, Category>;
 +}) {
 +  const t = useTranslations("Money.budgets");
 +  const nameOf = useCategoryName();
 +  const format = useFormatAmount();
-+  const overall = budget.categoryId === null;
 +
-+  const name = overall ? t("overall") : category ? nameOf(category) : t("overall");
-+  const { percent, tone } = budgetProgress(budget.spent, budget.amount);
-+  const { icon: StatusIcon, text } = statusStyle[tone];
++  const ranked = budgets
++    .map((budget) => ({ budget, ...budgetProgress(budget.spent, budget.amount) }))
++    .sort((a, b) => b.percent - a.percent)
++    .slice(0, MAX);
 +
 +  return (
-+    <article
-+      className={cn(
-+        "grid gap-4 rounded-3xl border-2 border-border bg-card p-5",
-+        overall && "sm:col-span-2",
-+      )}
-+    >
-+      <div className="flex items-center gap-4">
-+        <ProgressRing
-+          percent={percent}
-+          tone={tone}
-+          label={t("ringLabel", { percent })}
-+          size={overall ? 96 : 84}
-+        >
-+          {percent}%
-+        </ProgressRing>
-+
-+        <div className="min-w-0 flex-1 grid gap-1">
-+          <div className="flex items-center gap-2">
-+            {overall ? (
-+              <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-money/15 text-money">
-+                <Wallet aria-hidden className="size-4" />
-+              </span>
-+            ) : (
-+              category && (
-+                <CategoryBadge
-+                  icon={category.icon}
-+                  color={category.color}
-+                  className="size-8 rounded-lg"
-+                />
-+              )
-+            )}
-+            <h3 dir="auto" className="truncate text-lg font-extrabold">
-+              {name}
-+            </h3>
-+          </div>
-+          <p className="text-sm text-muted-foreground">
-+            {t("spentOf", {
-+              spent: format(budget.spent, budget.currency),
-+              limit: format(budget.amount, budget.currency),
-+            })}
-+          </p>
-+          <p className={cn("flex items-center gap-1.5 text-sm font-bold", text)}>
-+            <StatusIcon aria-hidden className="size-4" />
-+            {budget.remaining.startsWith("-")
-+              ? t("over", { amount: format(budget.remaining.slice(1), budget.currency) })
-+              : t("left", { amount: format(budget.remaining, budget.currency) })}
-+            <span className="sr-only">· {t(`status.${tone}`)}</span>
-+          </p>
-+        </div>
-+
-+        <DropdownMenu>
-+          <DropdownMenuTrigger asChild>
-+            <Button variant="ghost" size="icon-sm" aria-label={t("actionsFor", { name })}>
-+              <EllipsisVertical aria-hidden />
-+            </Button>
-+          </DropdownMenuTrigger>
-+          <DropdownMenuContent align="end">
-+            <DropdownMenuItem onSelect={onEdit}>
-+              <Pencil aria-hidden />
-+              {t("edit")}
-+            </DropdownMenuItem>
-+            <DropdownMenuSeparator />
-+            <DropdownMenuItem
-+              onSelect={onRemove}
-+              className="text-destructive focus:text-destructive"
++    <ul className="grid gap-3 sm:grid-cols-2">
++      {ranked.map(({ budget, percent, tone }) => {
++        const category = budget.categoryId ? categoryById.get(budget.categoryId) : undefined;
++        const name = category ? nameOf(category) : t("overall");
++        const over = budget.remaining.startsWith("-");
++        return (
++          <li key={budget.id} className="flex items-center gap-3 rounded-2xl bg-muted/40 p-3">
++            <ProgressRing
++              percent={percent}
++              tone={tone}
++              label={t("ringLabel", { percent })}
++              size={56}
++              stroke={7}
++              className="text-xs"
 +            >
-+              <Trash2 aria-hidden />
-+              {t("remove")}
-+            </DropdownMenuItem>
-+          </DropdownMenuContent>
-+        </DropdownMenu>
-+      </div>
-+      <p className="sr-only">
-+        <Amount minor={budget.amount} currency={budget.currency} />
-+      </p>
-+    </article>
-+  );
-+}
-diff --git a/apps/web/src/features/money/budgets/budget-dialog.tsx b/apps/web/src/features/money/budgets/budget-dialog.tsx
-new file mode 100644
-index 0000000..5bf2442
---- /dev/null
-+++ b/apps/web/src/features/money/budgets/budget-dialog.tsx
-@@ -0,0 +1,190 @@
-+"use client";
-+
-+import { minorToInput, parseAmount, type Budget, type Category } from "@lifeos/shared";
-+import { useLocale, useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { Input } from "@/components/ui/input";
-+import { Label } from "@/components/ui/label";
-+import { OptionSelect } from "@/components/ui/select";
-+import { CategorySelect } from "@/features/money/categories/category-select";
-+import { monthLabel } from "@/features/money/transactions/period";
-+import { ApiRequestError } from "@/lib/api";
-+import { CURRENCIES } from "@/lib/currencies";
-+import { useSetBudget } from "./use-budgets";
-+
-+export function BudgetDialog({
-+  open,
-+  budget,
-+  month,
-+  categories,
-+  defaultCurrency,
-+  onOpenChange,
-+}: {
-+  open: boolean;
-+  /** Present when editing, absent when adding. */
-+  budget?: Budget;
-+  /** "YYYY-MM": the month being viewed, which the limit applies from. */
-+  month: string;
-+  /** Active expense categories. */
-+  categories: Category[];
-+  defaultCurrency: string;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Money.budgets");
-+  return (
-+    <Dialog open={open} onOpenChange={onOpenChange}>
-+      {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
-+      <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-+        <DialogHeader>
-+          <DialogTitle className="text-xl font-extrabold">
-+            {budget ? t("editTitle") : t("createTitle")}
-+          </DialogTitle>
-+          <DialogDescription>{t("dialogDescription")}</DialogDescription>
-+        </DialogHeader>
-+        <BudgetForm
-+          budget={budget}
-+          month={month}
-+          categories={categories}
-+          defaultCurrency={defaultCurrency}
-+          onDone={() => onOpenChange(false)}
-+        />
-+      </DialogContent>
-+    </Dialog>
-+  );
-+}
-+
-+function BudgetForm({
-+  budget,
-+  month,
-+  categories,
-+  defaultCurrency,
-+  onDone,
-+}: {
-+  budget?: Budget;
-+  month: string;
-+  categories: Category[];
-+  defaultCurrency: string;
-+  onDone: () => void;
-+}) {
-+  const t = useTranslations("Money.budgets");
-+  const tv = useTranslations("Validation");
-+  const locale = useLocale();
-+  const set = useSetBudget();
-+
-+  // "" = the overall limit
-+  const [scope, setScope] = useState(budget?.categoryId ?? "");
-+  const [currency, setCurrency] = useState(budget?.currency ?? defaultCurrency);
-+  const [amount, setAmount] = useState(budget ? minorToInput(budget.amount, budget.currency) : "");
-+  const [invalid, setInvalid] = useState(false);
-+
-+  const currencyNames = new Intl.DisplayNames(locale, { type: "currency" });
-+
-+  function submit(event: React.FormEvent) {
-+    event.preventDefault();
-+    const minor = parseAmount(amount.trim(), currency);
-+    if (minor === null || minor === "0") {
-+      setInvalid(true);
-+      return;
-+    }
-+    setInvalid(false);
-+    set.mutate(
-+      { categoryId: scope || null, currency, amount: minor, from: month },
-+      {
-+        onSuccess: () => {
-+          toast.success(t("toastSaved"));
-+          onDone();
-+        },
-+        onError: (error) =>
-+          toast.error(
-+            error instanceof ApiRequestError && error.status === 409
-+              ? t("errorArchived")
-+              : t("errorSave"),
-+          ),
-+      },
-+    );
-+  }
-+
-+  return (
-+    <form noValidate className="grid gap-5" onSubmit={submit}>
-+      <div className="grid gap-2">
-+        <Label htmlFor="budget-scope">{t("scope")}</Label>
-+        <CategorySelect
-+          id="budget-scope"
-+          categories={categories}
-+          allLabel={t("overall")}
-+          value={scope}
-+          onValueChange={setScope}
-+          disabled={!!budget}
-+        />
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="budget-currency">{t("currency")}</Label>
-+        <OptionSelect
-+          id="budget-currency"
-+          value={currency}
-+          onValueChange={setCurrency}
-+          disabled={!!budget}
-+          options={CURRENCIES.map((c) => ({
-+            value: c,
-+            label: c,
-+            description: currencyNames.of(c),
-+          }))}
-+        />
-+        {budget && <p className="text-sm text-muted-foreground">{t("locked")}</p>}
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="budget-amount">
-+          {t("amount")}
-+          <bdi dir="ltr"> ({currency})</bdi>
-+        </Label>
-+        <Input
-+          id="budget-amount"
-+          dir="ltr"
-+          inputMode="decimal"
-+          autoComplete="off"
-+          autoFocus
-+          placeholder="0.00"
-+          value={amount}
-+          onChange={(e) => setAmount(e.target.value)}
-+          aria-invalid={invalid}
-+          aria-describedby={invalid ? "budget-amount-error" : "budget-from"}
-+        />
-+        {invalid && (
-+          <p id="budget-amount-error" role="alert" className="text-sm text-destructive">
-+            {tv("amount")}
-+          </p>
-+        )}
-+        <p id="budget-from" className="text-sm text-muted-foreground">
-+          {t("fromMonth", { month: monthLabel(month, locale) })}
-+        </p>
-+      </div>
-+
-+      <DialogFooter>
-+        <Button type="button" variant="outline" onClick={onDone}>
-+          {t("cancel")}
-+        </Button>
-+        <Button type="submit" disabled={set.isPending}>
-+          {budget
-+            ? set.isPending
-+              ? t("saving")
-+              : t("save")
-+            : set.isPending
-+              ? t("creating")
-+              : t("create")}
-+        </Button>
-+      </DialogFooter>
-+    </form>
-+  );
-+}
-diff --git a/apps/web/src/features/money/budgets/budget-history.tsx b/apps/web/src/features/money/budgets/budget-history.tsx
-new file mode 100644
-index 0000000..1f6be96
---- /dev/null
-+++ b/apps/web/src/features/money/budgets/budget-history.tsx
-@@ -0,0 +1,81 @@
-+"use client";
-+
-+import { budgetProgress, type BudgetHistory } from "@lifeos/shared";
-+import { useLocale, useTranslations } from "next-intl";
-+import { useFormatAmount } from "@/features/money/shared/amount";
-+import { monthLabel } from "@/features/money/transactions/period";
-+import { cn } from "@/lib/utils";
-+
-+const barColor = { ok: "bg-money", warning: "bg-warning", over: "bg-expense" } as const;
-+
-+/** What each of the last months allowed, what was spent and what was left. Newest first. */
-+export function BudgetHistorySection({ months }: { months: BudgetHistory["months"] }) {
-+  const t = useTranslations("Money.budgets");
-+  const locale = useLocale();
-+  const format = useFormatAmount();
-+  if (months.length === 0) return null;
-+
-+  const showCurrency = new Set(months.map((m) => m.currency)).size > 1;
-+  const rows = [...months].reverse();
-+
-+  return (
-+    <section className="grid gap-3">
-+      <div>
-+        <h2 className="text-xl">{t("historyTitle")}</h2>
-+        <p className="text-sm text-muted-foreground">{t("historyDescription")}</p>
-+      </div>
-+      <ul className="grid gap-3">
-+        {rows.map((m) => {
-+          const { percent, tone } = budgetProgress(m.spent, m.limit);
-+          const isOver = m.leftover.startsWith("-");
-+          return (
-+            <li
-+              key={`${m.month}-${m.currency}`}
-+              className="grid gap-2 rounded-2xl border-2 border-border bg-card p-4"
-+            >
-+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-+                <p className="font-extrabold">
-+                  {monthLabel(m.month, locale)}
-+                  {showCurrency && (
-+                    <span className="ms-2 text-sm font-bold text-muted-foreground">
-+                      <bdi dir="ltr">{m.currency}</bdi>
-+                    </span>
-+                  )}
-+                </p>
-+                <p
-+                  className={cn(
-+                    "text-sm font-bold",
-+                    tone === "over" ? "text-expense" : "text-money",
-+                  )}
-+                >
-+                  {isOver
-+                    ? t("over", { amount: format(m.leftover.slice(1), m.currency) })
-+                    : t("left", { amount: format(m.leftover, m.currency) })}
-+                </p>
-+              </div>
-+              <div
-+                role="progressbar"
-+                aria-valuemin={0}
-+                aria-valuemax={100}
-+                aria-valuenow={Math.min(percent, 100)}
-+                aria-label={t("ringLabel", { percent })}
-+                className="h-2.5 overflow-hidden rounded-full bg-border"
-+              >
-+                <div
-+                  className={cn("h-full rounded-full", barColor[tone])}
-+                  style={{ width: `${Math.min(percent, 100)}%` }}
-+                />
-+              </div>
-+              <p className="text-sm text-muted-foreground">
-+                {t("spentOf", {
-+                  spent: format(m.spent, m.currency),
-+                  limit: format(m.limit, m.currency),
-+                })}
++              {percent}%
++            </ProgressRing>
++            <div className="min-w-0 flex-1">
++              <p className="flex items-center gap-2">
++                {category ? (
++                  <CategoryBadge
++                    icon={category.icon}
++                    color={category.color}
++                    className="size-6 rounded-md [&_svg]:size-3.5"
++                  />
++                ) : (
++                  <Wallet aria-hidden className="size-4 text-money" />
++                )}
++                <span dir="auto" className="truncate font-bold">
++                  {name}
++                </span>
 +              </p>
-+            </li>
-+          );
-+        })}
-+      </ul>
++              <p className={cn("text-sm font-bold", textTone[tone])}>
++                {over
++                  ? t("over", { amount: format(budget.remaining.slice(1), budget.currency) })
++                  : t("left", { amount: format(budget.remaining, budget.currency) })}
++                <span className="sr-only">· {t(`status.${tone}`)}</span>
++              </p>
++            </div>
++          </li>
++        );
++      })}
++    </ul>
++  );
++}
+diff --git a/apps/web/src/features/money/dashboard/dashboard-view.tsx b/apps/web/src/features/money/dashboard/dashboard-view.tsx
+new file mode 100644
+index 0000000..96f41d4
+--- /dev/null
++++ b/apps/web/src/features/money/dashboard/dashboard-view.tsx
+@@ -0,0 +1,195 @@
++"use client";
++
++import { sumByCurrency } from "@lifeos/shared";
++import { ArrowRight, Wallet } from "lucide-react";
++import { useLocale, useTranslations } from "next-intl";
++import { useMemo } from "react";
++import { Button } from "@/components/ui/button";
++import { useAccounts } from "@/features/money/accounts/use-accounts";
++import { useBudgets } from "@/features/money/budgets/use-budgets";
++import { useCategories } from "@/features/money/categories/use-categories";
++import { Amount } from "@/features/money/shared/amount";
++import {
++  currentPeriod,
++  monthLabel,
++  periodBounds,
++  periodMonth,
++} from "@/features/money/transactions/period";
++import { TransactionsSummaryCards } from "@/features/money/transactions/transactions-summary";
++import {
++  useRecentTransactions,
++  useSpendingBreakdown,
++  useTransactionsSummary,
++} from "@/features/money/transactions/use-transactions";
++import { Link } from "@/i18n/navigation";
++import { BudgetsGlance } from "./budgets-glance";
++import { RecentTransactions } from "./recent-transactions";
++import { SpendingDonut } from "./spending-donut";
++
++function Section({
++  title,
++  href,
++  linkLabel,
++  children,
++}: {
++  title: string;
++  href?: string;
++  linkLabel?: string;
++  children: React.ReactNode;
++}) {
++  return (
++    <section className="grid gap-4 rounded-3xl border-2 border-border bg-card p-5">
++      <div className="flex items-center justify-between gap-3">
++        <h2 className="text-xl">{title}</h2>
++        {href && linkLabel && (
++          <Button asChild variant="ghost" size="sm">
++            <Link href={href}>
++              {linkLabel}
++              <ArrowRight aria-hidden className="rtl:-scale-x-100" />
++            </Link>
++          </Button>
++        )}
++      </div>
++      {children}
 +    </section>
 +  );
 +}
-diff --git a/apps/web/src/features/money/budgets/budgets-view.tsx b/apps/web/src/features/money/budgets/budgets-view.tsx
-new file mode 100644
-index 0000000..814ccb7
---- /dev/null
-+++ b/apps/web/src/features/money/budgets/budgets-view.tsx
-@@ -0,0 +1,115 @@
-+"use client";
 +
-+import type { Budget } from "@lifeos/shared";
-+import { PiggyBank, Plus } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { useMemo, useState } from "react";
-+import { Button } from "@/components/ui/button";
-+import { useMe } from "@/features/auth/use-auth";
-+import { useCategories } from "@/features/money/categories/use-categories";
-+import { MonthSwitcher } from "@/features/money/transactions/month-switcher";
-+import { currentPeriod, periodMonth, type Period } from "@/features/money/transactions/period";
-+import { BudgetCard } from "./budget-card";
-+import { BudgetDialog } from "./budget-dialog";
-+import { BudgetHistorySection } from "./budget-history";
-+import { DeleteBudgetDialog } from "./delete-budget-dialog";
-+import { useBudgetHistory, useBudgets } from "./use-budgets";
-+
-+export function BudgetsView() {
-+  const t = useTranslations("Money.budgets");
++export function DashboardView() {
++  const t = useTranslations("Money.dashboard");
 +  const tc = useTranslations("Common");
-+  const { data: user } = useMe();
++  const locale = useLocale();
 +
-+  const currentMonth = useMemo(() => currentPeriod(), []);
-+  const [period, setPeriod] = useState<Period>(currentMonth);
++  const period = useMemo(() => currentPeriod(), []);
++  const filters = useMemo(() => periodBounds(period), [period]);
 +  const month = periodMonth(period);
 +
-+  const budgetsQuery = useBudgets(month);
-+  const historyQuery = useBudgetHistory(month);
++  const accountsQuery = useAccounts();
 +  const categoriesQuery = useCategories();
-+  const { data, isPending, isError, refetch } = budgetsQuery;
++  const summary = useTransactionsSummary(filters);
++  const spending = useSpendingBreakdown(filters);
++  const budgets = useBudgets(month);
++  const recent = useRecentTransactions(5);
 +
-+  // null = closed, {} = add, { budget } = edit
-+  const [dialog, setDialog] = useState<{ budget?: Budget } | null>(null);
-+  const [removing, setRemoving] = useState<Budget | null>(null);
++  const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
++  const active = useMemo(() => accounts.filter((a) => a.archivedAt === null), [accounts]);
++  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
++  const categoryById = useMemo(
++    () => new Map((categoriesQuery.data?.categories ?? []).map((c) => [c.id, c])),
++    [categoriesQuery.data],
++  );
++  const balances = useMemo(
++    () => sumByCurrency(active.map((a) => ({ currency: a.currency, amount: a.balance }))),
++    [active],
++  );
 +
-+  const categories = useMemo(() => categoriesQuery.data?.categories ?? [], [categoriesQuery.data]);
-+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
-+  const expenseCategories = categories.filter((c) => c.kind === "expense" && c.archivedAt === null);
++  if (accountsQuery.isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
++  if (accountsQuery.isError) {
++    return (
++      <div className="flex flex-wrap items-center gap-3">
++        <p role="alert" className="text-destructive">
++          {t("errorLoad")}
++        </p>
++        <Button variant="outline" size="sm" onClick={() => accountsQuery.refetch()}>
++          {tc("retry")}
++        </Button>
++      </div>
++    );
++  }
++
++  if (active.length === 0) {
++    return (
++      <section className="mx-auto grid max-w-xl justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
++        <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
++          <Wallet aria-hidden className="size-6" />
++        </span>
++        <h2 className="text-xl">{t("emptyTitle")}</h2>
++        <p className="text-muted-foreground">{t("emptyDescription")}</p>
++        <Button asChild>
++          <Link href="/money/accounts">{t("emptyAction")}</Link>
++        </Button>
++      </section>
++    );
++  }
++
++  const expenseItems = spending.data?.items ?? [];
++  const spendingCurrencies = [...new Set(expenseItems.map((i) => i.currency))];
 +
 +  return (
 +    <div className="mx-auto grid max-w-4xl gap-6">
-+      <div className="flex flex-wrap items-center justify-between gap-3">
-+        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <Button onClick={() => setDialog({})}>
-+          <Plus aria-hidden />
-+          {t("add")}
-+        </Button>
-+      </div>
-+
-+      <MonthSwitcher
-+        period={period}
-+        onChange={(p) => p && setPeriod(p)}
-+        currentMonth={currentMonth}
-+        allowAllTime={false}
-+      />
-+
-+      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+
-+      {isError && (
-+        <div className="flex flex-wrap items-center gap-3">
-+          <p role="alert" className="text-destructive">
-+            {t("errorLoad")}
++      <section aria-label={t("balanceTitle")} className="grid gap-3">
++        <div className="grid gap-4 rounded-3xl border-2 border-money bg-card p-6">
++          <p className="text-sm font-bold text-muted-foreground">{t("balanceTitle")}</p>
++          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
++            {balances.map((b) => (
++              <Amount
++                key={b.currency}
++                minor={b.total}
++                currency={b.currency}
++                className="text-4xl font-extrabold"
++              />
++            ))}
++          </div>
++          <p className="text-sm text-muted-foreground">
++            {t("acrossAccounts", { count: active.length })}
 +          </p>
-+          <Button variant="outline" size="sm" onClick={() => refetch()}>
-+            {tc("retry")}
-+          </Button>
 +        </div>
++      </section>
++
++      <Section
++        title={t("monthTitle", { month: monthLabel(month, locale) })}
++        href="/money/transactions"
++        linkLabel={t("seeTransactions")}
++      >
++        {summary.data && summary.data.totals.length > 0 ? (
++          <TransactionsSummaryCards totals={summary.data.totals} />
++        ) : (
++          <p className="text-muted-foreground">
++            {summary.isError ? t("errorLoad") : t("monthEmpty")}
++          </p>
++        )}
++      </Section>
++
++      {spendingCurrencies.length > 0 && (
++        <Section title={t("spendingTitle")}>
++          <div className="grid gap-6">
++            {spendingCurrencies.map((currency) => (
++              <div key={currency} className="grid gap-3">
++                {spendingCurrencies.length > 1 && (
++                  <p className="font-extrabold">
++                    <bdi dir="ltr">{currency}</bdi>
++                  </p>
++                )}
++                <SpendingDonut
++                  items={expenseItems.filter((i) => i.currency === currency)}
++                  currency={currency}
++                  categoryById={categoryById}
++                />
++              </div>
++            ))}
++          </div>
++        </Section>
 +      )}
 +
-+      {data && data.budgets.length === 0 && (
-+        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
-+          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <PiggyBank aria-hidden className="size-6" />
-+          </span>
-+          <h2 className="text-xl">{t("emptyTitle")}</h2>
-+          <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+          <Button onClick={() => setDialog({})}>
-+            <Plus aria-hidden />
-+            {t("add")}
-+          </Button>
-+        </section>
++      {budgets.data && budgets.data.budgets.length > 0 && (
++        <Section title={t("budgetsTitle")} href="/money/budgets" linkLabel={t("seeBudgets")}>
++          <BudgetsGlance budgets={budgets.data.budgets} categoryById={categoryById} />
++        </Section>
 +      )}
 +
-+      {data && data.budgets.length > 0 && (
-+        <div className="grid gap-4 sm:grid-cols-2">
-+          {data.budgets.map((budget) => (
-+            <BudgetCard
-+              key={budget.id}
-+              budget={budget}
-+              category={budget.categoryId ? categoryById.get(budget.categoryId) : undefined}
-+              onEdit={() => setDialog({ budget })}
-+              onRemove={() => setRemoving(budget)}
-+            />
-+          ))}
-+        </div>
-+      )}
-+
-+      <BudgetHistorySection months={historyQuery.data?.months ?? []} />
-+
-+      <BudgetDialog
-+        open={dialog !== null}
-+        budget={dialog?.budget}
-+        month={month}
-+        categories={expenseCategories}
-+        defaultCurrency={user?.currency ?? "MAD"}
-+        onOpenChange={(open) => !open && setDialog(null)}
-+      />
-+      <DeleteBudgetDialog
-+        budget={removing}
-+        month={month}
-+        onOpenChange={(open) => !open && setRemoving(null)}
-+      />
++      <Section title={t("recentTitle")} href="/money/transactions" linkLabel={t("seeAll")}>
++        {recent.data && recent.data.transactions.length > 0 ? (
++          <RecentTransactions
++            transactions={recent.data.transactions}
++            accountById={accountById}
++            categoryById={categoryById}
++          />
++        ) : (
++          <p className="text-muted-foreground">
++            {recent.isError ? t("errorLoad") : t("recentEmpty")}
++          </p>
++        )}
++      </Section>
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/money/budgets/delete-budget-dialog.tsx b/apps/web/src/features/money/budgets/delete-budget-dialog.tsx
+diff --git a/apps/web/src/features/money/dashboard/recent-transactions.tsx b/apps/web/src/features/money/dashboard/recent-transactions.tsx
 new file mode 100644
-index 0000000..73317eb
+index 0000000..213b7b7
 --- /dev/null
-+++ b/apps/web/src/features/money/budgets/delete-budget-dialog.tsx
-@@ -0,0 +1,70 @@
++++ b/apps/web/src/features/money/dashboard/recent-transactions.tsx
+@@ -0,0 +1,85 @@
 +"use client";
 +
-+import type { Budget } from "@lifeos/shared";
++import type { Account, Category, Transaction } from "@lifeos/shared";
++import { ArrowLeftRight } from "lucide-react";
 +import { useLocale, useTranslations } from "next-intl";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { monthLabel } from "@/features/money/transactions/period";
-+import { useRemoveBudget } from "./use-budgets";
-+
-+/** Ends a budget from the viewed month on. Earlier months keep it, so history is unchanged. */
-+export function DeleteBudgetDialog({
-+  budget,
-+  month,
-+  onOpenChange,
-+}: {
-+  budget: Budget | null;
-+  /** "YYYY-MM" */
-+  month: string;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Money.budgets");
-+  const locale = useLocale();
-+  const remove = useRemoveBudget();
-+
-+  return (
-+    <Dialog open={!!budget} onOpenChange={onOpenChange}>
-+      {budget && (
-+        <DialogContent data-tool="money" className="sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold">{t("removeTitle")}</DialogTitle>
-+            <DialogDescription>
-+              {t("removeDescription", { month: monthLabel(month, locale) })}
-+            </DialogDescription>
-+          </DialogHeader>
-+          <DialogFooter>
-+            <Button variant="outline" onClick={() => onOpenChange(false)}>
-+              {t("cancel")}
-+            </Button>
-+            <Button
-+              variant="destructive"
-+              disabled={remove.isPending}
-+              onClick={() =>
-+                remove.mutate(
-+                  { id: budget.id, from: month },
-+                  {
-+                    onSuccess: () => {
-+                      toast.success(t("toastRemoved"));
-+                      onOpenChange(false);
-+                    },
-+                    onError: () => toast.error(t("errorRemove")),
-+                  },
-+                )
-+              }
-+            >
-+              {t("remove")}
-+            </Button>
-+          </DialogFooter>
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-diff --git a/apps/web/src/features/money/budgets/use-budgets.ts b/apps/web/src/features/money/budgets/use-budgets.ts
-new file mode 100644
-index 0000000..3738579
---- /dev/null
-+++ b/apps/web/src/features/money/budgets/use-budgets.ts
-@@ -0,0 +1,47 @@
-+"use client";
-+
-+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-+import type { Budget, BudgetHistory, BudgetsResponse, SetBudgetInput } from "@lifeos/shared";
-+import { api } from "@/lib/api";
-+
-+export const budgetsKey = ["money", "budgets"] as const;
-+
-+/** `month` is "YYYY-MM". */
-+export function useBudgets(month: string) {
-+  return useQuery({
-+    queryKey: [...budgetsKey, "list", month],
-+    queryFn: () => api<BudgetsResponse>(`/money/budgets?month=${month}`),
-+  });
-+}
-+
-+/** Limit, spent and leftover for the last six months up to `month`. */
-+export function useBudgetHistory(month: string) {
-+  return useQuery({
-+    queryKey: [...budgetsKey, "history", month],
-+    queryFn: () => api<BudgetHistory>(`/money/budgets/history?month=${month}&months=6`),
-+  });
-+}
-+
-+function useRefresh() {
-+  const qc = useQueryClient();
-+  return () => qc.invalidateQueries({ queryKey: budgetsKey });
-+}
-+
-+export function useSetBudget() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (input: SetBudgetInput) =>
-+      api<Budget>("/money/budgets", { method: "PUT", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+/** Ends the budget from `from` ("YYYY-MM") onwards. Earlier months keep it. */
-+export function useRemoveBudget() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ id, from }: { id: string; from: string }) =>
-+      api<void>(`/money/budgets/${id}?from=${from}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-diff --git a/apps/web/src/features/money/categories/category-select.tsx b/apps/web/src/features/money/categories/category-select.tsx
-index e3a1aaf..7fd2c1d 100644
---- a/apps/web/src/features/money/categories/category-select.tsx
-+++ b/apps/web/src/features/money/categories/category-select.tsx
-@@ -21,6 +21,7 @@ export function CategorySelect({
-   id,
-   className,
-   ariaLabel,
-+  disabled,
- }: {
-   categories: Category[];
-   value: string;
-@@ -30,6 +31,7 @@ export function CategorySelect({
-   id?: string;
-   className?: string;
-   ariaLabel?: string;
-+  disabled?: boolean;
- }) {
-   const nameOf = useCategoryName();
- 
-@@ -63,6 +65,7 @@ export function CategorySelect({
-       placeholder={placeholder}
-       className={className}
-       aria-label={ariaLabel}
-+      disabled={disabled}
-     />
-   );
- }
-diff --git a/apps/web/src/features/money/shared/amount.tsx b/apps/web/src/features/money/shared/amount.tsx
-index 66d5759..ffd23e3 100644
---- a/apps/web/src/features/money/shared/amount.tsx
-+++ b/apps/web/src/features/money/shared/amount.tsx
-@@ -21,3 +21,12 @@ export function Amount({
-     </bdi>
-   );
- }
-+
-+/**
-+ * Formats an amount as plain text for use inside a translated sentence. The number is wrapped
-+ * in left-to-right isolates so it reads correctly inside Arabic text too.
-+ */
-+export function useFormatAmount() {
-+  const locale = useLocale();
-+  return (minor: string, currency: string) => `⁦${formatMinor(minor, currency, locale)}⁩`;
-+}
-diff --git a/apps/web/src/features/money/shared/progress-ring.tsx b/apps/web/src/features/money/shared/progress-ring.tsx
-new file mode 100644
-index 0000000..6b469b9
---- /dev/null
-+++ b/apps/web/src/features/money/shared/progress-ring.tsx
-@@ -0,0 +1,71 @@
-+import type { BudgetTone } from "@lifeos/shared";
++import { CategoryBadge } from "@/features/money/categories/category-badge";
++import { useCategoryName } from "@/features/money/categories/use-categories";
++import { Amount } from "@/features/money/shared/amount";
 +import { cn } from "@/lib/utils";
 +
-+const toneStroke: Record<BudgetTone, string> = {
-+  ok: "stroke-money",
-+  warning: "stroke-warning",
-+  over: "stroke-expense",
-+};
-+
-+/** A circular progress meter. The ring stops at 100%; the number in the middle doesn't. */
-+export function ProgressRing({
-+  percent,
-+  tone,
-+  label,
-+  size = 84,
-+  stroke = 9,
-+  className,
-+  children,
++/** A compact, read-only list. Editing happens on the Transactions page. */
++export function RecentTransactions({
++  transactions,
++  accountById,
++  categoryById,
 +}: {
-+  percent: number;
-+  tone: BudgetTone;
-+  /** Read by screen readers, since the color alone says nothing. */
-+  label: string;
-+  size?: number;
-+  stroke?: number;
-+  className?: string;
-+  children?: React.ReactNode;
++  transactions: Transaction[];
++  accountById: Map<string, Account>;
++  categoryById: Map<string, Category>;
 +}) {
-+  const radius = (size - stroke) / 2;
-+  const circumference = 2 * Math.PI * radius;
-+  const filled = (Math.min(percent, 100) / 100) * circumference;
++  const t = useTranslations("Money.transactions");
++  const nameOf = useCategoryName();
++  const locale = useLocale();
++  const dayFormat = new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
++    day: "numeric",
++    month: "short",
++    timeZone: "UTC",
++  });
 +
 +  return (
-+    <div
-+      role="img"
-+      aria-label={label}
-+      className={cn("relative grid shrink-0 place-items-center", className)}
-+      style={{ width: size, height: size }}
-+    >
-+      <svg
-+        width={size}
-+        height={size}
-+        viewBox={`0 0 ${size} ${size}`}
-+        className="-rotate-90"
-+        aria-hidden
++    <ul className="grid gap-1">
++      {transactions.map((tx) => {
++        const category = tx.categoryId ? categoryById.get(tx.categoryId) : undefined;
++        const isTransfer = tx.type === "transfer";
++        const title = isTransfer
++          ? t("transferTitle")
++          : category
++            ? nameOf(category)
++            : t("uncategorized");
++        const account = accountById.get(tx.accountId);
++        const subtitle = isTransfer
++          ? t("transferRoute", {
++              from: account?.name ?? "",
++              to: (tx.toAccountId && accountById.get(tx.toAccountId)?.name) || "",
++            })
++          : [account?.name, tx.note].filter(Boolean).join(" · ");
++        const sign = tx.type === "expense" ? "-" : "";
++
++        return (
++          <li key={tx.id} className="flex items-center gap-3 rounded-2xl p-2">
++            {isTransfer ? (
++              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground">
++                <ArrowLeftRight aria-hidden className="size-5 rtl:-scale-x-100" />
++              </span>
++            ) : (
++              <CategoryBadge icon={category?.icon ?? "tag"} color={category?.color ?? "slate"} />
++            )}
++            <div className="min-w-0 flex-1">
++              <p dir="auto" className="truncate font-bold">
++                {title}
++              </p>
++              <p dir="auto" className="truncate text-sm text-muted-foreground">
++                {subtitle}
++              </p>
++            </div>
++            <div className="grid justify-items-end">
++              <Amount
++                minor={`${sign}${tx.amount}`}
++                currency={tx.currency}
++                className={cn(
++                  "font-extrabold",
++                  tx.type === "income" && "text-income",
++                  tx.type === "expense" && "text-expense",
++                )}
++              />
++              <span className="text-xs text-muted-foreground">
++                {dayFormat.format(new Date(`${tx.date}T00:00:00Z`))}
++              </span>
++            </div>
++          </li>
++        );
++      })}
++    </ul>
++  );
++}
+diff --git a/apps/web/src/features/money/dashboard/spending-donut.tsx b/apps/web/src/features/money/dashboard/spending-donut.tsx
+new file mode 100644
+index 0000000..35c0ce5
+--- /dev/null
++++ b/apps/web/src/features/money/dashboard/spending-donut.tsx
+@@ -0,0 +1,163 @@
++"use client";
++
++import type { Category, CategoryColor, SpendingBreakdown } from "@lifeos/shared";
++import { useTranslations } from "next-intl";
++import { CategoryBadge } from "@/features/money/categories/category-badge";
++import { categoryStrokeClasses } from "@/features/money/categories/category-style";
++import { useCategoryName } from "@/features/money/categories/use-categories";
++import { Amount, useFormatAmount } from "@/features/money/shared/amount";
++import { cn } from "@/lib/utils";
++
++const MAX_SLICES = 5;
++const SIZE = 168;
++const STROKE = 22;
++
++type Slice = {
++  key: string;
++  name: string;
++  total: bigint;
++  color: CategoryColor | null;
++  category: Category | null;
++};
++
++/** Where the money went this month, for one currency. The five biggest categories, then "Other". */
++export function SpendingDonut({
++  items,
++  currency,
++  categoryById,
++}: {
++  items: SpendingBreakdown["items"];
++  currency: string;
++  categoryById: Map<string, Category>;
++}) {
++  const t = useTranslations("Money.dashboard");
++  const tt = useTranslations("Money.transactions");
++  const nameOf = useCategoryName();
++  const format = useFormatAmount();
++
++  const all: Slice[] = items.map((item) => {
++    const category = item.categoryId ? (categoryById.get(item.categoryId) ?? null) : null;
++    return {
++      key: item.categoryId ?? "none",
++      name: category ? nameOf(category) : tt("uncategorized"),
++      total: BigInt(item.total),
++      color: category?.color ?? "slate",
++      category,
++    };
++  });
++  const shown = all.slice(0, MAX_SLICES);
++  const rest = all.slice(MAX_SLICES);
++  const slices: Slice[] =
++    rest.length > 0
++      ? [
++          ...shown,
++          {
++            key: "other",
++            name: t("other"),
++            total: rest.reduce((sum, s) => sum + s.total, BigInt(0)),
++            color: null,
++            category: null,
++          },
++        ]
++      : shown;
++
++  const total = slices.reduce((sum, s) => sum + s.total, BigInt(0));
++  if (total <= BigInt(0)) return null;
++
++  const radius = (SIZE - STROKE) / 2;
++  const circumference = 2 * Math.PI * radius;
++  const shares = slices.map((slice) => Number((slice.total * BigInt(10000)) / total) / 10000);
++  const arcs = slices.map((slice, i) => {
++    const before = shares.slice(0, i).reduce((sum, v) => sum + v, 0);
++    return {
++      slice,
++      share: shares[i],
++      length: shares[i] * circumference,
++      offset: before * circumference,
++    };
++  });
++
++  return (
++    <div className="grid items-center gap-6 sm:grid-cols-[auto_1fr]">
++      <div
++        role="img"
++        aria-label={t("donutLabel", { total: format(total.toString(), currency) })}
++        className="relative mx-auto grid place-items-center"
++        style={{ width: SIZE, height: SIZE }}
 +      >
-+        <circle
-+          cx={size / 2}
-+          cy={size / 2}
-+          r={radius}
-+          fill="none"
-+          strokeWidth={stroke}
-+          className="stroke-border"
-+        />
-+        <circle
-+          cx={size / 2}
-+          cy={size / 2}
-+          r={radius}
-+          fill="none"
-+          strokeWidth={stroke}
-+          strokeLinecap="round"
-+          strokeDasharray={`${filled} ${circumference}`}
-+          className={cn("transition-[stroke-dasharray] duration-500", toneStroke[tone])}
-+        />
-+      </svg>
-+      <span aria-hidden className="absolute text-sm font-extrabold tabular-nums">
-+        {children}
-+      </span>
++        <svg
++          width={SIZE}
++          height={SIZE}
++          viewBox={`0 0 ${SIZE} ${SIZE}`}
++          className="-rotate-90"
++          aria-hidden
++        >
++          <circle
++            cx={SIZE / 2}
++            cy={SIZE / 2}
++            r={radius}
++            fill="none"
++            strokeWidth={STROKE}
++            className="stroke-border"
++          />
++          {arcs.map(({ slice, length, offset: start }) => (
++            <circle
++              key={slice.key}
++              cx={SIZE / 2}
++              cy={SIZE / 2}
++              r={radius}
++              fill="none"
++              strokeWidth={STROKE}
++              strokeDasharray={`${Math.max(length - 2, 0)} ${circumference}`}
++              strokeDashoffset={-start}
++              className={
++                slice.color ? categoryStrokeClasses[slice.color] : "stroke-muted-foreground"
++              }
++            />
++          ))}
++        </svg>
++        <div aria-hidden className="absolute grid max-w-[7rem] place-items-center text-center">
++          <span className="text-xs font-bold text-muted-foreground">{t("spent")}</span>
++          <Amount
++            minor={total.toString()}
++            currency={currency}
++            className="text-base font-extrabold"
++          />
++        </div>
++      </div>
++
++      <ul className="grid gap-2">
++        {arcs.map(({ slice, share }) => (
++          <li key={slice.key} className="flex items-center gap-3">
++            {slice.category ? (
++              <CategoryBadge
++                icon={slice.category.icon}
++                color={slice.category.color}
++                className="size-8 rounded-lg"
++              />
++            ) : (
++              <span
++                aria-hidden
++                className={cn(
++                  "size-8 shrink-0 rounded-lg",
++                  slice.key === "other" ? "bg-muted-foreground/30" : "bg-cat-slate/15",
++                )}
++              />
++            )}
++            <span dir="auto" className="min-w-0 flex-1 truncate font-bold">
++              {slice.name}
++            </span>
++            <span className="text-sm text-muted-foreground tabular-nums">
++              {t("percent", { value: Math.round(share * 100) })}
++            </span>
++            <Amount
++              minor={slice.total.toString()}
++              currency={currency}
++              className="text-sm font-extrabold"
++            />
++          </li>
++        ))}
++      </ul>
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/money/transactions/month-switcher.tsx b/apps/web/src/features/money/transactions/month-switcher.tsx
-index 60821d8..569a46b 100644
---- a/apps/web/src/features/money/transactions/month-switcher.tsx
-+++ b/apps/web/src/features/money/transactions/month-switcher.tsx
-@@ -10,11 +10,14 @@ export function MonthSwitcher({
-   period,
-   onChange,
-   currentMonth,
-+  allowAllTime = true,
- }: {
-   /** null = all time */
-   period: Period | null;
-   onChange: (period: Period | null) => void;
-   currentMonth: Period;
-+  /** Without it the switcher only moves between months. */
-+  allowAllTime?: boolean;
- }) {
-   const t = useTranslations("Money.transactions");
-   const locale = useLocale();
-@@ -50,9 +53,18 @@ export function MonthSwitcher({
-       >
-         <ChevronRight aria-hidden className="rtl:-scale-x-100" />
-       </Button>
--      <Button variant="ghost" size="sm" onClick={() => onChange(period ? null : currentMonth)}>
--        {period ? t("allTime") : t("thisMonth")}
--      </Button>
-+      {allowAllTime ? (
-+        <Button variant="ghost" size="sm" onClick={() => onChange(period ? null : currentMonth)}>
-+          {period ? t("allTime") : t("thisMonth")}
-+        </Button>
-+      ) : (
-+        period &&
-+        (period.year !== currentMonth.year || period.month !== currentMonth.month) && (
-+          <Button variant="ghost" size="sm" onClick={() => onChange(currentMonth)}>
-+            {t("thisMonth")}
-+          </Button>
-+        )
-+      )}
-     </div>
-   );
- }
-diff --git a/apps/web/src/features/money/transactions/period.ts b/apps/web/src/features/money/transactions/period.ts
-index a18fcb6..d90c046 100644
---- a/apps/web/src/features/money/transactions/period.ts
-+++ b/apps/web/src/features/money/transactions/period.ts
-@@ -20,3 +20,18 @@ export function periodBounds({ year, month }: Period): { from: string; to: strin
-     to: `${year}-${pad(month + 1)}-${pad(lastDay)}`,
-   };
- }
-+
-+/** "YYYY-MM", the format the budgets API uses. */
-+export function periodMonth({ year, month }: Period): string {
-+  return `${year}-${String(month + 1).padStart(2, "0")}`;
-+}
-+
-+/** "November 2026" in the viewer's language. `month` is "YYYY-MM". */
-+export function monthLabel(month: string, locale: string): string {
-+  const [year, m] = month.split("-").map(Number);
-+  return new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
-+    month: "long",
-+    year: "numeric",
-+    timeZone: "UTC",
-+  }).format(new Date(Date.UTC(year, m - 1, 1)));
-+}
 diff --git a/apps/web/src/features/money/transactions/use-transactions.ts b/apps/web/src/features/money/transactions/use-transactions.ts
-index 860ca8f..7c39bf5 100644
+index 7c39bf5..fb556bb 100644
 --- a/apps/web/src/features/money/transactions/use-transactions.ts
 +++ b/apps/web/src/features/money/transactions/use-transactions.ts
-@@ -10,6 +10,7 @@ import type {
-   UpdateTransactionInput,
- } from "@lifeos/shared";
- import { accountsKey } from "@/features/money/accounts/use-accounts";
-+import { budgetsKey } from "@/features/money/budgets/use-budgets";
- import { api } from "@/lib/api";
- 
- export const transactionsKey = ["money", "transactions"] as const;
-@@ -46,13 +47,14 @@ export function useTransactionsSummary(filters: TransactionFilters) {
+@@ -3,6 +3,7 @@
+ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import type {
+   CreateTransactionInput,
++  SpendingBreakdown,
+   Transaction,
+   TransactionFilters,
+   TransactionsResponse,
+@@ -47,6 +48,22 @@ export function useTransactionsSummary(filters: TransactionFilters) {
    });
  }
  
--/** A transaction changes account balances too, so both lists are refetched. */
-+/** A transaction changes account balances and budget progress too, so those are refetched. */
++/** Expenses per category for the same filters. */
++export function useSpendingBreakdown(filters: TransactionFilters) {
++  return useQuery({
++    queryKey: [...transactionsKey, "spending", filters],
++    queryFn: () => api<SpendingBreakdown>(`/money/transactions/spending?${filterParams(filters)}`),
++  });
++}
++
++/** The latest few transactions, newest first. */
++export function useRecentTransactions(limit = 5) {
++  return useQuery({
++    queryKey: [...transactionsKey, "recent", limit],
++    queryFn: () => api<TransactionsResponse>(`/money/transactions?limit=${limit}`),
++  });
++}
++
+ /** A transaction changes account balances and budget progress too, so those are refetched. */
  function useRefresh() {
    const qc = useQueryClient();
-   return () =>
-     Promise.all([
-       qc.invalidateQueries({ queryKey: transactionsKey }),
-       qc.invalidateQueries({ queryKey: accountsKey }),
-+      qc.invalidateQueries({ queryKey: budgetsKey }),
-     ]);
- }
- 
-diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 94b28fe..3ec5b61 100644
---- a/apps/web/src/features/shell/navigation.ts
-+++ b/apps/web/src/features/shell/navigation.ts
-@@ -40,7 +40,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "accounts", href: "/money/accounts", icon: Landmark, enabled: true },
-     { key: "categories", href: "/money/categories", icon: Tags, enabled: true },
-     { key: "transactions", href: "/money/transactions", icon: ArrowLeftRight, enabled: true },
--    { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: false },
-+    { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
-     { key: "goals", href: "/money/goals", icon: Target, enabled: false },
-     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
-   ],
-diff --git a/packages/shared/src/budgets.ts b/packages/shared/src/budgets.ts
-index f08b79c..2f205a6 100644
---- a/packages/shared/src/budgets.ts
-+++ b/packages/shared/src/budgets.ts
-@@ -71,3 +71,26 @@ export const budgetHistorySchema = z.object({
+diff --git a/packages/shared/src/transactions.ts b/packages/shared/src/transactions.ts
+index 54673de..f29cc57 100644
+--- a/packages/shared/src/transactions.ts
++++ b/packages/shared/src/transactions.ts
+@@ -134,3 +134,16 @@ export const transactionsSummarySchema = z.object({
    ),
  });
- export type BudgetHistory = z.infer<typeof budgetHistorySchema>;
+ export type TransactionsSummary = z.infer<typeof transactionsSummarySchema>;
 +
-+/** A budget turns to "warning" at this share of the limit, and to "over" past it. */
-+export const BUDGET_WARNING_PERCENT = 80;
-+
-+export type BudgetTone = "ok" | "warning" | "over";
-+
-+/** How much of a limit is used (whole percent, rounded down, can pass 100) and its tone. */
-+export function budgetProgress(
-+  spent: string,
-+  amount: string,
-+): { percent: number; tone: BudgetTone } {
-+  const used = BigInt(spent);
-+  const limit = BigInt(amount);
-+  if (limit <= 0n) return { percent: 0, tone: "ok" };
-+  const percent = used <= 0n ? 0 : Number((used * 100n) / limit);
-+  const tone: BudgetTone =
-+    used > limit
-+      ? "over"
-+      : used * 100n >= limit * BigInt(BUDGET_WARNING_PERCENT)
-+        ? "warning"
-+        : "ok";
-+  return { percent, tone };
-+}
++export const spendingBreakdownSchema = z.object({
++  /** Expenses grouped by category and currency, largest first within each currency. */
++  items: z.array(
++    z.object({
++      /** null = expenses without a category. */
++      categoryId: z.string().nullable(),
++      currency: currencySchema,
++      total: minorUnitsSchema,
++    }),
++  ),
++});
++export type SpendingBreakdown = z.infer<typeof spendingBreakdownSchema>;

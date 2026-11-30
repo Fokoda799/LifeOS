@@ -487,6 +487,27 @@
       "removeDescription": "تتوقف ابتداءً من {month}. تحتفظ بها الأشهر السابقة، فلا يتغير سجلّك.",
       "historyTitle": "المتبقي حسب الشهر",
       "historyDescription": "ما سمح به كل شهر، وما أنفقته، وما بقي."
+    },
+    "dashboard": {
+      "errorLoad": "تعذّر تحميل هذا.",
+      "emptyTitle": "ابدأ بحساب",
+      "emptyDescription": "أضف المكان الذي توجد فيه أموالك (نقد، بنك، محفظة) لتدبّ الحياة في لوحتك.",
+      "emptyAction": "إضافة حساب",
+      "balanceTitle": "الرصيد الإجمالي",
+      "acrossAccounts": "موزّعة على {count, plural, one {حساب واحد} two {حسابين} few {# حسابات} many {# حساباً} other {# حساب}}",
+      "monthTitle": "{month}",
+      "seeTransactions": "المعاملات",
+      "monthEmpty": "لا شيء مسجّل هذا الشهر بعد.",
+      "spendingTitle": "أين ذهبت أموالك",
+      "spent": "المنفق",
+      "other": "أخرى",
+      "percent": "{value}٪",
+      "donutLabel": "إنفاق هذا الشهر، المجموع {total}",
+      "budgetsTitle": "الميزانيات",
+      "seeBudgets": "كل الميزانيات",
+      "recentTitle": "الأحدث",
+      "seeAll": "عرض الكل",
+      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
     }
   }
 }

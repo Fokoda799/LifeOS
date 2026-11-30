@@ -8,6 +8,7 @@ import type {
   CreateTransactionInput,
   ListTransactionsQuery,
   TransactionFilters,
+  SpendingBreakdown,
   TransactionsSummary,
   Transaction,
   TransactionsResponse,
@@ -15,7 +16,7 @@ import type {
   UpdateTransactionInput,
 } from '@lifeos/shared';
 import { PrismaService } from '../../prisma/prisma.service';
-import { summarize } from './summary';
+import { breakdown, summarize } from './summary';
 import { toDbDate, toTransactionDto } from './transactions.mapper';
 
 type Refs = {
@@ -71,6 +72,38 @@ export class TransactionsService {
           }) => ({
             currency: r.currency,
             type: r.type,
+            sum: r._sum.amount ?? 0n,
+          }),
+        ),
+      ),
+    };
+  }
+
+  /** Expenses per category for the same filters (the type filter is ignored: always expenses). */
+  async spending(
+    userId: string,
+    filters: TransactionFilters,
+  ): Promise<SpendingBreakdown> {
+    const rows = await this.prisma.transaction.groupBy({
+      by: ['categoryId', 'currency'],
+      where: {
+        AND: [
+          this.where(userId, { ...filters, type: undefined }),
+          { type: 'expense' },
+        ],
+      },
+      _sum: { amount: true },
+    });
+    return {
+      items: breakdown(
+        rows.map(
+          (r: {
+            categoryId: string | null;
+            currency: string;
+            _sum: { amount: bigint | null };
+          }) => ({
+            categoryId: r.categoryId,
+            currency: r.currency,
             sum: r._sum.amount ?? 0n,
           }),
         ),

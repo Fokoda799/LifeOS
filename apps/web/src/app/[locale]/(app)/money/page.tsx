@@ -1,10 +1,5 @@
-import { useTranslations } from "next-intl";
+import { DashboardView } from "@/features/money/dashboard/dashboard-view";
 
 export default function MoneyPage() {
-  const ts = useTranslations("Shell");
-  return (
-    <div className="grid gap-2">
-      <p className="text-muted-foreground">{ts("comingSoonText")}</p>
-    </div>
-  );
+  return <DashboardView />;
 }

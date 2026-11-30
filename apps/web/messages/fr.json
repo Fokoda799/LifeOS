@@ -487,6 +487,27 @@
       "removeDescription": "Il s'arrête à partir de {month}. Les mois précédents le conservent, votre historique ne change donc pas.",
       "historyTitle": "Reste par mois",
       "historyDescription": "Ce que chaque mois permettait, ce que vous avez dépensé et ce qu'il restait."
+    },
+    "dashboard": {
+      "errorLoad": "Impossible de charger ceci.",
+      "emptyTitle": "Commencez par un compte",
+      "emptyDescription": "Ajoutez où se trouve votre argent (espèces, banque, portefeuille) et votre tableau de bord prend vie.",
+      "emptyAction": "Ajouter un compte",
+      "balanceTitle": "Solde total",
+      "acrossAccounts": "Sur {count, plural, one {# compte} other {# comptes}}",
+      "monthTitle": "{month}",
+      "seeTransactions": "Transactions",
+      "monthEmpty": "Rien d'enregistré ce mois-ci.",
+      "spendingTitle": "Où est parti votre argent",
+      "spent": "Dépensé",
+      "other": "Autres",
+      "percent": "{value} %",
+      "donutLabel": "Dépenses du mois, {total} au total",
+      "budgetsTitle": "Budgets",
+      "seeBudgets": "Tous les budgets",
+      "recentTitle": "Récent",
+      "seeAll": "Tout voir",
+      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
     }
   }
 }

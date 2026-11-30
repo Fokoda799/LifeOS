@@ -3,6 +3,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CreateTransactionInput,
+  SpendingBreakdown,
   Transaction,
   TransactionFilters,
   TransactionsResponse,
@@ -44,6 +45,22 @@ export function useTransactionsSummary(filters: TransactionFilters) {
   return useQuery({
     queryKey: [...transactionsKey, "summary", filters],
     queryFn: () => api<TransactionsSummary>(`/money/transactions/summary?${filterParams(filters)}`),
+  });
+}
+
+/** Expenses per category for the same filters. */
+export function useSpendingBreakdown(filters: TransactionFilters) {
+  return useQuery({
+    queryKey: [...transactionsKey, "spending", filters],
+    queryFn: () => api<SpendingBreakdown>(`/money/transactions/spending?${filterParams(filters)}`),
+  });
+}
+
+/** The latest few transactions, newest first. */
+export function useRecentTransactions(limit = 5) {
+  return useQuery({
+    queryKey: [...transactionsKey, "recent", limit],
+    queryFn: () => api<TransactionsResponse>(`/money/transactions?limit=${limit}`),
   });
 }
 

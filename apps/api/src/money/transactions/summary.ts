@@ -1,4 +1,4 @@
-import type { TransactionsSummary } from '@lifeos/shared';
+import type { SpendingBreakdown, TransactionsSummary } from '@lifeos/shared';
 
 export type SumRow = {
   currency: string;
@@ -22,5 +22,31 @@ export function summarize(rows: SumRow[]): TransactionsSummary['totals'] {
       income: t.income.toString(),
       expense: t.expense.toString(),
       net: (t.income - t.expense).toString(),
+    }));
+}
+
+export type CategorySumRow = {
+  categoryId: string | null;
+  currency: string;
+  sum: bigint;
+};
+
+/** Expense totals per category, grouped by currency (A to Z), largest first within each. */
+export function breakdown(rows: CategorySumRow[]): SpendingBreakdown['items'] {
+  return rows
+    .filter((r) => r.sum > 0n)
+    .sort((a, b) =>
+      a.currency !== b.currency
+        ? a.currency.localeCompare(b.currency)
+        : a.sum === b.sum
+          ? 0
+          : a.sum > b.sum
+            ? -1
+            : 1,
+    )
+    .map((r) => ({
+      categoryId: r.categoryId,
+      currency: r.currency,
+      total: r.sum.toString(),
     }));
 }

@@ -487,6 +487,27 @@
       "removeDescription": "It stops from {month} onwards. Earlier months keep it, so your history doesn't change.",
       "historyTitle": "Leftover by month",
       "historyDescription": "What each month allowed, what you spent and what was left."
+    },
+    "dashboard": {
+      "errorLoad": "Couldn't load this.",
+      "emptyTitle": "Start with an account",
+      "emptyDescription": "Add where your money lives (cash, a bank, a wallet) and your dashboard comes alive.",
+      "emptyAction": "Add an account",
+      "balanceTitle": "Total balance",
+      "acrossAccounts": "Across {count, plural, one {# account} other {# accounts}}",
+      "monthTitle": "{month}",
+      "seeTransactions": "Transactions",
+      "monthEmpty": "Nothing recorded this month yet.",
+      "spendingTitle": "Where your money went",
+      "spent": "Spent",
+      "other": "Other",
+      "percent": "{value}%",
+      "donutLabel": "Spending this month, {total} in total",
+      "budgetsTitle": "Budgets",
+      "seeBudgets": "All budgets",
+      "recentTitle": "Recent",
+      "seeAll": "See all",
+      "recentEmpty": "No transactions yet. Use the + button to add one."
     }
   }
 }

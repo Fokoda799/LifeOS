@@ -19,6 +19,7 @@ import {
   createTransactionSchema,
   listTransactionsQuerySchema,
   transactionFiltersSchema,
+  spendingBreakdownSchema,
   transactionsSummarySchema,
   type TransactionFilters,
   transactionIdSchema,
@@ -94,6 +95,22 @@ export class TransactionsController {
     query: TransactionFilters,
   ) {
     return this.transactions.summary(user.id, query);
+  }
+
+  @Get('spending')
+  @ApiQuery({ name: 'accountId', required: false })
+  @ApiQuery({ name: 'categoryId', required: false })
+  @ApiQuery({ name: 'from', required: false, description: 'YYYY-MM-DD' })
+  @ApiQuery({ name: 'to', required: false, description: 'YYYY-MM-DD' })
+  @ApiQuery({ name: 'q', required: false, description: 'Search the note' })
+  @ZodResponse(200, spendingBreakdownSchema)
+  @ApiErrors(400, 401, 403)
+  spending(
+    @CurrentUser() user: { id: string },
+    @Query(new ZodValidationPipe(transactionFiltersSchema))
+    query: TransactionFilters,
+  ) {
+    return this.transactions.spending(user.id, query);
   }
 
   @Post()

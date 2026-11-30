@@ -72,3 +72,17 @@ export const categoryColorClasses: Record<CategoryColor, { tint: string; swatch:
   green: { tint: "bg-cat-green/15 text-cat-green", swatch: "bg-cat-green" },
   slate: { tint: "bg-cat-slate/15 text-cat-slate", swatch: "bg-cat-slate" },
 };
+
+/** For SVG strokes (the spending donut). */
+export const categoryStrokeClasses: Record<CategoryColor, string> = {
+  teal: "stroke-cat-teal",
+  blue: "stroke-cat-blue",
+  indigo: "stroke-cat-indigo",
+  purple: "stroke-cat-purple",
+  pink: "stroke-cat-pink",
+  red: "stroke-cat-red",
+  orange: "stroke-cat-orange",
+  amber: "stroke-cat-amber",
+  green: "stroke-cat-green",
+  slate: "stroke-cat-slate",
+};

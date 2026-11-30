@@ -134,3 +134,16 @@ export const transactionsSummarySchema = z.object({
   ),
 });
 export type TransactionsSummary = z.infer<typeof transactionsSummarySchema>;
+
+export const spendingBreakdownSchema = z.object({
+  /** Expenses grouped by category and currency, largest first within each currency. */
+  items: z.array(
+    z.object({
+      /** null = expenses without a category. */
+      categoryId: z.string().nullable(),
+      currency: currencySchema,
+      total: minorUnitsSchema,
+    }),
+  ),
+});
+export type SpendingBreakdown = z.infer<typeof spendingBreakdownSchema>;
