@@ -508,7 +508,9 @@
       "seeBudgets": "All budgets",
       "recentTitle": "Recent",
       "seeAll": "See all",
-      "recentEmpty": "No transactions yet. Use the + button to add one."
+      "recentEmpty": "No transactions yet. Use the + button to add one.",
+      "earned": "Earned",
+      "donutLabelIncome": "Income this month, {total} in total"
     },
     "recurring": {
       "description": "Rent, salary, subscriptions: set it once and the transactions are created for you on the right day.",
@@ -636,6 +638,28 @@
       "removeContribution": "Remove this entry",
       "deleteTitle": "Delete “{name}”?",
       "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
+    },
+    "reports": {
+      "description": "See where your money goes and how it changes from month to month.",
+      "summaryTitle": "Income and expenses, {month}",
+      "emptyMonth": "Nothing recorded this month.",
+      "categoriesTitle": "By category",
+      "categoriesDescription": "Where it went in {month}.",
+      "tabExpenses": "Expenses",
+      "tabIncome": "Income",
+      "emptyExpenses": "No expenses this month.",
+      "emptyIncome": "No income this month.",
+      "trendTitle": "Monthly trend",
+      "trendDescription": "Income and expenses over the last {count} months.",
+      "emptyTrend": "Nothing to show yet. Record some transactions first.",
+      "trendLabel": "Income and expenses per month, in {currency}",
+      "legendIncome": "Income",
+      "legendExpense": "Expenses",
+      "averageIncome": "Average income per month",
+      "averageExpense": "Average expenses per month",
+      "tableMonth": "Month",
+      "tableNet": "Net",
+      "errorLoad": "Couldn't load this report."
     }
   }
 }

@@ -12,6 +12,7 @@ import type {
 } from "@lifeos/shared";
 import { accountsKey } from "@/features/money/accounts/use-accounts";
 import { budgetsKey } from "@/features/money/budgets/use-budgets";
+import { reportsKey } from "@/features/money/reports/use-reports";
 import { api } from "@/lib/api";
 
 export const transactionsKey = ["money", "transactions"] as const;
@@ -72,6 +73,7 @@ function useRefresh() {
       qc.invalidateQueries({ queryKey: transactionsKey }),
       qc.invalidateQueries({ queryKey: accountsKey }),
       qc.invalidateQueries({ queryKey: budgetsKey }),
+      qc.invalidateQueries({ queryKey: reportsKey }),
     ]);
 }
 

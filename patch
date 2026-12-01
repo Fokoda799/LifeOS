@@ -1,114 +1,210 @@
-diff --git a/apps/api/src/money/goals/goal-calc.ts b/apps/api/src/money/goals/goal-calc.ts
+diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
+index dc9484a..9f29ac5 100644
+--- a/apps/api/src/money/money.module.ts
++++ b/apps/api/src/money/money.module.ts
+@@ -12,6 +12,8 @@ import { CategoriesService } from './categories/categories.service';
+ import { RecurringController } from './recurring/recurring.controller';
+ import { RecurringScheduler } from './recurring/recurring.scheduler';
+ import { RecurringService } from './recurring/recurring.service';
++import { ReportsController } from './reports/reports.controller';
++import { ReportsService } from './reports/reports.service';
+ import { TransactionsController } from './transactions/transactions.controller';
+ import { TransactionsService } from './transactions/transactions.service';
+ 
+@@ -24,6 +26,7 @@ import { TransactionsService } from './transactions/transactions.service';
+     BudgetsController,
+     RecurringController,
+     GoalsController,
++    ReportsController,
+   ],
+   providers: [
+     AccountsService,
+@@ -34,6 +37,7 @@ import { TransactionsService } from './transactions/transactions.service';
+     RecurringService,
+     RecurringScheduler,
+     GoalsService,
++    ReportsService,
+   ],
+ })
+ export class MoneyModule {}
+diff --git a/apps/api/src/money/reports/report-calc.spec.ts b/apps/api/src/money/reports/report-calc.spec.ts
 new file mode 100644
-index 0000000..c983306
+index 0000000..263f53f
 --- /dev/null
-+++ b/apps/api/src/money/goals/goal-calc.ts
-@@ -0,0 +1,10 @@
-+import type { ContributionKind } from '@lifeos/shared';
++++ b/apps/api/src/money/reports/report-calc.spec.ts
+@@ -0,0 +1,108 @@
++import { monthlyReport } from './report-calc';
 +
-+export type SumRow = { kind: ContributionKind; sum: bigint };
++const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
++const months = ['2026-09', '2026-10', '2026-11'];
 +
-+/** Deposits minus withdrawals, never below zero (the service refuses to go there). */
-+export function netSaved(rows: SumRow[]): bigint {
-+  let total = 0n;
-+  for (const r of rows) total += r.kind === 'deposit' ? r.sum : -r.sum;
-+  return total < 0n ? 0n : total;
++describe('monthlyReport', () => {
++  it('sums per month, fills quiet months with zero and orders by currency then month', () => {
++    const result = monthlyReport(
++      [
++        {
++          date: day('2026-09-03'),
++          currency: 'MAD',
++          type: 'income',
++          sum: 500_000n,
++        },
++        {
++          date: day('2026-09-20'),
++          currency: 'MAD',
++          type: 'expense',
++          sum: 120_000n,
++        },
++        {
++          date: day('2026-09-21'),
++          currency: 'MAD',
++          type: 'expense',
++          sum: 30_000n,
++        },
++        {
++          date: day('2026-11-01'),
++          currency: 'MAD',
++          type: 'expense',
++          sum: 9_000n,
++        },
++        {
++          date: day('2026-10-15'),
++          currency: 'EUR',
++          type: 'income',
++          sum: 2_000n,
++        },
++      ],
++      months,
++    );
++    expect(result).toEqual([
++      {
++        month: '2026-09',
++        currency: 'EUR',
++        income: '0',
++        expense: '0',
++        net: '0',
++      },
++      {
++        month: '2026-10',
++        currency: 'EUR',
++        income: '2000',
++        expense: '0',
++        net: '2000',
++      },
++      {
++        month: '2026-11',
++        currency: 'EUR',
++        income: '0',
++        expense: '0',
++        net: '0',
++      },
++      {
++        month: '2026-09',
++        currency: 'MAD',
++        income: '500000',
++        expense: '150000',
++        net: '350000',
++      },
++      {
++        month: '2026-10',
++        currency: 'MAD',
++        income: '0',
++        expense: '0',
++        net: '0',
++      },
++      {
++        month: '2026-11',
++        currency: 'MAD',
++        income: '0',
++        expense: '9000',
++        net: '-9000',
++      },
++    ]);
++  });
++
++  it('ignores rows outside the window and returns nothing when there is nothing', () => {
++    expect(monthlyReport([], months)).toEqual([]);
++    expect(
++      monthlyReport(
++        [{ date: day('2025-01-01'), currency: 'MAD', type: 'income', sum: 1n }],
++        months,
++      ),
++    ).toEqual([]);
++  });
++
++  it('stays exact above 2^53', () => {
++    const big = 9_007_199_254_740_993n;
++    const [row] = monthlyReport(
++      [{ date: day('2026-09-01'), currency: 'MAD', type: 'income', sum: big }],
++      ['2026-09'],
++    );
++    expect(row.income).toBe('9007199254740993');
++    expect(row.net).toBe('9007199254740993');
++  });
++});
+diff --git a/apps/api/src/money/reports/report-calc.ts b/apps/api/src/money/reports/report-calc.ts
+new file mode 100644
+index 0000000..a1e66ff
+--- /dev/null
++++ b/apps/api/src/money/reports/report-calc.ts
+@@ -0,0 +1,51 @@
++import type { MonthlyReport } from '@lifeos/shared';
++
++export type DayRow = {
++  /** The calendar day, stored at UTC midnight. */
++  date: Date;
++  currency: string;
++  type: 'income' | 'expense';
++  sum: bigint;
++};
++
++/**
++ * Buckets per-day totals into the given months (oldest first). Every month appears for each
++ * currency that has any row in the window, so a trend has no gaps.
++ */
++export function monthlyReport(
++  rows: DayRow[],
++  months: string[],
++): MonthlyReport['months'] {
++  const known = new Set(months);
++  const byCurrency = new Map<
++    string,
++    Map<string, { income: bigint; expense: bigint }>
++  >();
++
++  for (const row of rows) {
++    const month = row.date.toISOString().slice(0, 7);
++    if (!known.has(month)) continue;
++    const perMonth = byCurrency.get(row.currency) ?? new Map();
++    const cell = perMonth.get(month) ?? { income: 0n, expense: 0n };
++    cell[row.type] += row.sum;
++    perMonth.set(month, cell);
++    byCurrency.set(row.currency, perMonth);
++  }
++
++  return [...byCurrency.keys()].sort().flatMap((currency) => {
++    const perMonth = byCurrency.get(currency)!;
++    return months.map((month) => {
++      const { income, expense } = perMonth.get(month) ?? {
++        income: 0n,
++        expense: 0n,
++      };
++      return {
++        month,
++        currency,
++        income: income.toString(),
++        expense: expense.toString(),
++        net: (income - expense).toString(),
++      };
++    });
++  });
 +}
-diff --git a/apps/api/src/money/goals/goal-helpers.spec.ts b/apps/api/src/money/goals/goal-helpers.spec.ts
+diff --git a/apps/api/src/money/reports/reports.controller.ts b/apps/api/src/money/reports/reports.controller.ts
 new file mode 100644
-index 0000000..aea85c3
+index 0000000..eb960ab
 --- /dev/null
-+++ b/apps/api/src/money/goals/goal-helpers.spec.ts
-@@ -0,0 +1,72 @@
-+import { goalProgress, monthlyNeeded } from '@lifeos/shared';
-+import { netSaved } from './goal-calc';
-+
-+describe('goalProgress', () => {
-+  it('rounds down, and reaches 100 only at the target', () => {
-+    expect(goalProgress('0', '100000')).toEqual({ percent: 0, reached: false });
-+    expect(goalProgress('99999', '100000')).toEqual({
-+      percent: 99,
-+      reached: false,
-+    });
-+    expect(goalProgress('100000', '100000')).toEqual({
-+      percent: 100,
-+      reached: true,
-+    });
-+    expect(goalProgress('250000', '100000')).toEqual({
-+      percent: 100,
-+      reached: true,
-+    });
-+  });
-+
-+  it('copes with a zero target and stays exact above 2^53', () => {
-+    expect(goalProgress('5', '0')).toEqual({ percent: 0, reached: false });
-+    expect(goalProgress('9007199254740993', '9007199254740993').reached).toBe(
-+      true,
-+    );
-+  });
-+});
-+
-+describe('monthlyNeeded', () => {
-+  it('splits what is left over the months to the deadline, rounding up', () => {
-+    // 3 months from 15 Nov to 15 Feb, 100,000 left.
-+    expect(monthlyNeeded('0', '100000', '2027-02-15', '2026-11-15')).toBe(
-+      '33334',
-+    );
-+    expect(monthlyNeeded('40000', '100000', '2027-02-15', '2026-11-15')).toBe(
-+      '20000',
-+    );
-+  });
-+
-+  it('counts a started month as a whole one and never divides by zero', () => {
-+    expect(monthlyNeeded('0', '90000', '2026-12-20', '2026-11-30')).toBe(
-+      '90000',
-+    );
-+    expect(monthlyNeeded('0', '90000', '2027-01-05', '2026-11-30')).toBe(
-+      '45000',
-+    );
-+    expect(monthlyNeeded('0', '90000', '2026-11-30', '2026-11-30')).toBe(
-+      '90000',
-+    );
-+  });
-+
-+  it('is null without a deadline, once reached, or after the deadline', () => {
-+    expect(monthlyNeeded('0', '1000', null, '2026-11-30')).toBeNull();
-+    expect(
-+      monthlyNeeded('1000', '1000', '2027-01-01', '2026-11-30'),
-+    ).toBeNull();
-+    expect(monthlyNeeded('0', '1000', '2026-11-29', '2026-11-30')).toBeNull();
-+  });
-+});
-+
-+describe('netSaved', () => {
-+  it('is deposits minus withdrawals and never negative', () => {
-+    expect(
-+      netSaved([
-+        { kind: 'deposit', sum: 5_000n },
-+        { kind: 'withdrawal', sum: 1_200n },
-+      ]),
-+    ).toBe(3_800n);
-+    expect(netSaved([{ kind: 'withdrawal', sum: 10n }])).toBe(0n);
-+    expect(netSaved([])).toBe(0n);
-+  });
-+});
-diff --git a/apps/api/src/money/goals/goals.controller.ts b/apps/api/src/money/goals/goals.controller.ts
-new file mode 100644
-index 0000000..d59f903
---- /dev/null
-+++ b/apps/api/src/money/goals/goals.controller.ts
-@@ -0,0 +1,139 @@
-+import {
-+  Body,
-+  Controller,
-+  Delete,
-+  Get,
-+  HttpCode,
-+  Param,
-+  Patch,
-+  Post,
-+  Query,
-+} from '@nestjs/common';
++++ b/apps/api/src/money/reports/reports.controller.ts
+@@ -0,0 +1,64 @@
++import { Controller, Get, Query } from '@nestjs/common';
 +import {
 +  ApiBearerAuth,
 +  ApiCookieAuth,
@@ -116,2220 +212,931 @@ index 0000000..d59f903
 +  ApiTags,
 +} from '@nestjs/swagger';
 +import {
-+  contributionIdSchema,
-+  contributionSchema,
-+  contributionsResponseSchema,
-+  createContributionSchema,
-+  createGoalSchema,
-+  goalIdSchema,
-+  goalSchema,
-+  goalsResponseSchema,
-+  listGoalsQuerySchema,
-+  updateGoalSchema,
-+  type CreateContributionInput,
-+  type CreateGoalInput,
-+  type UpdateGoalInput,
++  categoryReportQuerySchema,
++  categoryReportSchema,
++  monthlyReportQuerySchema,
++  monthlyReportSchema,
++  type CategoryReportQuery,
++  type MonthlyReportQuery,
 +} from '@lifeos/shared';
 +import { CurrentUser } from '../../auth/current-user.decorator';
-+import { ApiErrors, ZodBody, ZodResponse } from '../../common/openapi';
++import { ApiErrors, ZodResponse } from '../../common/openapi';
 +import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 +import { RequireTool } from '../../users/tools/tool-access';
-+import { GoalsService } from './goals.service';
-+
-+const idPipe = new ZodValidationPipe(goalIdSchema);
-+const contributionIdPipe = new ZodValidationPipe(contributionIdSchema);
++import { ReportsService } from './reports.service';
 +
 +@ApiTags('money')
 +@ApiBearerAuth()
 +@ApiCookieAuth('access_token')
 +@RequireTool('money')
-+@Controller('money/goals')
-+export class GoalsController {
-+  constructor(private readonly goals: GoalsService) {}
++@Controller('money/reports')
++export class ReportsController {
++  constructor(private readonly reports: ReportsService) {}
 +
-+  @Get()
++  @Get('monthly')
 +  @ApiQuery({
-+    name: 'includeArchived',
++    name: 'to',
 +    required: false,
-+    enum: ['true', 'false'],
++    description: 'YYYY-MM, default this month',
 +  })
-+  @ZodResponse(200, goalsResponseSchema)
++  @ApiQuery({
++    name: 'months',
++    required: false,
++    description: '1 to 24, default 12',
++  })
++  @ZodResponse(200, monthlyReportSchema)
 +  @ApiErrors(400, 401, 403)
-+  async list(
++  monthly(
 +    @CurrentUser() user: { id: string },
-+    @Query(new ZodValidationPipe(listGoalsQuerySchema))
-+    query: { includeArchived: boolean },
++    @Query(new ZodValidationPipe(monthlyReportQuerySchema))
++    query: MonthlyReportQuery,
 +  ) {
-+    return { goals: await this.goals.list(user.id, query.includeArchived) };
++    return this.reports.monthly(user.id, query);
 +  }
 +
-+  @Post()
-+  @ZodBody(createGoalSchema)
-+  @ZodResponse(201, goalSchema)
-+  @ApiErrors(400, 401, 403, 409)
-+  create(
++  @Get('categories')
++  @ApiQuery({ name: 'type', required: false, enum: ['income', 'expense'] })
++  @ApiQuery({ name: 'from', required: false, description: 'YYYY-MM-DD' })
++  @ApiQuery({ name: 'to', required: false, description: 'YYYY-MM-DD' })
++  @ZodResponse(200, categoryReportSchema)
++  @ApiErrors(400, 401, 403)
++  categories(
 +    @CurrentUser() user: { id: string },
-+    @Body(new ZodValidationPipe(createGoalSchema)) body: CreateGoalInput,
++    @Query(new ZodValidationPipe(categoryReportQuerySchema))
++    query: CategoryReportQuery,
 +  ) {
-+    return this.goals.create(user.id, body);
-+  }
-+
-+  @Get(':id')
-+  @ZodResponse(200, goalSchema)
-+  @ApiErrors(401, 403, 404)
-+  get(@CurrentUser() user: { id: string }, @Param('id', idPipe) id: string) {
-+    return this.goals.get(user.id, id);
-+  }
-+
-+  @Patch(':id')
-+  @ZodBody(updateGoalSchema)
-+  @ZodResponse(200, goalSchema)
-+  @ApiErrors(400, 401, 403, 404)
-+  update(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(updateGoalSchema)) body: UpdateGoalInput,
-+  ) {
-+    return this.goals.update(user.id, id, body);
-+  }
-+
-+  @Delete(':id')
-+  @HttpCode(204)
-+  @ApiErrors(401, 403, 404)
-+  async remove(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+  ) {
-+    await this.goals.remove(user.id, id);
-+  }
-+
-+  @Get(':id/contributions')
-+  @ZodResponse(200, contributionsResponseSchema)
-+  @ApiErrors(401, 403, 404)
-+  async contributions(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+  ) {
-+    return { contributions: await this.goals.contributions(user.id, id) };
-+  }
-+
-+  @Post(':id/contributions')
-+  @ZodBody(createContributionSchema)
-+  @ZodResponse(201, contributionSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
-+  addContribution(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(createContributionSchema))
-+    body: CreateContributionInput,
-+  ) {
-+    return this.goals.addContribution(user.id, id, body);
-+  }
-+
-+  @Delete(':id/contributions/:contributionId')
-+  @HttpCode(204)
-+  @ApiErrors(401, 403, 404, 409)
-+  async removeContribution(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+    @Param('contributionId', contributionIdPipe) contributionId: string,
-+  ) {
-+    await this.goals.removeContribution(user.id, id, contributionId);
++    return this.reports.categories(user.id, query);
 +  }
 +}
-diff --git a/apps/api/src/money/goals/goals.mapper.ts b/apps/api/src/money/goals/goals.mapper.ts
+diff --git a/apps/api/src/money/reports/reports.service.spec.ts b/apps/api/src/money/reports/reports.service.spec.ts
 new file mode 100644
-index 0000000..034106f
+index 0000000..4151768
 --- /dev/null
-+++ b/apps/api/src/money/goals/goals.mapper.ts
-@@ -0,0 +1,56 @@
-+import type {
-+  CategoryColor,
-+  Contribution,
-+  ContributionKind,
-+  Goal,
-+} from '@lifeos/shared';
-+
-+type GoalRow = {
-+  id: string;
-+  name: string;
-+  icon: string;
-+  color: string;
-+  currency: string;
-+  targetAmount: bigint;
-+  deadline: Date | null;
-+  archivedAt: Date | null;
-+  createdAt: Date;
-+};
-+
-+type ContributionRow = {
-+  id: string;
-+  goalId: string;
-+  kind: ContributionKind;
-+  amount: bigint;
-+  date: Date;
-+  note: string | null;
-+  createdAt: Date;
-+};
-+
-+/** BigInt in, strings out. Dates are calendar days stored at UTC midnight. */
-+export function toGoalDto(row: GoalRow, saved: bigint = 0n): Goal {
-+  return {
-+    id: row.id,
-+    name: row.name,
-+    icon: row.icon,
-+    color: row.color as CategoryColor,
-+    currency: row.currency,
-+    targetAmount: row.targetAmount.toString(),
-+    saved: saved.toString(),
-+    deadline: row.deadline ? row.deadline.toISOString().slice(0, 10) : null,
-+    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
-+    createdAt: row.createdAt.toISOString(),
-+  };
-+}
-+
-+export function toContributionDto(row: ContributionRow): Contribution {
-+  return {
-+    id: row.id,
-+    goalId: row.goalId,
-+    kind: row.kind,
-+    amount: row.amount.toString(),
-+    date: row.date.toISOString().slice(0, 10),
-+    note: row.note,
-+    createdAt: row.createdAt.toISOString(),
-+  };
-+}
-diff --git a/apps/api/src/money/goals/goals.service.spec.ts b/apps/api/src/money/goals/goals.service.spec.ts
-new file mode 100644
-index 0000000..576f2c4
---- /dev/null
-+++ b/apps/api/src/money/goals/goals.service.spec.ts
-@@ -0,0 +1,252 @@
-+import { ConflictException, NotFoundException } from '@nestjs/common';
-+import { GoalsService } from './goals.service';
-+
-+const goal = (over = {}) => ({
-+  id: 'g1',
-+  userId: 'u1',
-+  name: 'Laptop',
-+  icon: 'laptop',
-+  color: 'blue',
-+  currency: 'MAD',
-+  targetAmount: 1_000_000n,
-+  deadline: null as Date | null,
-+  archivedAt: null as Date | null,
-+  createdAt: new Date('2026-11-01T00:00:00.000Z'),
-+  ...over,
-+});
-+const contribution = (over = {}) => ({
-+  id: 'c1',
-+  userId: 'u1',
-+  goalId: 'g1',
-+  kind: 'deposit' as const,
-+  amount: 50_000n,
-+  date: new Date('2026-11-10T00:00:00.000Z'),
-+  note: null as string | null,
-+  createdAt: new Date('2026-11-10T10:00:00.000Z'),
-+  ...over,
-+});
++++ b/apps/api/src/money/reports/reports.service.spec.ts
+@@ -0,0 +1,97 @@
++import { ReportsService } from './reports.service';
 +
 +function setup() {
-+  const prisma = {
-+    goal: {
-+      findMany: vi.fn().mockResolvedValue([]),
-+      findFirst: vi.fn().mockResolvedValue(goal()),
-+      count: vi.fn().mockResolvedValue(0),
-+      create: vi.fn().mockImplementation(({ data }) => goal(data)),
-+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    goalContribution: {
-+      groupBy: vi.fn().mockResolvedValue([]),
-+      findMany: vi.fn().mockResolvedValue([]),
-+      findFirst: vi.fn(),
-+      create: vi.fn().mockImplementation(({ data }) => contribution(data)),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    $transaction: vi.fn(),
-+  };
-+  prisma.$transaction.mockImplementation((fn) => fn(prisma));
-+  const users = { findById: vi.fn().mockResolvedValue({ currency: 'EUR' }) };
-+  return {
-+    prisma,
-+    users,
-+    service: new GoalsService(prisma as never, users as never),
-+  };
++  const prisma = { transaction: { groupBy: vi.fn().mockResolvedValue([]) } };
++  return { prisma, service: new ReportsService(prisma as never) };
 +}
 +
-+const sums = (deposit: bigint, withdrawal = 0n) => [
-+  { goalId: 'g1', kind: 'deposit', _sum: { amount: deposit } },
-+  { goalId: 'g1', kind: 'withdrawal', _sum: { amount: withdrawal } },
-+];
-+
-+describe('GoalsService', () => {
-+  it("lists the user's goals with what is saved, hiding archived ones by default", async () => {
-+    const { prisma, service } = setup();
-+    prisma.goal.findMany.mockResolvedValue([goal()]);
-+    prisma.goalContribution.groupBy.mockResolvedValue(sums(70_000n, 20_000n));
-+    const [first] = await service.list('u1', false);
-+    expect(first.saved).toBe('50000');
-+    expect(first.targetAmount).toBe('1000000');
-+    expect(prisma.goal.findMany.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+      archivedAt: null,
-+    });
-+    expect(prisma.goalContribution.groupBy.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+      goalId: { in: ['g1'] },
-+    });
-+  });
-+
-+  it('skips the sum query when there are no goals', async () => {
-+    const { prisma, service } = setup();
-+    await service.list('u1', true);
-+    expect(prisma.goalContribution.groupBy).not.toHaveBeenCalled();
-+  });
-+
-+  describe('create', () => {
-+    it("defaults the currency to the user's", async () => {
++describe('ReportsService', () => {
++  describe('monthly', () => {
++    it("reads only the user's income and expenses inside the window", async () => {
 +      const { prisma, service } = setup();
-+      await service.create('u1', { name: 'Trip', targetAmount: '500000' });
-+      const data = prisma.goal.create.mock.calls[0][0].data;
-+      expect(data).toMatchObject({
++      await service.monthly(
++        'u1',
++        { to: '2026-11', months: 3 },
++        new Date('2026-12-15T00:00:00.000Z'),
++      );
++      expect(prisma.transaction.groupBy.mock.calls[0][0].where).toEqual({
 +        userId: 'u1',
-+        currency: 'EUR',
-+        targetAmount: 500_000n,
-+        deadline: null,
-+      });
-+    });
-+
-+    it('stops at the limit', async () => {
-+      const { prisma, service } = setup();
-+      prisma.goal.count.mockResolvedValue(50);
-+      await expect(
-+        service.create('u1', { name: 'x', targetAmount: '1' }),
-+      ).rejects.toBeInstanceOf(ConflictException);
-+      expect(prisma.goal.create).not.toHaveBeenCalled();
-+    });
-+  });
-+
-+  describe('update', () => {
-+    it('archives and restores', async () => {
-+      const { prisma, service } = setup();
-+      await service.update('u1', 'g1', { archived: true });
-+      expect(
-+        prisma.goal.updateMany.mock.calls[0][0].data.archivedAt,
-+      ).toBeInstanceOf(Date);
-+      await service.update('u1', 'g1', { archived: false });
-+      expect(
-+        prisma.goal.updateMany.mock.calls[1][0].data.archivedAt,
-+      ).toBeNull();
-+    });
-+
-+    it('clears the deadline with null and is scoped to the user', async () => {
-+      const { prisma, service } = setup();
-+      await service.update('u1', 'g1', { deadline: null });
-+      expect(prisma.goal.updateMany.mock.calls[0][0]).toMatchObject({
-+        where: { id: 'g1', userId: 'u1' },
-+        data: { deadline: null },
-+      });
-+      prisma.goal.findFirst.mockResolvedValueOnce(null);
-+      await expect(service.update('u1', 'x', {})).rejects.toBeInstanceOf(
-+        NotFoundException,
-+      );
-+    });
-+  });
-+
-+  it('deletes a goal scoped to the user', async () => {
-+    const { prisma, service } = setup();
-+    await service.remove('u1', 'g1');
-+    expect(prisma.goal.deleteMany.mock.calls[0][0].where).toEqual({
-+      id: 'g1',
-+      userId: 'u1',
-+    });
-+    prisma.goal.deleteMany.mockResolvedValueOnce({ count: 0 });
-+    await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
-+      NotFoundException,
-+    );
-+  });
-+
-+  describe('addContribution', () => {
-+    const deposit = {
-+      kind: 'deposit' as const,
-+      amount: '25000',
-+      date: '2026-11-30',
-+    };
-+
-+    it('records a deposit', async () => {
-+      const { prisma, service } = setup();
-+      const result = await service.addContribution('u1', 'g1', deposit);
-+      expect(result.amount).toBe('25000');
-+      expect(
-+        prisma.goalContribution.create.mock.calls[0][0].data,
-+      ).toMatchObject({
-+        userId: 'u1',
-+        goalId: 'g1',
-+        kind: 'deposit',
-+        amount: 25_000n,
-+      });
-+      expect(prisma.goalContribution.groupBy).not.toHaveBeenCalled();
-+    });
-+
-+    it('lets a withdrawal take out what is saved, but not more', async () => {
-+      const { prisma, service } = setup();
-+      prisma.goalContribution.groupBy.mockResolvedValue(sums(50_000n, 10_000n));
-+      await service.addContribution('u1', 'g1', {
-+        ...deposit,
-+        kind: 'withdrawal',
-+        amount: '40000',
-+      });
-+      expect(prisma.goalContribution.create).toHaveBeenCalledTimes(1);
-+
-+      await expect(
-+        service.addContribution('u1', 'g1', {
-+          ...deposit,
-+          kind: 'withdrawal',
-+          amount: '40001',
-+        }),
-+      ).rejects.toBeInstanceOf(ConflictException);
-+      expect(prisma.goalContribution.create).toHaveBeenCalledTimes(1);
-+    });
-+
-+    it('refuses an archived goal', async () => {
-+      const { prisma, service } = setup();
-+      prisma.goal.findFirst.mockResolvedValue(goal({ archivedAt: new Date() }));
-+      await expect(
-+        service.addContribution('u1', 'g1', deposit),
-+      ).rejects.toBeInstanceOf(ConflictException);
-+    });
-+  });
-+
-+  describe('removeContribution', () => {
-+    it('removes a withdrawal freely', async () => {
-+      const { prisma, service } = setup();
-+      prisma.goalContribution.findFirst.mockResolvedValue(
-+        contribution({ kind: 'withdrawal' }),
-+      );
-+      await service.removeContribution('u1', 'g1', 'c1');
-+      expect(prisma.goalContribution.deleteMany.mock.calls[0][0].where).toEqual(
-+        { id: 'c1', goalId: 'g1', userId: 'u1' },
-+      );
-+    });
-+
-+    it("won't remove a deposit that a withdrawal depends on", async () => {
-+      const { prisma, service } = setup();
-+      prisma.goalContribution.findFirst.mockResolvedValue(
-+        contribution({ amount: 50_000n }),
-+      );
-+      prisma.goalContribution.groupBy.mockResolvedValue(sums(50_000n, 30_000n));
-+      await expect(
-+        service.removeContribution('u1', 'g1', 'c1'),
-+      ).rejects.toBeInstanceOf(ConflictException);
-+      expect(prisma.goalContribution.deleteMany).not.toHaveBeenCalled();
-+    });
-+
-+    it("is a 404 for someone else's contribution", async () => {
-+      const { prisma, service } = setup();
-+      prisma.goalContribution.findFirst.mockResolvedValue(null);
-+      await expect(
-+        service.removeContribution('u1', 'g1', 'x'),
-+      ).rejects.toBeInstanceOf(NotFoundException);
-+      expect(prisma.goalContribution.findFirst.mock.calls[0][0].where).toEqual({
-+        id: 'x',
-+        goalId: 'g1',
-+        userId: 'u1',
-+      });
-+    });
-+  });
-+
-+  it('erases contributions before goals for the data purge', async () => {
-+    const { prisma, service } = setup();
-+    const order: string[] = [];
-+    prisma.goalContribution.deleteMany.mockImplementation(() => {
-+      order.push('contributions');
-+      return Promise.resolve({ count: 0 });
-+    });
-+    prisma.goal.deleteMany.mockImplementation(() => {
-+      order.push('goals');
-+      return Promise.resolve({ count: 0 });
-+    });
-+    await service.removeAllForUser('u1');
-+    expect(order).toEqual(['contributions', 'goals']);
-+  });
-+});
-diff --git a/apps/api/src/money/goals/goals.service.ts b/apps/api/src/money/goals/goals.service.ts
-new file mode 100644
-index 0000000..553c9e2
---- /dev/null
-+++ b/apps/api/src/money/goals/goals.service.ts
-@@ -0,0 +1,220 @@
-+import {
-+  ConflictException,
-+  Injectable,
-+  NotFoundException,
-+} from '@nestjs/common';
-+import {
-+  MAX_GOALS_PER_USER,
-+  type Contribution,
-+  type ContributionKind,
-+  type CreateContributionInput,
-+  type CreateGoalInput,
-+  type Goal,
-+  type UpdateGoalInput,
-+} from '@lifeos/shared';
-+import { PrismaService } from '../../prisma/prisma.service';
-+import { UsersService } from '../../users/users.service';
-+import { toDbDate } from '../transactions/transactions.mapper';
-+import { netSaved, type SumRow } from './goal-calc';
-+import { toContributionDto, toGoalDto } from './goals.mapper';
-+
-+type GroupRow = {
-+  goalId: string;
-+  kind: ContributionKind;
-+  _sum: { amount: bigint | null };
-+};
-+
-+/** The most contributions one history request returns. */
-+const HISTORY_LIMIT = 200;
-+
-+@Injectable()
-+export class GoalsService {
-+  constructor(
-+    private readonly prisma: PrismaService,
-+    private readonly users: UsersService,
-+  ) {}
-+
-+  async list(userId: string, includeArchived: boolean): Promise<Goal[]> {
-+    const rows = await this.prisma.goal.findMany({
-+      where: { userId, ...(includeArchived ? {} : { archivedAt: null }) },
-+      orderBy: { createdAt: 'asc' },
-+    });
-+    const saved = await this.savedByGoal(
-+      userId,
-+      rows.map((r: { id: string }) => r.id),
-+    );
-+    return rows.map((r: Parameters<typeof toGoalDto>[0]) =>
-+      toGoalDto(r, saved.get(r.id)),
-+    );
-+  }
-+
-+  async get(userId: string, id: string): Promise<Goal> {
-+    const row = await this.getOwned(userId, id);
-+    const saved = await this.savedByGoal(userId, [id]);
-+    return toGoalDto(row, saved.get(id));
-+  }
-+
-+  async create(userId: string, input: CreateGoalInput): Promise<Goal> {
-+    const count = await this.prisma.goal.count({ where: { userId } });
-+    if (count >= MAX_GOALS_PER_USER) {
-+      throw new ConflictException(
-+        `You can have up to ${MAX_GOALS_PER_USER} goals.`,
-+      );
-+    }
-+    const currency =
-+      input.currency ?? (await this.users.findById(userId))?.currency ?? 'MAD';
-+    const row = await this.prisma.goal.create({
-+      data: {
-+        userId,
-+        name: input.name,
-+        icon: input.icon ?? 'wallet',
-+        color: input.color ?? 'teal',
-+        currency,
-+        targetAmount: BigInt(input.targetAmount),
-+        deadline: input.deadline ? toDbDate(input.deadline) : null,
-+      },
-+    });
-+    return toGoalDto(row);
-+  }
-+
-+  async update(
-+    userId: string,
-+    id: string,
-+    input: UpdateGoalInput,
-+  ): Promise<Goal> {
-+    const existing = await this.getOwned(userId, id);
-+    const { archived, targetAmount, deadline, ...rest } = input;
-+    await this.prisma.goal.updateMany({
-+      where: { id, userId },
-+      data: {
-+        ...rest,
-+        ...(targetAmount !== undefined && {
-+          targetAmount: BigInt(targetAmount),
-+        }),
-+        ...(deadline !== undefined && {
-+          deadline: deadline ? toDbDate(deadline) : null,
-+        }),
-+        ...(archived !== undefined && {
-+          archivedAt: archived ? (existing.archivedAt ?? new Date()) : null,
-+        }),
-+      },
-+    });
-+    return this.get(userId, id);
-+  }
-+
-+  /** Deletes the goal and, with it, its contributions (the database cascades). */
-+  async remove(userId: string, id: string): Promise<void> {
-+    const { count } = await this.prisma.goal.deleteMany({
-+      where: { id, userId },
-+    });
-+    if (count === 0) throw new NotFoundException('Goal not found');
-+  }
-+
-+  async contributions(userId: string, goalId: string): Promise<Contribution[]> {
-+    await this.getOwned(userId, goalId);
-+    const rows = await this.prisma.goalContribution.findMany({
-+      where: { userId, goalId },
-+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-+      take: HISTORY_LIMIT,
-+    });
-+    return rows.map(toContributionDto);
-+  }
-+
-+  /** A withdrawal can't take out more than is saved. Checked and written in one transaction. */
-+  async addContribution(
-+    userId: string,
-+    goalId: string,
-+    input: CreateContributionInput,
-+  ): Promise<Contribution> {
-+    const goal = await this.getOwned(userId, goalId);
-+    if (goal.archivedAt) throw new ConflictException('This goal is archived');
-+    const amount = BigInt(input.amount);
-+
-+    const row = await this.prisma.$transaction(async (tx) => {
-+      if (input.kind === 'withdrawal') {
-+        const saved = netSaved(await this.sums(tx, userId, goalId));
-+        if (amount > saved) {
-+          throw new ConflictException('You can only withdraw what is saved');
-+        }
-+      }
-+      return tx.goalContribution.create({
-+        data: {
-+          userId,
-+          goalId,
-+          kind: input.kind,
-+          amount,
-+          date: toDbDate(input.date),
-+          note: input.note?.trim() || null,
++        type: { in: ['income', 'expense'] },
++        date: {
++          gte: new Date('2026-09-01T00:00:00.000Z'),
++          lt: new Date('2026-12-01T00:00:00.000Z'),
 +        },
 +      });
 +    });
-+    return toContributionDto(row);
-+  }
 +
-+  /** Removing a deposit can't leave less than zero saved. */
-+  async removeContribution(
-+    userId: string,
-+    goalId: string,
-+    id: string,
-+  ): Promise<void> {
-+    await this.prisma.$transaction(async (tx) => {
-+      const row = await tx.goalContribution.findFirst({
-+        where: { id, goalId, userId },
++    it('defaults to the current month and buckets what the database returns', async () => {
++      const { prisma, service } = setup();
++      prisma.transaction.groupBy.mockResolvedValue([
++        {
++          date: new Date('2026-11-05T00:00:00.000Z'),
++          currency: 'MAD',
++          type: 'expense',
++          _sum: { amount: 4_000n },
++        },
++      ]);
++      const result = await service.monthly(
++        'u1',
++        { months: 2 },
++        new Date('2026-11-30T10:00:00.000Z'),
++      );
++      expect(result.months).toEqual([
++        {
++          month: '2026-10',
++          currency: 'MAD',
++          income: '0',
++          expense: '0',
++          net: '0',
++        },
++        {
++          month: '2026-11',
++          currency: 'MAD',
++          income: '0',
++          expense: '4000',
++          net: '-4000',
++        },
++      ]);
++    });
++  });
++
++  describe('categories', () => {
++    it('is scoped to the user and the chosen type, with the optional range', async () => {
++      const { prisma, service } = setup();
++      await service.categories('u1', {
++        type: 'income',
++        from: '2026-11-01',
++        to: '2026-11-30',
 +      });
-+      if (!row) throw new NotFoundException('Contribution not found');
-+      if (row.kind === 'deposit') {
-+        const saved = netSaved(await this.sums(tx, userId, goalId));
-+        if (saved - row.amount < 0n) {
-+          throw new ConflictException(
-+            'Removing this deposit would leave less than zero saved',
-+          );
-+        }
-+      }
-+      await tx.goalContribution.deleteMany({ where: { id, goalId, userId } });
++      expect(prisma.transaction.groupBy.mock.calls[0][0].where).toEqual({
++        userId: 'u1',
++        type: 'income',
++        date: {
++          gte: new Date('2026-11-01T00:00:00.000Z'),
++          lte: new Date('2026-11-30T00:00:00.000Z'),
++        },
++      });
++      await service.categories('u1', { type: 'expense' });
++      expect(prisma.transaction.groupBy.mock.calls[1][0].where).toEqual({
++        userId: 'u1',
++        type: 'expense',
++      });
 +    });
-+  }
 +
-+  /** Used by the data-deletion job. */
-+  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.goalContribution.deleteMany({ where: { userId } });
-+    await this.prisma.goal.deleteMany({ where: { userId } });
-+  }
++    it('returns the largest first per currency, keeping uncategorized', async () => {
++      const { prisma, service } = setup();
++      prisma.transaction.groupBy.mockResolvedValue([
++        { categoryId: 'a', currency: 'MAD', _sum: { amount: 100n } },
++        { categoryId: null, currency: 'MAD', _sum: { amount: 300n } },
++      ]);
++      const result = await service.categories('u1', { type: 'expense' });
++      expect(result.items).toEqual([
++        { categoryId: null, currency: 'MAD', total: '300' },
++        { categoryId: 'a', currency: 'MAD', total: '100' },
++      ]);
++    });
++  });
++});
+diff --git a/apps/api/src/money/reports/reports.service.ts b/apps/api/src/money/reports/reports.service.ts
+new file mode 100644
+index 0000000..7692f7e
+--- /dev/null
++++ b/apps/api/src/money/reports/reports.service.ts
+@@ -0,0 +1,87 @@
++import { Injectable } from '@nestjs/common';
++import type {
++  CategoryReport,
++  CategoryReportQuery,
++  MonthlyReport,
++  MonthlyReportQuery,
++} from '@lifeos/shared';
++import { PrismaService } from '../../prisma/prisma.service';
++import { addMonths, monthStart, toMonth } from '../budgets/budget-months';
++import { breakdown } from '../transactions/summary';
++import { toDbDate } from '../transactions/transactions.mapper';
++import { monthlyReport, type DayRow } from './report-calc';
 +
-+  private async getOwned(userId: string, id: string) {
-+    const row = await this.prisma.goal.findFirst({ where: { id, userId } });
-+    if (!row) throw new NotFoundException('Goal not found');
-+    return row;
-+  }
++@Injectable()
++export class ReportsService {
++  constructor(private readonly prisma: PrismaService) {}
 +
-+  private async sums(
-+    db: Pick<PrismaService, 'goalContribution'>,
++  /** Income and expenses per month for the `months` months ending at `to`. */
++  async monthly(
 +    userId: string,
-+    goalId: string,
-+  ): Promise<SumRow[]> {
-+    const rows: GroupRow[] = await db.goalContribution.groupBy({
-+      by: ['goalId', 'kind'],
-+      where: { userId, goalId },
++    query: MonthlyReportQuery,
++    now = new Date(),
++  ): Promise<MonthlyReport> {
++    const last = query.to ?? toMonth(now);
++    const months = Array.from({ length: query.months }, (_, i) =>
++      addMonths(last, i - (query.months - 1)),
++    );
++    const rows: {
++      date: Date;
++      currency: string;
++      type: 'income' | 'expense';
++      _sum: { amount: bigint | null };
++    }[] = await this.prisma.transaction.groupBy({
++      by: ['date', 'currency', 'type'],
++      where: {
++        userId,
++        type: { in: ['income', 'expense'] },
++        date: {
++          gte: monthStart(months[0]),
++          lt: monthStart(addMonths(last, 1)),
++        },
++      },
 +      _sum: { amount: true },
 +    });
-+    return rows.map((r) => ({ kind: r.kind, sum: r._sum.amount ?? 0n }));
++    const days: DayRow[] = rows.map((r) => ({
++      date: r.date,
++      currency: r.currency,
++      type: r.type,
++      sum: r._sum.amount ?? 0n,
++    }));
++    return { months: monthlyReport(days, months) };
 +  }
 +
-+  private async savedByGoal(
++  /** Income or expenses per category, optionally within a date range. */
++  async categories(
 +    userId: string,
-+    ids: string[],
-+  ): Promise<Map<string, bigint>> {
-+    if (ids.length === 0) return new Map();
-+    const rows: GroupRow[] = await this.prisma.goalContribution.groupBy({
-+      by: ['goalId', 'kind'],
-+      where: { userId, goalId: { in: ids } },
++    query: CategoryReportQuery,
++  ): Promise<CategoryReport> {
++    const rows: {
++      categoryId: string | null;
++      currency: string;
++      _sum: { amount: bigint | null };
++    }[] = await this.prisma.transaction.groupBy({
++      by: ['categoryId', 'currency'],
++      where: {
++        userId,
++        type: query.type,
++        ...((query.from || query.to) && {
++          date: {
++            ...(query.from && { gte: toDbDate(query.from) }),
++            ...(query.to && { lte: toDbDate(query.to) }),
++          },
++        }),
++      },
 +      _sum: { amount: true },
 +    });
-+    const byGoal = new Map<string, SumRow[]>();
-+    for (const r of rows) {
-+      const list = byGoal.get(r.goalId) ?? [];
-+      list.push({ kind: r.kind, sum: r._sum.amount ?? 0n });
-+      byGoal.set(r.goalId, list);
-+    }
-+    return new Map([...byGoal].map(([id, list]) => [id, netSaved(list)]));
++    return {
++      items: breakdown(
++        rows.map((r) => ({
++          categoryId: r.categoryId,
++          currency: r.currency,
++          sum: r._sum.amount ?? 0n,
++        })),
++      ),
++    };
 +  }
 +}
-diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
-index 1075f2d..3d34ef4 100644
---- a/apps/api/src/money/money-data-purger.spec.ts
-+++ b/apps/api/src/money/money-data-purger.spec.ts
-@@ -17,12 +17,13 @@ describe('MoneyDataPurger', () => {
-       step('transactions') as never,
-       step('budgets') as never,
-       step('recurring') as never,
-+      step('goals') as never,
-     );
-     purger.onModuleInit();
-     expect(registry.register).toHaveBeenCalledWith(purger);
- 
-     await purger.purge('u1');
--    expect(order).toHaveLength(5);
-+    expect(order).toHaveLength(6);
-     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
-     expect(order.indexOf('transactions')).toBeLessThan(
-       order.indexOf('accounts'),
-diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
-index 906d8c2..45d61bc 100644
---- a/apps/api/src/money/money-data-purger.ts
-+++ b/apps/api/src/money/money-data-purger.ts
-@@ -6,6 +6,7 @@ import {
- import { AccountsService } from './accounts/accounts.service';
- import { CategoriesService } from './categories/categories.service';
- import { BudgetsService } from './budgets/budgets.service';
-+import { GoalsService } from './goals/goals.service';
- import { RecurringService } from './recurring/recurring.service';
- import { TransactionsService } from './transactions/transactions.service';
- 
-@@ -20,6 +21,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
-     private readonly transactions: TransactionsService,
-     private readonly budgets: BudgetsService,
-     private readonly recurring: RecurringService,
-+    private readonly goals: GoalsService,
-   ) {}
- 
-   onModuleInit() {
-@@ -32,6 +34,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
-     await this.recurring.removeAllForUser(userId);
-     await this.transactions.removeAllForUser(userId);
-     await this.budgets.removeAllForUser(userId);
-+    await this.goals.removeAllForUser(userId);
-     await this.categories.removeAllForUser(userId);
-     await this.accounts.removeAllForUser(userId);
-   }
-diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
-index 9442c6c..dc9484a 100644
---- a/apps/api/src/money/money.module.ts
-+++ b/apps/api/src/money/money.module.ts
-@@ -4,6 +4,8 @@ import { AccountsController } from './accounts/accounts.controller';
- import { AccountsService } from './accounts/accounts.service';
- import { BudgetsController } from './budgets/budgets.controller';
- import { BudgetsService } from './budgets/budgets.service';
-+import { GoalsController } from './goals/goals.controller';
-+import { GoalsService } from './goals/goals.service';
- import { MoneyDataPurger } from './money-data-purger';
- import { CategoriesController } from './categories/categories.controller';
- import { CategoriesService } from './categories/categories.service';
-@@ -21,6 +23,7 @@ import { TransactionsService } from './transactions/transactions.service';
-     TransactionsController,
-     BudgetsController,
-     RecurringController,
-+    GoalsController,
-   ],
-   providers: [
-     AccountsService,
-@@ -30,6 +33,7 @@ import { TransactionsService } from './transactions/transactions.service';
-     BudgetsService,
-     RecurringService,
-     RecurringScheduler,
-+    GoalsService,
-   ],
- })
- export class MoneyModule {}
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 0a33c2a..307f0c2 100644
+index 307f0c2..85b9345 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -568,6 +568,74 @@
-       "errorInterval": "أدخل رقماً من 1 إلى {max}.",
-       "deleteTitle": "حذف هذه المعاملة المتكررة؟",
-       "deleteDescription": "لن تُنشأ معاملات جديدة. تبقى المعاملات التي أُنشئت سابقاً."
+@@ -508,7 +508,9 @@
+       "seeBudgets": "كل الميزانيات",
+       "recentTitle": "الأحدث",
+       "seeAll": "عرض الكل",
+-      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
++      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة.",
++      "earned": "المكتسب",
++      "donutLabelIncome": "دخل هذا الشهر، المجموع {total}"
+     },
+     "recurring": {
+       "description": "الإيجار، الراتب، الاشتراكات: اضبطها مرة واحدة وتُنشأ المعاملات تلقائياً في اليوم المناسب.",
+@@ -636,6 +638,28 @@
+       "removeContribution": "إزالة هذا السجل",
+       "deleteTitle": "حذف «{name}»؟",
+       "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك."
 +    },
-+    "goals": {
-+      "description": "ادّخر لشيء محدد: حاسوب، رحلة، صندوق طوارئ. أضف المال كلما وضعته جانباً وراقب الحلقة وهي تمتلئ.",
-+      "add": "هدف جديد",
-+      "emptyTitle": "لا توجد أهداف بعد",
-+      "emptyDescription": "اختر ما تدّخر من أجله، وحدّد مبلغاً مستهدفاً وتاريخاً (اختياري).",
-+      "archivedTitle": "المؤرشفة",
-+      "ringLabel": "تم ادخار {percent}٪",
-+      "savedOf": "{saved} من {target}",
-+      "reached": "تم بلوغ الهدف",
-+      "toGo": "المتبقي {amount}",
-+      "by": "قبل {date}",
-+      "overdue": "كان مستحقاً في {date}",
-+      "perMonth": "{amount} شهرياً",
-+      "archived": "مؤرشف",
-+      "actionsFor": "إجراءات {name}",
-+      "withdraw": "سحب",
-+      "history": "السجل",
-+      "edit": "تعديل",
-+      "restore": "استعادة",
-+      "archive": "أرشفة",
-+      "delete": "حذف",
-+      "deposit": "إضافة مال",
-+      "createTitle": "هدف جديد",
-+      "editTitle": "تعديل الهدف",
-+      "dialogDescription": "الهدف حصّالة تتابعها. لا ينقل المال بين حساباتك.",
-+      "name": "الاسم",
-+      "namePlaceholder": "حاسوب، رحلة، صندوق طوارئ…",
-+      "currency": "العملة",
-+      "currencyLocked": "لا يمكن تغيير العملة بعد إنشاء الهدف.",
-+      "target": "المبلغ المستهدف",
-+      "deadline": "ادّخر قبل (اختياري)",
-+      "deadlineHint": "مع تحديد تاريخ سترى كم تضع جانباً كل شهر.",
-+      "cancel": "إلغاء",
-+      "save": "حفظ",
-+      "saving": "جارٍ الحفظ…",
-+      "create": "إنشاء الهدف",
-+      "creating": "جارٍ الإنشاء…",
-+      "toastSaved": "تم حفظ الهدف.",
-+      "toastCreated": "تم إنشاء الهدف.",
-+      "toastArchived": "تمت أرشفة الهدف.",
-+      "toastRestored": "تمت استعادة الهدف.",
-+      "toastDeleted": "تم حذف الهدف.",
-+      "toastDeposited": "تمت إضافة المال.",
-+      "toastWithdrawn": "تم سحب المال.",
-+      "toastEntryRemoved": "تمت إزالة السجل.",
-+      "errorLimit": "يمكنك امتلاك ما يصل إلى {max} هدفاً.",
-+      "errorSave": "تعذّر الحفظ. حاول مرة أخرى.",
-+      "errorLoad": "تعذّر تحميل أهدافك.",
-+      "errorDelete": "تعذّر حذف الهدف. حاول مرة أخرى.",
-+      "errorTooMuch": "لا يمكنك سحب أكثر مما تم ادخاره.",
-+      "errorRemoveEntry": "إزالة هذا الإيداع ستجعل المدّخر أقل من الصفر.",
-+      "depositTitle": "إضافة مال إلى {name}",
-+      "depositDescription": "سجّل المال الذي وضعته جانباً لهذا الهدف.",
-+      "withdrawTitle": "السحب من {name}",
-+      "withdrawDescription": "سجّل المال الذي أخذته من هذا الهدف.",
-+      "amount": "المبلغ",
-+      "date": "التاريخ",
-+      "note": "ملاحظة (اختياري)",
-+      "availableToWithdraw": "المدّخر حتى الآن: {amount}",
-+      "historyTitle": "{name}: السجل",
-+      "historyDescription": "كل إيداع وسحب، من الأحدث إلى الأقدم.",
-+      "historyEmpty": "لا شيء مسجّل بعد.",
-+      "kindDeposit": "إيداع",
-+      "kindWithdrawal": "سحب",
-+      "removeContribution": "إزالة هذا السجل",
-+      "deleteTitle": "حذف «{name}»؟",
-+      "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك."
++    "reports": {
++      "description": "اطّلع على وجهة أموالك وكيف تتغير من شهر إلى آخر.",
++      "summaryTitle": "الدخل والمصروفات، {month}",
++      "emptyMonth": "لا شيء مسجّل هذا الشهر.",
++      "categoriesTitle": "حسب الفئة",
++      "categoriesDescription": "أين ذهبت في {month}.",
++      "tabExpenses": "المصروفات",
++      "tabIncome": "الدخل",
++      "emptyExpenses": "لا مصروفات هذا الشهر.",
++      "emptyIncome": "لا دخل هذا الشهر.",
++      "trendTitle": "الاتجاه الشهري",
++      "trendDescription": "الدخل والمصروفات خلال آخر {count} شهراً.",
++      "emptyTrend": "لا شيء لعرضه بعد. سجّل بعض المعاملات أولاً.",
++      "trendLabel": "الدخل والمصروفات شهرياً، بعملة {currency}",
++      "legendIncome": "الدخل",
++      "legendExpense": "المصروفات",
++      "averageIncome": "متوسط الدخل شهرياً",
++      "averageExpense": "متوسط المصروفات شهرياً",
++      "tableMonth": "الشهر",
++      "tableNet": "الصافي",
++      "errorLoad": "تعذّر تحميل هذا التقرير."
      }
    }
  }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 328067b..3d8d711 100644
+index 3d8d711..07529d4 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -568,6 +568,74 @@
-       "errorInterval": "Enter a number from 1 to {max}.",
-       "deleteTitle": "Delete this recurring transaction?",
-       "deleteDescription": "No new transactions will be created. The ones already created stay."
+@@ -508,7 +508,9 @@
+       "seeBudgets": "All budgets",
+       "recentTitle": "Recent",
+       "seeAll": "See all",
+-      "recentEmpty": "No transactions yet. Use the + button to add one."
++      "recentEmpty": "No transactions yet. Use the + button to add one.",
++      "earned": "Earned",
++      "donutLabelIncome": "Income this month, {total} in total"
+     },
+     "recurring": {
+       "description": "Rent, salary, subscriptions: set it once and the transactions are created for you on the right day.",
+@@ -636,6 +638,28 @@
+       "removeContribution": "Remove this entry",
+       "deleteTitle": "Delete “{name}”?",
+       "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
 +    },
-+    "goals": {
-+      "description": "Save towards something specific: a laptop, a trip, an emergency fund. Add money as you set it aside and watch the ring fill.",
-+      "add": "New goal",
-+      "emptyTitle": "No goals yet",
-+      "emptyDescription": "Pick something you're saving for, set a target and (optionally) a date.",
-+      "archivedTitle": "Archived",
-+      "ringLabel": "{percent}% saved",
-+      "savedOf": "{saved} of {target}",
-+      "reached": "Goal reached",
-+      "toGo": "{amount} to go",
-+      "by": "By {date}",
-+      "overdue": "Was due {date}",
-+      "perMonth": "{amount} a month",
-+      "archived": "Archived",
-+      "actionsFor": "Actions for {name}",
-+      "withdraw": "Withdraw",
-+      "history": "History",
-+      "edit": "Edit",
-+      "restore": "Restore",
-+      "archive": "Archive",
-+      "delete": "Delete",
-+      "deposit": "Add money",
-+      "createTitle": "New goal",
-+      "editTitle": "Edit goal",
-+      "dialogDescription": "A goal is a pot you keep track of. It doesn't move money between your accounts.",
-+      "name": "Name",
-+      "namePlaceholder": "Laptop, trip, emergency fund…",
-+      "currency": "Currency",
-+      "currencyLocked": "The currency can't be changed once the goal is created.",
-+      "target": "Target",
-+      "deadline": "Save by (optional)",
-+      "deadlineHint": "With a date, you'll see how much to put aside each month.",
-+      "cancel": "Cancel",
-+      "save": "Save",
-+      "saving": "Saving…",
-+      "create": "Create goal",
-+      "creating": "Creating…",
-+      "toastSaved": "Goal saved.",
-+      "toastCreated": "Goal created.",
-+      "toastArchived": "Goal archived.",
-+      "toastRestored": "Goal restored.",
-+      "toastDeleted": "Goal deleted.",
-+      "toastDeposited": "Money added.",
-+      "toastWithdrawn": "Money withdrawn.",
-+      "toastEntryRemoved": "Entry removed.",
-+      "errorLimit": "You can have up to {max} goals.",
-+      "errorSave": "Couldn't save. Try again.",
-+      "errorLoad": "Couldn't load your goals.",
-+      "errorDelete": "Couldn't delete the goal. Try again.",
-+      "errorTooMuch": "You can only withdraw what is saved.",
-+      "errorRemoveEntry": "Removing this deposit would leave less than zero saved.",
-+      "depositTitle": "Add money to {name}",
-+      "depositDescription": "Record money you set aside for this goal.",
-+      "withdrawTitle": "Withdraw from {name}",
-+      "withdrawDescription": "Record money you took out of this goal.",
-+      "amount": "Amount",
-+      "date": "Date",
-+      "note": "Note (optional)",
-+      "availableToWithdraw": "Saved so far: {amount}",
-+      "historyTitle": "{name}: history",
-+      "historyDescription": "Every deposit and withdrawal, newest first.",
-+      "historyEmpty": "Nothing recorded yet.",
-+      "kindDeposit": "Deposit",
-+      "kindWithdrawal": "Withdrawal",
-+      "removeContribution": "Remove this entry",
-+      "deleteTitle": "Delete “{name}”?",
-+      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
++    "reports": {
++      "description": "See where your money goes and how it changes from month to month.",
++      "summaryTitle": "Income and expenses, {month}",
++      "emptyMonth": "Nothing recorded this month.",
++      "categoriesTitle": "By category",
++      "categoriesDescription": "Where it went in {month}.",
++      "tabExpenses": "Expenses",
++      "tabIncome": "Income",
++      "emptyExpenses": "No expenses this month.",
++      "emptyIncome": "No income this month.",
++      "trendTitle": "Monthly trend",
++      "trendDescription": "Income and expenses over the last {count} months.",
++      "emptyTrend": "Nothing to show yet. Record some transactions first.",
++      "trendLabel": "Income and expenses per month, in {currency}",
++      "legendIncome": "Income",
++      "legendExpense": "Expenses",
++      "averageIncome": "Average income per month",
++      "averageExpense": "Average expenses per month",
++      "tableMonth": "Month",
++      "tableNet": "Net",
++      "errorLoad": "Couldn't load this report."
      }
    }
  }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index 3dfbd48..1bc072d 100644
+index 1bc072d..f43cfec 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -568,6 +568,74 @@
-       "errorInterval": "Saisissez un nombre de 1 à {max}.",
-       "deleteTitle": "Supprimer cette transaction récurrente ?",
-       "deleteDescription": "Plus aucune transaction ne sera créée. Celles déjà créées restent."
+@@ -508,7 +508,9 @@
+       "seeBudgets": "Tous les budgets",
+       "recentTitle": "Récent",
+       "seeAll": "Tout voir",
+-      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
++      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une.",
++      "earned": "Gagné",
++      "donutLabelIncome": "Revenus du mois, {total} au total"
+     },
+     "recurring": {
+       "description": "Loyer, salaire, abonnements : configurez-le une fois et les transactions sont créées pour vous au bon jour.",
+@@ -636,6 +638,28 @@
+       "removeContribution": "Supprimer cette entrée",
+       "deleteTitle": "Supprimer « {name} » ?",
+       "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
 +    },
-+    "goals": {
-+      "description": "Épargnez pour quelque chose de précis : un ordinateur, un voyage, un fonds d'urgence. Ajoutez de l'argent au fil de l'eau et regardez l'anneau se remplir.",
-+      "add": "Nouvel objectif",
-+      "emptyTitle": "Aucun objectif pour l'instant",
-+      "emptyDescription": "Choisissez ce pour quoi vous épargnez, fixez un montant et (facultatif) une date.",
-+      "archivedTitle": "Archivés",
-+      "ringLabel": "{percent} % épargné",
-+      "savedOf": "{saved} sur {target}",
-+      "reached": "Objectif atteint",
-+      "toGo": "Encore {amount}",
-+      "by": "Avant le {date}",
-+      "overdue": "Était prévu le {date}",
-+      "perMonth": "{amount} par mois",
-+      "archived": "Archivé",
-+      "actionsFor": "Actions pour {name}",
-+      "withdraw": "Retirer",
-+      "history": "Historique",
-+      "edit": "Modifier",
-+      "restore": "Restaurer",
-+      "archive": "Archiver",
-+      "delete": "Supprimer",
-+      "deposit": "Ajouter de l'argent",
-+      "createTitle": "Nouvel objectif",
-+      "editTitle": "Modifier l'objectif",
-+      "dialogDescription": "Un objectif est une cagnotte que vous suivez. Il ne déplace pas d'argent entre vos comptes.",
-+      "name": "Nom",
-+      "namePlaceholder": "Ordinateur, voyage, fonds d'urgence…",
-+      "currency": "Devise",
-+      "currencyLocked": "La devise ne peut plus être modifiée une fois l'objectif créé.",
-+      "target": "Montant visé",
-+      "deadline": "À atteindre avant le (facultatif)",
-+      "deadlineHint": "Avec une date, vous verrez combien mettre de côté chaque mois.",
-+      "cancel": "Annuler",
-+      "save": "Enregistrer",
-+      "saving": "Enregistrement…",
-+      "create": "Créer l'objectif",
-+      "creating": "Création…",
-+      "toastSaved": "Objectif enregistré.",
-+      "toastCreated": "Objectif créé.",
-+      "toastArchived": "Objectif archivé.",
-+      "toastRestored": "Objectif restauré.",
-+      "toastDeleted": "Objectif supprimé.",
-+      "toastDeposited": "Argent ajouté.",
-+      "toastWithdrawn": "Argent retiré.",
-+      "toastEntryRemoved": "Entrée supprimée.",
-+      "errorLimit": "Vous pouvez avoir jusqu'à {max} objectifs.",
-+      "errorSave": "Impossible d'enregistrer. Réessayez.",
-+      "errorLoad": "Impossible de charger vos objectifs.",
-+      "errorDelete": "Impossible de supprimer l'objectif. Réessayez.",
-+      "errorTooMuch": "Vous ne pouvez retirer que ce qui est épargné.",
-+      "errorRemoveEntry": "Supprimer ce dépôt laisserait moins de zéro d'épargné.",
-+      "depositTitle": "Ajouter de l'argent à {name}",
-+      "depositDescription": "Enregistrez l'argent mis de côté pour cet objectif.",
-+      "withdrawTitle": "Retirer de {name}",
-+      "withdrawDescription": "Enregistrez l'argent retiré de cet objectif.",
-+      "amount": "Montant",
-+      "date": "Date",
-+      "note": "Note (facultatif)",
-+      "availableToWithdraw": "Épargné jusqu'ici : {amount}",
-+      "historyTitle": "{name} : historique",
-+      "historyDescription": "Chaque dépôt et retrait, du plus récent au plus ancien.",
-+      "historyEmpty": "Rien d'enregistré pour l'instant.",
-+      "kindDeposit": "Dépôt",
-+      "kindWithdrawal": "Retrait",
-+      "removeContribution": "Supprimer cette entrée",
-+      "deleteTitle": "Supprimer « {name} » ?",
-+      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
++    "reports": {
++      "description": "Voyez où va votre argent et comment il évolue d'un mois à l'autre.",
++      "summaryTitle": "Revenus et dépenses, {month}",
++      "emptyMonth": "Rien d'enregistré ce mois-ci.",
++      "categoriesTitle": "Par catégorie",
++      "categoriesDescription": "Où il est parti en {month}.",
++      "tabExpenses": "Dépenses",
++      "tabIncome": "Revenus",
++      "emptyExpenses": "Aucune dépense ce mois-ci.",
++      "emptyIncome": "Aucun revenu ce mois-ci.",
++      "trendTitle": "Tendance mensuelle",
++      "trendDescription": "Revenus et dépenses sur les {count} derniers mois.",
++      "emptyTrend": "Rien à afficher pour l'instant. Enregistrez d'abord des transactions.",
++      "trendLabel": "Revenus et dépenses par mois, en {currency}",
++      "legendIncome": "Revenus",
++      "legendExpense": "Dépenses",
++      "averageIncome": "Revenus moyens par mois",
++      "averageExpense": "Dépenses moyennes par mois",
++      "tableMonth": "Mois",
++      "tableNet": "Net",
++      "errorLoad": "Impossible de charger ce rapport."
      }
    }
  }
-diff --git a/apps/web/src/app/[locale]/(app)/money/goals/page.tsx b/apps/web/src/app/[locale]/(app)/money/goals/page.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/money/reports/page.tsx b/apps/web/src/app/[locale]/(app)/money/reports/page.tsx
 new file mode 100644
-index 0000000..5bda737
+index 0000000..7bee634
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/money/goals/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/money/reports/page.tsx
 @@ -0,0 +1,5 @@
-+import { GoalsView } from "@/features/money/goals/goals-view";
++import { ReportsView } from "@/features/money/reports/reports-view";
 +
-+export default function GoalsPage() {
-+  return <GoalsView />;
++export default function ReportsPage() {
++  return <ReportsView />;
 +}
-diff --git a/apps/web/src/features/money/goals/contribution-dialog.tsx b/apps/web/src/features/money/goals/contribution-dialog.tsx
+diff --git a/apps/web/src/features/money/dashboard/spending-donut.tsx b/apps/web/src/features/money/dashboard/spending-donut.tsx
+index 35c0ce5..7120282 100644
+--- a/apps/web/src/features/money/dashboard/spending-donut.tsx
++++ b/apps/web/src/features/money/dashboard/spending-donut.tsx
+@@ -25,10 +25,13 @@ export function SpendingDonut({
+   items,
+   currency,
+   categoryById,
++  kind = "expense",
+ }: {
+   items: SpendingBreakdown["items"];
+   currency: string;
+   categoryById: Map<string, Category>;
++  /** Changes the wording in the middle of the ring and for screen readers. */
++  kind?: "expense" | "income";
+ }) {
+   const t = useTranslations("Money.dashboard");
+   const tt = useTranslations("Money.transactions");
+@@ -81,7 +84,9 @@ export function SpendingDonut({
+     <div className="grid items-center gap-6 sm:grid-cols-[auto_1fr]">
+       <div
+         role="img"
+-        aria-label={t("donutLabel", { total: format(total.toString(), currency) })}
++        aria-label={t(kind === "income" ? "donutLabelIncome" : "donutLabel", {
++          total: format(total.toString(), currency),
++        })}
+         className="relative mx-auto grid place-items-center"
+         style={{ width: SIZE, height: SIZE }}
+       >
+@@ -117,7 +122,9 @@ export function SpendingDonut({
+           ))}
+         </svg>
+         <div aria-hidden className="absolute grid max-w-[7rem] place-items-center text-center">
+-          <span className="text-xs font-bold text-muted-foreground">{t("spent")}</span>
++          <span className="text-xs font-bold text-muted-foreground">
++            {t(kind === "income" ? "earned" : "spent")}
++          </span>
+           <Amount
+             minor={total.toString()}
+             currency={currency}
+diff --git a/apps/web/src/features/money/recurring/use-recurring.ts b/apps/web/src/features/money/recurring/use-recurring.ts
+index 779b211..6965186 100644
+--- a/apps/web/src/features/money/recurring/use-recurring.ts
++++ b/apps/web/src/features/money/recurring/use-recurring.ts
+@@ -10,6 +10,7 @@ import type {
+ } from "@lifeos/shared";
+ import { accountsKey } from "@/features/money/accounts/use-accounts";
+ import { budgetsKey } from "@/features/money/budgets/use-budgets";
++import { reportsKey } from "@/features/money/reports/use-reports";
+ import { transactionsKey } from "@/features/money/transactions/use-transactions";
+ import { api } from "@/lib/api";
+ 
+@@ -68,6 +69,7 @@ export function useRunDueRecurring() {
+         qc.invalidateQueries({ queryKey: transactionsKey }),
+         qc.invalidateQueries({ queryKey: accountsKey }),
+         qc.invalidateQueries({ queryKey: budgetsKey }),
++        qc.invalidateQueries({ queryKey: reportsKey }),
+       ]);
+     },
+   });
+diff --git a/apps/web/src/features/money/reports/reports-view.tsx b/apps/web/src/features/money/reports/reports-view.tsx
 new file mode 100644
-index 0000000..b07396a
+index 0000000..db3bf17
 --- /dev/null
-+++ b/apps/web/src/features/money/goals/contribution-dialog.tsx
-@@ -0,0 +1,162 @@
++++ b/apps/web/src/features/money/reports/reports-view.tsx
+@@ -0,0 +1,180 @@
 +"use client";
 +
-+import { parseAmount, type ContributionKind, type Goal } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { Input } from "@/components/ui/input";
-+import { Label } from "@/components/ui/label";
-+import { useFormatAmount } from "@/features/money/shared/amount";
-+import { localDay } from "@/features/money/transactions/transaction-helpers";
-+import { ApiRequestError } from "@/lib/api";
-+import { useAddContribution } from "./use-goals";
-+
-+/** Adds money to a goal, or takes some out. A goal is a pot you track, not a bank account. */
-+export function ContributionDialog({
-+  goal,
-+  kind,
-+  onOpenChange,
-+}: {
-+  goal: Goal | null;
-+  kind: ContributionKind;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Money.goals");
-+  return (
-+    <Dialog open={!!goal} onOpenChange={onOpenChange}>
-+      {goal && (
-+        <DialogContent data-tool="money" className="sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold">
-+              {t(kind === "deposit" ? "depositTitle" : "withdrawTitle", { name: goal.name })}
-+            </DialogTitle>
-+            <DialogDescription>
-+              {t(kind === "deposit" ? "depositDescription" : "withdrawDescription")}
-+            </DialogDescription>
-+          </DialogHeader>
-+          <ContributionForm goal={goal} kind={kind} onDone={() => onOpenChange(false)} />
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-+
-+function ContributionForm({
-+  goal,
-+  kind,
-+  onDone,
-+}: {
-+  goal: Goal;
-+  kind: ContributionKind;
-+  onDone: () => void;
-+}) {
-+  const t = useTranslations("Money.goals");
-+  const tv = useTranslations("Validation");
-+  const format = useFormatAmount();
-+  const add = useAddContribution();
-+
-+  const [amount, setAmount] = useState("");
-+  const [date, setDate] = useState(localDay());
-+  const [note, setNote] = useState("");
-+  const [error, setError] = useState<"amount" | "tooMuch" | "date" | null>(null);
-+
-+  function submit(event: React.FormEvent) {
-+    event.preventDefault();
-+    const minor = parseAmount(amount.trim(), goal.currency);
-+    if (minor === null || minor === "0") return setError("amount");
-+    if (kind === "withdrawal" && BigInt(minor) > BigInt(goal.saved)) return setError("tooMuch");
-+    if (!date) return setError("date");
-+    setError(null);
-+
-+    add.mutate(
-+      {
-+        goalId: goal.id,
-+        input: { kind, amount: minor, date, note: note.trim() || undefined },
-+      },
-+      {
-+        onSuccess: () => {
-+          toast.success(t(kind === "deposit" ? "toastDeposited" : "toastWithdrawn"));
-+          onDone();
-+        },
-+        onError: (e) =>
-+          toast.error(
-+            e instanceof ApiRequestError && e.status === 409 ? t("errorTooMuch") : t("errorSave"),
-+          ),
-+      },
-+    );
-+  }
-+
-+  return (
-+    <form noValidate className="grid gap-5" onSubmit={submit}>
-+      <div className="grid gap-2">
-+        <Label htmlFor="contribution-amount">
-+          {t("amount")}
-+          <bdi dir="ltr"> ({goal.currency})</bdi>
-+        </Label>
-+        <Input
-+          id="contribution-amount"
-+          dir="ltr"
-+          inputMode="decimal"
-+          autoComplete="off"
-+          autoFocus
-+          placeholder="0.00"
-+          value={amount}
-+          onChange={(e) => setAmount(e.target.value)}
-+          aria-invalid={error === "amount" || error === "tooMuch"}
-+        />
-+        {kind === "withdrawal" && (
-+          <p className="text-sm text-muted-foreground">
-+            {t("availableToWithdraw", { amount: format(goal.saved, goal.currency) })}
-+          </p>
-+        )}
-+        {(error === "amount" || error === "tooMuch") && (
-+          <p role="alert" className="text-sm text-destructive">
-+            {error === "amount" ? tv("amount") : t("errorTooMuch")}
-+          </p>
-+        )}
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="contribution-date">{t("date")}</Label>
-+        <Input
-+          id="contribution-date"
-+          type="date"
-+          dir="ltr"
-+          value={date}
-+          onChange={(e) => setDate(e.target.value)}
-+          aria-invalid={error === "date"}
-+        />
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="contribution-note">{t("note")}</Label>
-+        <Input
-+          id="contribution-note"
-+          dir="auto"
-+          autoComplete="off"
-+          maxLength={200}
-+          value={note}
-+          onChange={(e) => setNote(e.target.value)}
-+        />
-+      </div>
-+
-+      <DialogFooter>
-+        <Button type="button" variant="outline" onClick={onDone}>
-+          {t("cancel")}
-+        </Button>
-+        <Button type="submit" disabled={add.isPending}>
-+          {kind === "deposit" ? t("deposit") : t("withdraw")}
-+        </Button>
-+      </DialogFooter>
-+    </form>
-+  );
-+}
-diff --git a/apps/web/src/features/money/goals/delete-goal-dialog.tsx b/apps/web/src/features/money/goals/delete-goal-dialog.tsx
-new file mode 100644
-index 0000000..b2db214
---- /dev/null
-+++ b/apps/web/src/features/money/goals/delete-goal-dialog.tsx
-@@ -0,0 +1,61 @@
-+"use client";
-+
-+import type { Goal } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { useDeleteGoal } from "./use-goals";
-+
-+export function DeleteGoalDialog({
-+  goal,
-+  onOpenChange,
-+}: {
-+  goal: Goal | null;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Money.goals");
-+  const remove = useDeleteGoal();
-+
-+  return (
-+    <Dialog open={!!goal} onOpenChange={onOpenChange}>
-+      {goal && (
-+        <DialogContent data-tool="money" className="sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold">
-+              {t("deleteTitle", { name: goal.name })}
-+            </DialogTitle>
-+            <DialogDescription>{t("deleteDescription")}</DialogDescription>
-+          </DialogHeader>
-+          <DialogFooter>
-+            <Button variant="outline" onClick={() => onOpenChange(false)}>
-+              {t("cancel")}
-+            </Button>
-+            <Button
-+              variant="destructive"
-+              disabled={remove.isPending}
-+              onClick={() =>
-+                remove.mutate(goal.id, {
-+                  onSuccess: () => {
-+                    toast.success(t("toastDeleted"));
-+                    onOpenChange(false);
-+                  },
-+                  onError: () => toast.error(t("errorDelete")),
-+                })
-+              }
-+            >
-+              {t("delete")}
-+            </Button>
-+          </DialogFooter>
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-diff --git a/apps/web/src/features/money/goals/goal-card.tsx b/apps/web/src/features/money/goals/goal-card.tsx
-new file mode 100644
-index 0000000..b12ed29
---- /dev/null
-+++ b/apps/web/src/features/money/goals/goal-card.tsx
-@@ -0,0 +1,158 @@
-+"use client";
-+
-+import { goalProgress, monthlyNeeded, type Goal } from "@lifeos/shared";
-+import {
-+  Archive,
-+  ArchiveRestore,
-+  CircleCheck,
-+  EllipsisVertical,
-+  History,
-+  Minus,
-+  Pencil,
-+  Plus,
-+  Trash2,
-+} from "lucide-react";
 +import { useLocale, useTranslations } from "next-intl";
++import { useMemo, useState } from "react";
 +import { Button } from "@/components/ui/button";
++import { SpendingDonut } from "@/features/money/dashboard/spending-donut";
++import { useCategories } from "@/features/money/categories/use-categories";
++import { MonthSwitcher } from "@/features/money/transactions/month-switcher";
 +import {
-+  DropdownMenu,
-+  DropdownMenuContent,
-+  DropdownMenuItem,
-+  DropdownMenuSeparator,
-+  DropdownMenuTrigger,
-+} from "@/components/ui/dropdown-menu";
-+import { CategoryBadge } from "@/features/money/categories/category-badge";
-+import { useFormatAmount } from "@/features/money/shared/amount";
-+import { ProgressRing } from "@/features/money/shared/progress-ring";
-+import { dayLabel } from "@/features/money/transactions/period";
-+import { localDay } from "@/features/money/transactions/transaction-helpers";
++  currentPeriod,
++  monthLabel,
++  periodBounds,
++  periodMonth,
++  type Period,
++} from "@/features/money/transactions/period";
++import { TransactionsSummaryCards } from "@/features/money/transactions/transactions-summary";
++import { useTransactionsSummary } from "@/features/money/transactions/use-transactions";
 +import { cn } from "@/lib/utils";
++import { TrendChart } from "./trend-chart";
++import { useCategoryReport, useMonthlyReport } from "./use-reports";
 +
-+export function GoalCard({
-+  goal,
-+  onDeposit,
-+  onWithdraw,
-+  onHistory,
-+  onEdit,
-+  onToggleArchive,
-+  onDelete,
++const TREND_MONTHS = 12;
++
++function Section({
++  title,
++  description,
++  children,
 +}: {
-+  goal: Goal;
-+  onDeposit: () => void;
-+  onWithdraw: () => void;
-+  onHistory: () => void;
-+  onEdit: () => void;
-+  onToggleArchive: () => void;
-+  onDelete: () => void;
++  title: string;
++  description?: string;
++  children: React.ReactNode;
 +}) {
-+  const t = useTranslations("Money.goals");
-+  const format = useFormatAmount();
-+  const locale = useLocale();
-+
-+  const archived = goal.archivedAt !== null;
-+  const { percent, reached } = goalProgress(goal.saved, goal.targetAmount);
-+  const left = (BigInt(goal.targetAmount) - BigInt(goal.saved)).toString();
-+  const perMonth = monthlyNeeded(goal.saved, goal.targetAmount, goal.deadline, localDay());
-+  const overdue = !reached && goal.deadline !== null && goal.deadline < localDay();
-+
 +  return (
-+    <article
-+      className={cn(
-+        "grid gap-4 rounded-3xl border-2 border-border bg-card p-5",
-+        archived && "opacity-75",
-+      )}
-+    >
-+      <div className="flex items-start gap-4">
-+        <ProgressRing percent={percent} tone="ok" label={t("ringLabel", { percent })} size={84}>
-+          {percent}%
-+        </ProgressRing>
-+
-+        <div className="grid min-w-0 flex-1 gap-1">
-+          <div className="flex items-center gap-2">
-+            <CategoryBadge icon={goal.icon} color={goal.color} className="size-8 rounded-lg" />
-+            <h3 dir="auto" className="truncate text-lg font-extrabold">
-+              {goal.name}
-+            </h3>
-+          </div>
-+          <p className="text-sm text-muted-foreground">
-+            {t("savedOf", {
-+              saved: format(goal.saved, goal.currency),
-+              target: format(goal.targetAmount, goal.currency),
-+            })}
-+          </p>
-+          {reached ? (
-+            <p className="flex items-center gap-1.5 text-sm font-bold text-money">
-+              <CircleCheck aria-hidden className="size-4" />
-+              {t("reached")}
-+            </p>
-+          ) : (
-+            <p className="text-sm font-bold">
-+              {t("toGo", { amount: format(left, goal.currency) })}
-+            </p>
-+          )}
-+          {goal.deadline && (
-+            <p
-+              className={cn(
-+                "text-sm",
-+                overdue ? "font-bold text-warning" : "text-muted-foreground",
-+              )}
-+            >
-+              {overdue
-+                ? t("overdue", { date: dayLabel(goal.deadline, locale) })
-+                : t("by", { date: dayLabel(goal.deadline, locale) })}
-+              {perMonth && ` · ${t("perMonth", { amount: format(perMonth, goal.currency) })}`}
-+            </p>
-+          )}
-+          {archived && <p className="text-sm font-bold text-muted-foreground">{t("archived")}</p>}
-+        </div>
-+
-+        <DropdownMenu>
-+          <DropdownMenuTrigger asChild>
-+            <Button
-+              variant="ghost"
-+              size="icon-sm"
-+              aria-label={t("actionsFor", { name: goal.name })}
-+            >
-+              <EllipsisVertical aria-hidden />
-+            </Button>
-+          </DropdownMenuTrigger>
-+          <DropdownMenuContent align="end">
-+            {!archived && BigInt(goal.saved) > BigInt(0) && (
-+              <DropdownMenuItem onSelect={onWithdraw}>
-+                <Minus aria-hidden />
-+                {t("withdraw")}
-+              </DropdownMenuItem>
-+            )}
-+            <DropdownMenuItem onSelect={onHistory}>
-+              <History aria-hidden />
-+              {t("history")}
-+            </DropdownMenuItem>
-+            <DropdownMenuItem onSelect={onEdit}>
-+              <Pencil aria-hidden />
-+              {t("edit")}
-+            </DropdownMenuItem>
-+            <DropdownMenuItem onSelect={onToggleArchive}>
-+              {archived ? <ArchiveRestore aria-hidden /> : <Archive aria-hidden />}
-+              {archived ? t("restore") : t("archive")}
-+            </DropdownMenuItem>
-+            <DropdownMenuSeparator />
-+            <DropdownMenuItem
-+              onSelect={onDelete}
-+              className="text-destructive focus:text-destructive"
-+            >
-+              <Trash2 aria-hidden />
-+              {t("delete")}
-+            </DropdownMenuItem>
-+          </DropdownMenuContent>
-+        </DropdownMenu>
++    <section className="grid gap-4 rounded-3xl border-2 border-border bg-card p-5">
++      <div>
++        <h2 className="text-xl">{title}</h2>
++        {description && <p className="text-sm text-muted-foreground">{description}</p>}
 +      </div>
-+
-+      {!archived && (
-+        <Button onClick={onDeposit} className="justify-self-start">
-+          <Plus aria-hidden />
-+          {t("deposit")}
-+        </Button>
-+      )}
-+    </article>
-+  );
-+}
-diff --git a/apps/web/src/features/money/goals/goal-dialog.tsx b/apps/web/src/features/money/goals/goal-dialog.tsx
-new file mode 100644
-index 0000000..9291616
---- /dev/null
-+++ b/apps/web/src/features/money/goals/goal-dialog.tsx
-@@ -0,0 +1,225 @@
-+"use client";
-+
-+import {
-+  MAX_GOALS_PER_USER,
-+  minorToInput,
-+  parseAmount,
-+  type CategoryColor,
-+  type Goal,
-+} from "@lifeos/shared";
-+import { useLocale, useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { Input } from "@/components/ui/input";
-+import { Label } from "@/components/ui/label";
-+import { OptionSelect } from "@/components/ui/select";
-+import { ApiRequestError } from "@/lib/api";
-+import { CURRENCIES } from "@/lib/currencies";
-+import { StylePicker } from "./style-picker";
-+import { useCreateGoal, useUpdateGoal } from "./use-goals";
-+
-+export function GoalDialog({
-+  open,
-+  goal,
-+  defaultCurrency,
-+  onOpenChange,
-+}: {
-+  open: boolean;
-+  /** Present when editing, absent when adding. */
-+  goal?: Goal;
-+  defaultCurrency: string;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Money.goals");
-+  return (
-+    <Dialog open={open} onOpenChange={onOpenChange}>
-+      {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
-+      <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-+        <DialogHeader>
-+          <DialogTitle className="text-xl font-extrabold">
-+            {goal ? t("editTitle") : t("createTitle")}
-+          </DialogTitle>
-+          <DialogDescription>{t("dialogDescription")}</DialogDescription>
-+        </DialogHeader>
-+        <GoalForm
-+          goal={goal}
-+          defaultCurrency={defaultCurrency}
-+          onDone={() => onOpenChange(false)}
-+        />
-+      </DialogContent>
-+    </Dialog>
++      {children}
++    </section>
 +  );
 +}
 +
-+function GoalForm({
-+  goal,
-+  defaultCurrency,
-+  onDone,
-+}: {
-+  goal?: Goal;
-+  defaultCurrency: string;
-+  onDone: () => void;
-+}) {
-+  const t = useTranslations("Money.goals");
-+  const tv = useTranslations("Validation");
-+  const locale = useLocale();
-+  const create = useCreateGoal();
-+  const update = useUpdateGoal();
-+  const pending = create.isPending || update.isPending;
-+
-+  const [name, setName] = useState(goal?.name ?? "");
-+  const [currency, setCurrency] = useState(goal?.currency ?? defaultCurrency);
-+  const [target, setTarget] = useState(goal ? minorToInput(goal.targetAmount, goal.currency) : "");
-+  const [deadline, setDeadline] = useState(goal?.deadline ?? "");
-+  const [icon, setIcon] = useState(goal?.icon ?? "wallet");
-+  const [color, setColor] = useState<CategoryColor>(goal?.color ?? "teal");
-+  const [errors, setErrors] = useState<{ name?: boolean; target?: boolean }>({});
-+
-+  const currencyNames = new Intl.DisplayNames(locale, { type: "currency" });
-+
-+  function submit(event: React.FormEvent) {
-+    event.preventDefault();
-+    const minor = parseAmount(target.trim(), currency);
-+    const found = {
-+      name: name.trim().length === 0,
-+      target: minor === null || minor === "0",
-+    };
-+    setErrors(found);
-+    if (found.name || found.target || minor === null) return;
-+
-+    const callbacks = {
-+      onSuccess: () => {
-+        toast.success(t(goal ? "toastSaved" : "toastCreated"));
-+        onDone();
-+      },
-+      onError: (error: Error) =>
-+        toast.error(
-+          error instanceof ApiRequestError && error.status === 409
-+            ? t("errorLimit", { max: MAX_GOALS_PER_USER })
-+            : t("errorSave"),
-+        ),
-+    };
-+
-+    if (goal) {
-+      update.mutate(
-+        {
-+          id: goal.id,
-+          input: {
-+            name: name.trim(),
-+            icon,
-+            color,
-+            targetAmount: minor,
-+            deadline: deadline || null,
-+          },
-+        },
-+        callbacks,
-+      );
-+    } else {
-+      create.mutate(
-+        {
-+          name: name.trim(),
-+          icon,
-+          color,
-+          currency,
-+          targetAmount: minor,
-+          deadline: deadline || undefined,
-+        },
-+        callbacks,
-+      );
-+    }
-+  }
-+
-+  return (
-+    <form noValidate className="grid gap-5" onSubmit={submit}>
-+      <div className="grid gap-2">
-+        <Label htmlFor="goal-name">{t("name")}</Label>
-+        <Input
-+          id="goal-name"
-+          dir="auto"
-+          autoFocus
-+          autoComplete="off"
-+          maxLength={60}
-+          placeholder={t("namePlaceholder")}
-+          value={name}
-+          onChange={(e) => setName(e.target.value)}
-+          aria-invalid={!!errors.name}
-+        />
-+        {errors.name && (
-+          <p role="alert" className="text-sm text-destructive">
-+            {tv("required")}
-+          </p>
-+        )}
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="goal-currency">{t("currency")}</Label>
-+        <OptionSelect
-+          id="goal-currency"
-+          value={currency}
-+          onValueChange={setCurrency}
-+          disabled={!!goal}
-+          options={CURRENCIES.map((c) => ({
-+            value: c,
-+            label: c,
-+            description: currencyNames.of(c),
-+          }))}
-+        />
-+        {goal && <p className="text-sm text-muted-foreground">{t("currencyLocked")}</p>}
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="goal-target">
-+          {t("target")}
-+          <bdi dir="ltr"> ({currency})</bdi>
-+        </Label>
-+        <Input
-+          id="goal-target"
-+          dir="ltr"
-+          inputMode="decimal"
-+          autoComplete="off"
-+          placeholder="0.00"
-+          value={target}
-+          onChange={(e) => setTarget(e.target.value)}
-+          aria-invalid={!!errors.target}
-+        />
-+        {errors.target && (
-+          <p role="alert" className="text-sm text-destructive">
-+            {tv("amount")}
-+          </p>
-+        )}
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="goal-deadline">{t("deadline")}</Label>
-+        <Input
-+          id="goal-deadline"
-+          type="date"
-+          dir="ltr"
-+          value={deadline}
-+          onChange={(e) => setDeadline(e.target.value)}
-+        />
-+        <p className="text-sm text-muted-foreground">{t("deadlineHint")}</p>
-+      </div>
-+
-+      <StylePicker icon={icon} color={color} onIconChange={setIcon} onColorChange={setColor} />
-+
-+      <DialogFooter>
-+        <Button type="button" variant="outline" onClick={onDone}>
-+          {t("cancel")}
-+        </Button>
-+        <Button type="submit" disabled={pending}>
-+          {goal ? (pending ? t("saving") : t("save")) : pending ? t("creating") : t("create")}
-+        </Button>
-+      </DialogFooter>
-+    </form>
-+  );
-+}
-diff --git a/apps/web/src/features/money/goals/goals-view.tsx b/apps/web/src/features/money/goals/goals-view.tsx
-new file mode 100644
-index 0000000..a8fe204
---- /dev/null
-+++ b/apps/web/src/features/money/goals/goals-view.tsx
-@@ -0,0 +1,121 @@
-+"use client";
-+
-+import type { ContributionKind, Goal } from "@lifeos/shared";
-+import { Plus, Target } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import { useMe } from "@/features/auth/use-auth";
-+import { ContributionDialog } from "./contribution-dialog";
-+import { DeleteGoalDialog } from "./delete-goal-dialog";
-+import { GoalCard } from "./goal-card";
-+import { GoalDialog } from "./goal-dialog";
-+import { HistoryDialog } from "./history-dialog";
-+import { useGoals, useUpdateGoal } from "./use-goals";
-+
-+export function GoalsView() {
-+  const t = useTranslations("Money.goals");
++export function ReportsView() {
++  const t = useTranslations("Money.reports");
 +  const tc = useTranslations("Common");
-+  const { data: user } = useMe();
-+  const { data, isPending, isError, refetch } = useGoals();
-+  const update = useUpdateGoal();
++  const locale = useLocale();
 +
-+  // null = closed, {} = add, { goal } = edit
-+  const [dialog, setDialog] = useState<{ goal?: Goal } | null>(null);
-+  const [contribution, setContribution] = useState<{ goal: Goal; kind: ContributionKind } | null>(
-+    null,
++  const currentMonth = useMemo(() => currentPeriod(), []);
++  const [period, setPeriod] = useState<Period>(currentMonth);
++  const [kind, setKind] = useState<"expense" | "income">("expense");
++
++  const month = periodMonth(period);
++  const bounds = useMemo(() => periodBounds(period), [period]);
++
++  const summary = useTransactionsSummary(bounds);
++  const trend = useMonthlyReport(month, TREND_MONTHS);
++  const categoriesReport = useCategoryReport(kind, bounds.from, bounds.to);
++  const categoriesQuery = useCategories();
++  const categoryById = useMemo(
++    () => new Map((categoriesQuery.data?.categories ?? []).map((c) => [c.id, c])),
++    [categoriesQuery.data],
 +  );
-+  const [history, setHistory] = useState<Goal | null>(null);
-+  const [deleting, setDeleting] = useState<Goal | null>(null);
 +
-+  const goals = data?.goals ?? [];
-+  const active = goals.filter((g) => g.archivedAt === null);
-+  const archived = goals.filter((g) => g.archivedAt !== null);
++  const trendCurrencies = useMemo(() => {
++    const rows = trend.data?.months ?? [];
++    return [...new Set(rows.map((r) => r.currency))].map((currency) => ({
++      currency,
++      rows: rows.filter((r) => r.currency === currency),
++    }));
++  }, [trend.data]);
 +
-+  function toggleArchive(goal: Goal) {
-+    const archiving = goal.archivedAt === null;
-+    update.mutate(
-+      { id: goal.id, input: { archived: archiving } },
-+      {
-+        onSuccess: () => toast.success(t(archiving ? "toastArchived" : "toastRestored")),
-+        onError: () => toast.error(t("errorSave")),
-+      },
-+    );
-+  }
-+
-+  const card = (goal: Goal) => (
-+    <GoalCard
-+      key={goal.id}
-+      goal={goal}
-+      onDeposit={() => setContribution({ goal, kind: "deposit" })}
-+      onWithdraw={() => setContribution({ goal, kind: "withdrawal" })}
-+      onHistory={() => setHistory(goal)}
-+      onEdit={() => setDialog({ goal })}
-+      onToggleArchive={() => toggleArchive(goal)}
-+      onDelete={() => setDeleting(goal)}
-+    />
-+  );
++  const items = categoriesReport.data?.items ?? [];
++  const itemCurrencies = [...new Set(items.map((i) => i.currency))];
 +
 +  return (
 +    <div className="mx-auto grid max-w-4xl gap-6">
-+      <div className="flex flex-wrap items-center justify-between gap-3">
-+        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <Button onClick={() => setDialog({})}>
-+          <Plus aria-hidden />
-+          {t("add")}
-+        </Button>
-+      </div>
++      <p className="max-w-xl text-muted-foreground">{t("description")}</p>
 +
-+      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++      <MonthSwitcher
++        period={period}
++        onChange={(p) => p && setPeriod(p)}
++        currentMonth={currentMonth}
++        allowAllTime={false}
++      />
 +
-+      {isError && (
-+        <div className="flex flex-wrap items-center gap-3">
++      <Section title={t("summaryTitle", { month: monthLabel(month, locale) })}>
++        {summary.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++        {summary.isError && (
 +          <p role="alert" className="text-destructive">
 +            {t("errorLoad")}
 +          </p>
-+          <Button variant="outline" size="sm" onClick={() => refetch()}>
-+            {tc("retry")}
-+          </Button>
++        )}
++        {summary.data &&
++          (summary.data.totals.length > 0 ? (
++            <TransactionsSummaryCards totals={summary.data.totals} />
++          ) : (
++            <p className="text-muted-foreground">{t("emptyMonth")}</p>
++          ))}
++      </Section>
++
++      <Section
++        title={t("categoriesTitle")}
++        description={t("categoriesDescription", { month: monthLabel(month, locale) })}
++      >
++        <div
++          role="group"
++          aria-label={t("categoriesTitle")}
++          className="grid grid-cols-2 gap-2 sm:max-w-xs"
++        >
++          {(["expense", "income"] as const).map((value) => (
++            <Button
++              key={value}
++              type="button"
++              variant="outline"
++              aria-pressed={kind === value}
++              onClick={() => setKind(value)}
++              className={cn(kind === value && "border-primary bg-primary/10 text-primary")}
++            >
++              {t(value === "expense" ? "tabExpenses" : "tabIncome")}
++            </Button>
++          ))}
 +        </div>
-+      )}
 +
-+      {data && goals.length === 0 && (
-+        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
-+          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <Target aria-hidden className="size-6" />
-+          </span>
-+          <h2 className="text-xl">{t("emptyTitle")}</h2>
-+          <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+          <Button onClick={() => setDialog({})}>
-+            <Plus aria-hidden />
-+            {t("add")}
-+          </Button>
-+        </section>
-+      )}
++        {categoriesReport.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++        {categoriesReport.isError && (
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++        )}
++        {categoriesReport.data && itemCurrencies.length === 0 && (
++          <p className="text-muted-foreground">
++            {t(kind === "expense" ? "emptyExpenses" : "emptyIncome")}
++          </p>
++        )}
++        <div className="grid gap-6">
++          {itemCurrencies.map((currency) => (
++            <div key={currency} className="grid gap-3">
++              {itemCurrencies.length > 1 && (
++                <p className="font-extrabold">
++                  <bdi dir="ltr">{currency}</bdi>
++                </p>
++              )}
++              <SpendingDonut
++                kind={kind}
++                items={items.filter((i) => i.currency === currency)}
++                currency={currency}
++                categoryById={categoryById}
++              />
++            </div>
++          ))}
++        </div>
++      </Section>
 +
-+      {active.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{active.map(card)}</div>}
-+
-+      {archived.length > 0 && (
-+        <section className="grid gap-3">
-+          <h2 className="text-xl">{t("archivedTitle")}</h2>
-+          <div className="grid gap-4 sm:grid-cols-2">{archived.map(card)}</div>
-+        </section>
-+      )}
-+
-+      <GoalDialog
-+        open={dialog !== null}
-+        goal={dialog?.goal}
-+        defaultCurrency={user?.currency ?? "MAD"}
-+        onOpenChange={(open) => !open && setDialog(null)}
-+      />
-+      <ContributionDialog
-+        goal={contribution?.goal ?? null}
-+        kind={contribution?.kind ?? "deposit"}
-+        onOpenChange={(open) => !open && setContribution(null)}
-+      />
-+      <HistoryDialog goal={history} onOpenChange={(open) => !open && setHistory(null)} />
-+      <DeleteGoalDialog goal={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
++      <Section title={t("trendTitle")} description={t("trendDescription", { count: TREND_MONTHS })}>
++        {trend.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++        {trend.isError && (
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++        )}
++        {trend.data && trendCurrencies.length === 0 && (
++          <p className="text-muted-foreground">{t("emptyTrend")}</p>
++        )}
++        <div className="grid gap-8">
++          {trendCurrencies.map(({ currency, rows }) => (
++            <div key={currency} className="grid gap-3">
++              {trendCurrencies.length > 1 && (
++                <p className="font-extrabold">
++                  <bdi dir="ltr">{currency}</bdi>
++                </p>
++              )}
++              <TrendChart rows={rows} currency={currency} />
++            </div>
++          ))}
++        </div>
++      </Section>
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/money/goals/history-dialog.tsx b/apps/web/src/features/money/goals/history-dialog.tsx
+diff --git a/apps/web/src/features/money/reports/trend-chart.tsx b/apps/web/src/features/money/reports/trend-chart.tsx
 new file mode 100644
-index 0000000..da7114f
+index 0000000..c090865
 --- /dev/null
-+++ b/apps/web/src/features/money/goals/history-dialog.tsx
-@@ -0,0 +1,109 @@
++++ b/apps/web/src/features/money/reports/trend-chart.tsx
+@@ -0,0 +1,145 @@
 +"use client";
 +
-+import type { Goal } from "@lifeos/shared";
-+import { Trash2 } from "lucide-react";
++import type { MonthlyReport } from "@lifeos/shared";
 +import { useLocale, useTranslations } from "next-intl";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { Amount } from "@/features/money/shared/amount";
-+import { dayLabel } from "@/features/money/transactions/period";
-+import { ApiRequestError } from "@/lib/api";
-+import { cn } from "@/lib/utils";
-+import { useContributions, useRemoveContribution } from "./use-goals";
++import { Amount, useFormatAmount } from "@/features/money/shared/amount";
 +
-+export function HistoryDialog({
-+  goal,
-+  onOpenChange,
-+}: {
-+  goal: Goal | null;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Money.goals");
-+  const tc = useTranslations("Common");
-+  const locale = useLocale();
-+  const { data, isPending, isError } = useContributions(goal?.id ?? null);
-+  const remove = useRemoveContribution();
++const WIDTH = 640;
++const HEIGHT = 240;
++const TOP = 12;
++const BOTTOM = 28;
++const GAP = 6;
 +
-+  return (
-+    <Dialog open={!!goal} onOpenChange={onOpenChange}>
-+      {goal && (
-+        <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold">
-+              {t("historyTitle", { name: goal.name })}
-+            </DialogTitle>
-+            <DialogDescription>{t("historyDescription")}</DialogDescription>
-+          </DialogHeader>
-+
-+          {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+          {isError && (
-+            <p role="alert" className="text-destructive">
-+              {t("errorLoad")}
-+            </p>
-+          )}
-+          {data && data.contributions.length === 0 && (
-+            <p className="text-muted-foreground">{t("historyEmpty")}</p>
-+          )}
-+
-+          {data && data.contributions.length > 0 && (
-+            <ul className="grid gap-2">
-+              {data.contributions.map((c) => (
-+                <li
-+                  key={c.id}
-+                  className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3"
-+                >
-+                  <div className="min-w-0 flex-1">
-+                    <p className="font-bold">
-+                      {t(c.kind === "deposit" ? "kindDeposit" : "kindWithdrawal")}
-+                    </p>
-+                    <p dir="auto" className="truncate text-sm text-muted-foreground">
-+                      {dayLabel(c.date, locale)}
-+                      {c.note ? ` · ${c.note}` : ""}
-+                    </p>
-+                  </div>
-+                  <Amount
-+                    minor={c.kind === "withdrawal" ? `-${c.amount}` : c.amount}
-+                    currency={goal.currency}
-+                    className={cn(
-+                      "font-extrabold",
-+                      c.kind === "deposit" ? "text-income" : "text-expense",
-+                    )}
-+                  />
-+                  <Button
-+                    variant="ghost"
-+                    size="icon-sm"
-+                    aria-label={t("removeContribution")}
-+                    disabled={remove.isPending}
-+                    onClick={() =>
-+                      remove.mutate(
-+                        { goalId: goal.id, id: c.id },
-+                        {
-+                          onSuccess: () => toast.success(t("toastEntryRemoved")),
-+                          onError: (e) =>
-+                            toast.error(
-+                              e instanceof ApiRequestError && e.status === 409
-+                                ? t("errorRemoveEntry")
-+                                : t("errorSave"),
-+                            ),
-+                        },
-+                      )
-+                    }
-+                  >
-+                    <Trash2 aria-hidden />
-+                  </Button>
-+                </li>
-+              ))}
-+            </ul>
-+          )}
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-diff --git a/apps/web/src/features/money/goals/style-picker.tsx b/apps/web/src/features/money/goals/style-picker.tsx
-new file mode 100644
-index 0000000..931ed19
---- /dev/null
-+++ b/apps/web/src/features/money/goals/style-picker.tsx
-@@ -0,0 +1,107 @@
-+"use client";
-+
-+import { CATEGORY_COLORS, CATEGORY_ICONS, type CategoryColor } from "@lifeos/shared";
-+import { Smile } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { Button } from "@/components/ui/button";
-+import {
-+  categoryColorClasses,
-+  categoryIcons,
-+  isIconKey,
-+} from "@/features/money/categories/category-style";
-+import { EmojiPicker } from "@/features/money/categories/emoji-picker";
-+import { cn } from "@/lib/utils";
-+
-+const choice =
-+  "flex items-center justify-center rounded-xl border-2 border-border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-+const selected = "border-primary bg-primary/10 text-primary";
-+
-+/** Icon (a key or an emoji) and color, the same choices categories offer. */
-+export function StylePicker({
-+  icon,
-+  color,
-+  onIconChange,
-+  onColorChange,
-+}: {
-+  icon: string;
-+  color: CategoryColor;
-+  onIconChange: (icon: string) => void;
-+  onColorChange: (color: CategoryColor) => void;
-+}) {
-+  const t = useTranslations("Money.categories");
-+  const [pickerOpen, setPickerOpen] = useState(false);
-+
-+  return (
-+    <>
-+      <fieldset className="grid gap-3">
-+        <legend className="mb-2 text-sm font-bold">{t("icon")}</legend>
-+        <div className="grid grid-cols-6 gap-2">
-+          {CATEGORY_ICONS.map((value) => {
-+            const Icon = categoryIcons[value];
-+            return (
-+              <button
-+                key={value}
-+                type="button"
-+                aria-pressed={icon === value}
-+                onClick={() => onIconChange(value)}
-+                className={cn(choice, "aspect-square", icon === value && selected)}
-+              >
-+                <Icon aria-hidden className="size-5" />
-+                <span className="sr-only">{t(`icons.${value}`)}</span>
-+              </button>
-+            );
-+          })}
-+        </div>
-+
-+        <p className="text-sm font-bold text-muted-foreground">{t("emojiTitle")}</p>
-+        <Button
-+          type="button"
-+          variant="outline"
-+          aria-expanded={pickerOpen}
-+          onClick={() => setPickerOpen((open) => !open)}
-+          className="justify-start"
-+        >
-+          {isIconKey(icon) ? (
-+            <Smile aria-hidden />
-+          ) : (
-+            <span aria-hidden className="text-xl leading-none">
-+              {icon}
-+            </span>
-+          )}
-+          {isIconKey(icon) ? t("emojiChoose") : t("emojiChange")}
-+        </Button>
-+        {pickerOpen && (
-+          <EmojiPicker
-+            onSelect={(emoji) => {
-+              onIconChange(emoji);
-+              setPickerOpen(false);
-+            }}
-+          />
-+        )}
-+      </fieldset>
-+
-+      <fieldset className="grid gap-2">
-+        <legend className="mb-2 text-sm font-bold">{t("color")}</legend>
-+        <div className="flex flex-wrap gap-3">
-+          {CATEGORY_COLORS.map((value) => (
-+            <button
-+              key={value}
-+              type="button"
-+              aria-pressed={color === value}
-+              onClick={() => onColorChange(value)}
-+              className={cn(
-+                choice,
-+                "size-9 rounded-full",
-+                color === value && "ring-2 ring-primary ring-offset-2 ring-offset-background",
-+              )}
-+            >
-+              <span className={cn("size-6 rounded-full", categoryColorClasses[value].swatch)} />
-+              <span className="sr-only">{t(`colors.${value}`)}</span>
-+            </button>
-+          ))}
-+        </div>
-+      </fieldset>
-+    </>
-+  );
-+}
-diff --git a/apps/web/src/features/money/goals/use-goals.ts b/apps/web/src/features/money/goals/use-goals.ts
-new file mode 100644
-index 0000000..f00f768
---- /dev/null
-+++ b/apps/web/src/features/money/goals/use-goals.ts
-@@ -0,0 +1,84 @@
-+"use client";
-+
-+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-+import type {
-+  Contribution,
-+  ContributionsResponse,
-+  CreateContributionInput,
-+  CreateGoalInput,
-+  Goal,
-+  GoalsResponse,
-+  UpdateGoalInput,
-+} from "@lifeos/shared";
-+import { api } from "@/lib/api";
-+
-+export const goalsKey = ["money", "goals"] as const;
-+
-+export function useGoals() {
-+  // One request that includes archived goals, so showing them needs no refetch.
-+  return useQuery({
-+    queryKey: goalsKey,
-+    queryFn: () => api<GoalsResponse>("/money/goals?includeArchived=true"),
-+  });
-+}
-+
-+function useRefresh() {
-+  const qc = useQueryClient();
-+  return () => qc.invalidateQueries({ queryKey: goalsKey });
-+}
-+
-+export function useCreateGoal() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (input: CreateGoalInput) =>
-+      api<Goal>("/money/goals", { method: "POST", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useUpdateGoal() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ id, input }: { id: string; input: UpdateGoalInput }) =>
-+      api<Goal>(`/money/goals/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useDeleteGoal() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (id: string) => api<void>(`/money/goals/${id}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-+
-+/** Newest first. Only fetched while the history dialog is open. */
-+export function useContributions(goalId: string | null) {
-+  return useQuery({
-+    queryKey: [...goalsKey, "contributions", goalId],
-+    enabled: goalId !== null,
-+    queryFn: () => api<ContributionsResponse>(`/money/goals/${goalId}/contributions`),
-+  });
-+}
-+
-+export function useAddContribution() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ goalId, input }: { goalId: string; input: CreateContributionInput }) =>
-+      api<Contribution>(`/money/goals/${goalId}/contributions`, {
-+        method: "POST",
-+        body: JSON.stringify(input),
-+      }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useRemoveContribution() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ goalId, id }: { goalId: string; id: string }) =>
-+      api<void>(`/money/goals/${goalId}/contributions/${id}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 3456a6e..df71a09 100644
---- a/apps/web/src/features/shell/navigation.ts
-+++ b/apps/web/src/features/shell/navigation.ts
-@@ -44,7 +44,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "transactions", href: "/money/transactions", icon: ArrowLeftRight, enabled: true },
-     { key: "recurring", href: "/money/recurring", icon: Repeat, enabled: true },
-     { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
--    { key: "goals", href: "/money/goals", icon: Target, enabled: false },
-+    { key: "goals", href: "/money/goals", icon: Target, enabled: true },
-     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
-   ],
- };
-diff --git a/packages/shared/src/goals.ts b/packages/shared/src/goals.ts
-new file mode 100644
-index 0000000..3b2c797
---- /dev/null
-+++ b/packages/shared/src/goals.ts
-@@ -0,0 +1,123 @@
-+import { z } from "zod";
-+import { categoryColorSchema, categoryIconSchema } from "./categories";
-+import { currencySchema } from "./common";
-+import { minorUnitsSchema } from "./money";
-+import { positiveMinorUnitsSchema, transactionDateSchema } from "./transactions";
-+
-+const idSchema = z.cuid();
-+const noteSchema = z.string().trim().max(200);
-+const nameSchema = z.string().trim().min(1).max(60);
-+
-+export const MAX_GOALS_PER_USER = 50;
-+
-+export const goalSchema = z.object({
-+  id: z.string(),
-+  name: z.string(),
-+  /** An icon key or a single emoji, like a category's. */
-+  icon: z.string(),
-+  color: categoryColorSchema,
-+  currency: currencySchema,
-+  targetAmount: minorUnitsSchema,
-+  /** Deposits minus withdrawals. Computed, never stored. Never below zero. */
-+  saved: minorUnitsSchema,
-+  deadline: transactionDateSchema.nullable(),
-+  archivedAt: z.iso.datetime().nullable(),
-+  createdAt: z.iso.datetime(),
-+});
-+export type Goal = z.infer<typeof goalSchema>;
-+
-+export const goalsResponseSchema = z.object({ goals: z.array(goalSchema) });
-+export type GoalsResponse = z.infer<typeof goalsResponseSchema>;
-+
-+export const listGoalsQuerySchema = z.object({
-+  includeArchived: z
-+    .enum(["true", "false"])
-+    .default("false")
-+    .transform((v) => v === "true"),
-+});
-+
-+export const createGoalSchema = z.strictObject({
-+  name: nameSchema,
-+  icon: categoryIconSchema.default("wallet"),
-+  color: categoryColorSchema.default("teal"),
-+  currency: currencySchema.optional().describe("Defaults to the user's currency"),
-+  targetAmount: positiveMinorUnitsSchema,
-+  /** The day to have it saved by. */
-+  deadline: transactionDateSchema.optional(),
-+});
-+export type CreateGoalInput = z.input<typeof createGoalSchema>;
-+
-+// currency is not editable: money saved is counted in it.
-+export const updateGoalSchema = z.strictObject({
-+  name: nameSchema.optional(),
-+  icon: categoryIconSchema.optional(),
-+  color: categoryColorSchema.optional(),
-+  targetAmount: positiveMinorUnitsSchema.optional(),
-+  /** null removes the deadline. */
-+  deadline: transactionDateSchema.nullable().optional(),
-+  archived: z.boolean().optional(),
-+});
-+export type UpdateGoalInput = z.input<typeof updateGoalSchema>;
-+
-+export const goalIdSchema = idSchema;
-+export const contributionIdSchema = idSchema;
-+
-+export const CONTRIBUTION_KINDS = ["deposit", "withdrawal"] as const;
-+export const contributionKindSchema = z.enum(CONTRIBUTION_KINDS);
-+export type ContributionKind = z.infer<typeof contributionKindSchema>;
-+
-+export const contributionSchema = z.object({
-+  id: z.string(),
-+  goalId: z.string(),
-+  kind: contributionKindSchema,
-+  /** Always greater than zero. The kind gives the direction. */
-+  amount: minorUnitsSchema,
-+  date: transactionDateSchema,
-+  note: z.string().nullable(),
-+  createdAt: z.iso.datetime(),
-+});
-+export type Contribution = z.infer<typeof contributionSchema>;
-+
-+export const contributionsResponseSchema = z.object({
-+  /** Newest first, at most 200. */
-+  contributions: z.array(contributionSchema),
-+});
-+export type ContributionsResponse = z.infer<typeof contributionsResponseSchema>;
-+
-+export const createContributionSchema = z.strictObject({
-+  kind: contributionKindSchema,
-+  amount: positiveMinorUnitsSchema,
-+  date: transactionDateSchema,
-+  note: noteSchema.optional(),
-+});
-+export type CreateContributionInput = z.input<typeof createContributionSchema>;
-+
-+/** How much of the target is saved: whole percent, rounded down, capped at 100. */
-+export function goalProgress(saved: string, target: string): { percent: number; reached: boolean } {
-+  const have = BigInt(saved);
-+  const goal = BigInt(target);
-+  if (goal <= 0n) return { percent: 0, reached: false };
-+  const reached = have >= goal;
-+  const percent = have <= 0n ? 0 : reached ? 100 : Number((have * 100n) / goal);
-+  return { percent, reached };
-+}
++type Row = MonthlyReport["months"][number];
 +
 +/**
-+ * What to put aside each month to reach the target by the deadline. Part of a month counts as
-+ * a whole one, and the last month is never skipped. Null without a deadline, once the goal is
-+ * reached, or after the deadline.
++ * Income and expense bars per month for one currency, plus a table with the same numbers for
++ * screen readers. The chart reads left to right in every language, like a timeline.
 + */
-+export function monthlyNeeded(
-+  saved: string,
-+  target: string,
-+  deadline: string | null,
-+  today: string,
-+): string | null {
-+  const remaining = BigInt(target) - BigInt(saved);
-+  if (!deadline || remaining <= 0n || deadline < today) return null;
-+  const [ty, tm, td] = today.split("-").map(Number);
-+  const [dy, dm, dd] = deadline.split("-").map(Number);
-+  const months = Math.max(1, (dy - ty) * 12 + (dm - tm) + (dd > td ? 1 : 0));
-+  const m = BigInt(months);
-+  return ((remaining + m - 1n) / m).toString();
++export function TrendChart({ rows, currency }: { rows: Row[]; currency: string }) {
++  const t = useTranslations("Money.reports");
++  const locale = useLocale();
++  const format = useFormatAmount();
++
++  const monthName = (month: string) =>
++    new Intl.DateTimeFormat(`${locale}-u-nu-latn`, { month: "short", timeZone: "UTC" }).format(
++      new Date(`${month}-01T00:00:00Z`),
++    );
++
++  const values = rows.flatMap((r) => [Number(r.income), Number(r.expense)]);
++  const max = Math.max(...values, 1);
++  const plotHeight = HEIGHT - TOP - BOTTOM;
++  const slot = WIDTH / rows.length;
++  const barWidth = Math.max((slot - GAP * 3) / 2, 2);
++  const barHeight = (v: string) => (Number(v) / max) * plotHeight;
++
++  const count = BigInt(rows.length);
++  const average = (key: "income" | "expense") =>
++    (rows.reduce((sum, r) => sum + BigInt(r[key]), BigInt(0)) / count).toString();
++
++  return (
++    <div className="grid gap-4">
++      <div dir="ltr">
++        <svg
++          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
++          role="img"
++          aria-label={t("trendLabel", { currency })}
++          className="h-auto w-full"
++        >
++          <line
++            x1={0}
++            x2={WIDTH}
++            y1={HEIGHT - BOTTOM}
++            y2={HEIGHT - BOTTOM}
++            className="stroke-border"
++            strokeWidth={2}
++          />
++          {rows.map((row, i) => {
++            const x = i * slot + GAP * 1.5;
++            const income = barHeight(row.income);
++            const expense = barHeight(row.expense);
++            return (
++              <g key={row.month}>
++                <title>
++                  {`${monthName(row.month)} ${row.month.slice(0, 4)}: ${t("legendIncome")} ${format(row.income, currency)}, ${t("legendExpense")} ${format(row.expense, currency)}`}
++                </title>
++                <rect
++                  x={x}
++                  y={HEIGHT - BOTTOM - income}
++                  width={barWidth}
++                  height={income}
++                  rx={4}
++                  className="fill-income"
++                />
++                <rect
++                  x={x + barWidth + GAP / 2}
++                  y={HEIGHT - BOTTOM - expense}
++                  width={barWidth}
++                  height={expense}
++                  rx={4}
++                  className="fill-expense"
++                />
++                <text
++                  x={i * slot + slot / 2}
++                  y={HEIGHT - 8}
++                  textAnchor="middle"
++                  className="fill-muted-foreground text-[11px] font-bold"
++                >
++                  {monthName(row.month)}
++                </text>
++              </g>
++            );
++          })}
++        </svg>
++      </div>
++
++      <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm font-bold">
++        <li className="flex items-center gap-2">
++          <span aria-hidden className="size-3 rounded-sm bg-income" />
++          {t("legendIncome")}
++        </li>
++        <li className="flex items-center gap-2">
++          <span aria-hidden className="size-3 rounded-sm bg-expense" />
++          {t("legendExpense")}
++        </li>
++      </ul>
++
++      <dl className="grid gap-3 sm:grid-cols-2">
++        <div className="grid gap-1">
++          <dt className="text-sm font-bold text-muted-foreground">{t("averageIncome")}</dt>
++          <dd className="text-xl font-extrabold text-income">
++            <Amount minor={average("income")} currency={currency} />
++          </dd>
++        </div>
++        <div className="grid gap-1">
++          <dt className="text-sm font-bold text-muted-foreground">{t("averageExpense")}</dt>
++          <dd className="text-xl font-extrabold text-expense">
++            <Amount minor={average("expense")} currency={currency} />
++          </dd>
++        </div>
++      </dl>
++
++      <table className="sr-only">
++        <caption>{t("trendLabel", { currency })}</caption>
++        <thead>
++          <tr>
++            <th scope="col">{t("tableMonth")}</th>
++            <th scope="col">{t("legendIncome")}</th>
++            <th scope="col">{t("legendExpense")}</th>
++            <th scope="col">{t("tableNet")}</th>
++          </tr>
++        </thead>
++        <tbody>
++          {rows.map((row) => (
++            <tr key={row.month}>
++              <th scope="row">{`${monthName(row.month)} ${row.month.slice(0, 4)}`}</th>
++              <td>{format(row.income, currency)}</td>
++              <td>{format(row.expense, currency)}</td>
++              <td>{format(row.net, currency)}</td>
++            </tr>
++          ))}
++        </tbody>
++      </table>
++    </div>
++  );
 +}
+diff --git a/apps/web/src/features/money/reports/use-reports.ts b/apps/web/src/features/money/reports/use-reports.ts
+new file mode 100644
+index 0000000..44396bc
+--- /dev/null
++++ b/apps/web/src/features/money/reports/use-reports.ts
+@@ -0,0 +1,24 @@
++"use client";
++
++import { useQuery } from "@tanstack/react-query";
++import type { CategoryReport, MonthlyReport } from "@lifeos/shared";
++import { api } from "@/lib/api";
++
++export const reportsKey = ["money", "reports"] as const;
++
++/** Income and expenses for the `months` months ending at `to` ("YYYY-MM"). */
++export function useMonthlyReport(to: string, months = 12) {
++  return useQuery({
++    queryKey: [...reportsKey, "monthly", to, months],
++    queryFn: () => api<MonthlyReport>(`/money/reports/monthly?to=${to}&months=${months}`),
++  });
++}
++
++/** Totals per category for the date range ("YYYY-MM-DD"). */
++export function useCategoryReport(type: "income" | "expense", from: string, to: string) {
++  return useQuery({
++    queryKey: [...reportsKey, "categories", type, from, to],
++    queryFn: () =>
++      api<CategoryReport>(`/money/reports/categories?type=${type}&from=${from}&to=${to}`),
++  });
++}
+diff --git a/apps/web/src/features/money/transactions/use-transactions.ts b/apps/web/src/features/money/transactions/use-transactions.ts
+index fb556bb..31e00cb 100644
+--- a/apps/web/src/features/money/transactions/use-transactions.ts
++++ b/apps/web/src/features/money/transactions/use-transactions.ts
+@@ -12,6 +12,7 @@ import type {
+ } from "@lifeos/shared";
+ import { accountsKey } from "@/features/money/accounts/use-accounts";
+ import { budgetsKey } from "@/features/money/budgets/use-budgets";
++import { reportsKey } from "@/features/money/reports/use-reports";
+ import { api } from "@/lib/api";
+ 
+ export const transactionsKey = ["money", "transactions"] as const;
+@@ -72,6 +73,7 @@ function useRefresh() {
+       qc.invalidateQueries({ queryKey: transactionsKey }),
+       qc.invalidateQueries({ queryKey: accountsKey }),
+       qc.invalidateQueries({ queryKey: budgetsKey }),
++      qc.invalidateQueries({ queryKey: reportsKey }),
+     ]);
+ }
+ 
+diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
+index df71a09..4a47dde 100644
+--- a/apps/web/src/features/shell/navigation.ts
++++ b/apps/web/src/features/shell/navigation.ts
+@@ -45,7 +45,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
+     { key: "recurring", href: "/money/recurring", icon: Repeat, enabled: true },
+     { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
+     { key: "goals", href: "/money/goals", icon: Target, enabled: true },
+-    { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
++    { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: true },
+   ],
+ };
+ 
 diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 9551c07..41441e8 100644
+index 41441e8..3d111bc 100644
 --- a/packages/shared/src/index.ts
 +++ b/packages/shared/src/index.ts
-@@ -10,3 +10,4 @@ export * from "./categories";
- export * from "./transactions";
+@@ -11,3 +11,4 @@ export * from "./transactions";
  export * from "./budgets";
  export * from "./recurring";
-+export * from "./goals";
+ export * from "./goals";
++export * from "./reports";
+diff --git a/packages/shared/src/reports.ts b/packages/shared/src/reports.ts
+new file mode 100644
+index 0000000..c34cbf2
+--- /dev/null
++++ b/packages/shared/src/reports.ts
+@@ -0,0 +1,58 @@
++import { z } from "zod";
++import { currencySchema } from "./common";
++import { monthSchema } from "./budgets";
++import { minorUnitsSchema } from "./money";
++import { transactionDateSchema } from "./transactions";
++
++export const MAX_REPORT_MONTHS = 24;
++export const DEFAULT_REPORT_MONTHS = 12;
++
++export const monthlyReportQuerySchema = z.object({
++  /** The last month of the window. Defaults to the current month. */
++  to: monthSchema.optional(),
++  months: z.coerce.number().int().min(1).max(MAX_REPORT_MONTHS).default(DEFAULT_REPORT_MONTHS),
++});
++export type MonthlyReportQuery = z.output<typeof monthlyReportQuerySchema>;
++
++export const monthlyReportSchema = z.object({
++  /**
++   * One row per month for each currency that has income or expenses in the window (months
++   * without any are zero), oldest first within a currency. Transfers are not counted.
++   */
++  months: z.array(
++    z.object({
++      month: monthSchema,
++      currency: currencySchema,
++      income: minorUnitsSchema,
++      expense: minorUnitsSchema,
++      /** income minus expense. May be negative. */
++      net: minorUnitsSchema,
++    }),
++  ),
++});
++export type MonthlyReport = z.infer<typeof monthlyReportSchema>;
++
++export const categoryReportQuerySchema = z
++  .object({
++    from: transactionDateSchema.optional(),
++    to: transactionDateSchema.optional(),
++    type: z.enum(["income", "expense"]).default("expense"),
++  })
++  .refine((v) => !v.from || !v.to || v.from <= v.to, {
++    message: "`from` must not be after `to`",
++    path: ["to"],
++  });
++export type CategoryReportQuery = z.output<typeof categoryReportQuerySchema>;
++
++export const categoryReportSchema = z.object({
++  /** Totals per category and currency, largest first within each currency. */
++  items: z.array(
++    z.object({
++      /** null = without a category. */
++      categoryId: z.string().nullable(),
++      currency: currencySchema,
++      total: minorUnitsSchema,
++    }),
++  ),
++});
++export type CategoryReport = z.infer<typeof categoryReportSchema>;
