@@ -1,384 +1,103 @@
-diff --git a/apps/api/src/money/accounts/accounts.service.spec.ts b/apps/api/src/money/accounts/accounts.service.spec.ts
-index f7fafb8..e490bc5 100644
---- a/apps/api/src/money/accounts/accounts.service.spec.ts
-+++ b/apps/api/src/money/accounts/accounts.service.spec.ts
-@@ -22,6 +22,7 @@ function setup() {
-       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-       deleteMany: vi.fn(),
-     },
-+    recurringTransaction: { count: vi.fn().mockResolvedValue(0) },
-     transaction: {
-       count: vi.fn().mockResolvedValue(0),
-       groupBy: vi.fn().mockResolvedValue([]),
-@@ -126,6 +127,19 @@ describe('AccountsService', () => {
-     );
-   });
- 
-+  it('refuses to delete an account that a recurring rule uses', async () => {
-+    const { prisma, service } = setup();
-+    prisma.recurringTransaction.count.mockResolvedValueOnce(1);
-+    await expect(service.remove('u1', 'c1')).rejects.toBeInstanceOf(
-+      ConflictException,
-+    );
-+    expect(prisma.recurringTransaction.count.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+      OR: [{ accountId: 'c1' }, { toAccountId: 'c1' }],
-+    });
-+    expect(prisma.account.deleteMany).not.toHaveBeenCalled();
-+  });
-+
-   it('refuses to delete an account that has transactions', async () => {
-     const { prisma, service } = setup();
-     prisma.transaction.count.mockResolvedValueOnce(3);
-diff --git a/apps/api/src/money/accounts/accounts.service.ts b/apps/api/src/money/accounts/accounts.service.ts
-index 1828d52..acf8488 100644
---- a/apps/api/src/money/accounts/accounts.service.ts
-+++ b/apps/api/src/money/accounts/accounts.service.ts
-@@ -98,6 +98,14 @@ export class AccountsService {
-         'This account has transactions. Archive it instead.',
-       );
-     }
-+    const rules = await this.prisma.recurringTransaction.count({
-+      where: { userId, OR: [{ accountId: id }, { toAccountId: id }] },
-+    });
-+    if (rules > 0) {
-+      throw new ConflictException(
-+        'This account has recurring transactions. Archive it instead.',
-+      );
-+    }
-     const { count } = await this.prisma.account.deleteMany({
-       where: { id, userId },
-     });
-diff --git a/apps/api/src/money/categories/categories.service.spec.ts b/apps/api/src/money/categories/categories.service.spec.ts
-index 0a7cbf4..cfb0a76 100644
---- a/apps/api/src/money/categories/categories.service.spec.ts
-+++ b/apps/api/src/money/categories/categories.service.spec.ts
-@@ -31,6 +31,7 @@ function setup() {
-       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-     },
-     transaction: { count: vi.fn().mockResolvedValue(0) },
-+    recurringTransaction: { count: vi.fn().mockResolvedValue(0) },
-   };
-   return { prisma, service: new CategoriesService(prisma as never) };
- }
-@@ -178,6 +179,16 @@ describe('CategoriesService', () => {
-     });
-   });
- 
-+  it('refuses to delete a category that a recurring rule uses', async () => {
-+    const { prisma, service } = setup();
-+    prisma.category.findFirst.mockResolvedValue(row());
-+    prisma.recurringTransaction.count.mockResolvedValueOnce(1);
-+    await expect(service.remove('u1', 'c1')).rejects.toBeInstanceOf(
-+      ConflictException,
-+    );
-+    expect(prisma.category.deleteMany).not.toHaveBeenCalled();
-+  });
-+
-   it('refuses to delete a category that has transactions', async () => {
-     const { prisma, service } = setup();
-     prisma.category.findFirst.mockResolvedValue(row());
-diff --git a/apps/api/src/money/categories/categories.service.ts b/apps/api/src/money/categories/categories.service.ts
-index 42b4c16..43a30b0 100644
---- a/apps/api/src/money/categories/categories.service.ts
-+++ b/apps/api/src/money/categories/categories.service.ts
-@@ -85,6 +85,14 @@ export class CategoriesService {
-         'This category has transactions. Archive it instead.',
-       );
-     }
-+    const rules = await this.prisma.recurringTransaction.count({
-+      where: { userId, categoryId: id },
-+    });
-+    if (rules > 0) {
-+      throw new ConflictException(
-+        'This category has recurring transactions. Archive it instead.',
-+      );
-+    }
-     await this.prisma.category.deleteMany({ where: { id, userId } });
-   }
- 
-diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
-index 989a202..1075f2d 100644
---- a/apps/api/src/money/money-data-purger.spec.ts
-+++ b/apps/api/src/money/money-data-purger.spec.ts
-@@ -16,13 +16,17 @@ describe('MoneyDataPurger', () => {
-       step('categories') as never,
-       step('transactions') as never,
-       step('budgets') as never,
-+      step('recurring') as never,
-     );
-     purger.onModuleInit();
-     expect(registry.register).toHaveBeenCalledWith(purger);
- 
-     await purger.purge('u1');
--    expect(order[0]).toBe('transactions');
--    expect(order).toHaveLength(4);
-+    expect(order).toHaveLength(5);
-+    expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
-+    expect(order.indexOf('transactions')).toBeLessThan(
-+      order.indexOf('accounts'),
-+    );
-     expect(order.indexOf('budgets')).toBeLessThan(order.indexOf('categories'));
-   });
- });
-diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
-index 3746783..906d8c2 100644
---- a/apps/api/src/money/money-data-purger.ts
-+++ b/apps/api/src/money/money-data-purger.ts
-@@ -6,6 +6,7 @@ import {
- import { AccountsService } from './accounts/accounts.service';
- import { CategoriesService } from './categories/categories.service';
- import { BudgetsService } from './budgets/budgets.service';
-+import { RecurringService } from './recurring/recurring.service';
- import { TransactionsService } from './transactions/transactions.service';
- 
- @Injectable()
-@@ -18,6 +19,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
-     private readonly categories: CategoriesService,
-     private readonly transactions: TransactionsService,
-     private readonly budgets: BudgetsService,
-+    private readonly recurring: RecurringService,
-   ) {}
- 
-   onModuleInit() {
-@@ -26,7 +28,8 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
- 
-   /** Erases everything the user stored in Money. New Money tables go here (children first). */
-   async purge(userId: string) {
--    // Children first: transactions reference both accounts and categories.
-+    // Children first: transactions and recurring rules reference both accounts and categories.
-+    await this.recurring.removeAllForUser(userId);
-     await this.transactions.removeAllForUser(userId);
-     await this.budgets.removeAllForUser(userId);
-     await this.categories.removeAllForUser(userId);
-diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
-index 848c1fd..9442c6c 100644
---- a/apps/api/src/money/money.module.ts
-+++ b/apps/api/src/money/money.module.ts
-@@ -7,6 +7,9 @@ import { BudgetsService } from './budgets/budgets.service';
- import { MoneyDataPurger } from './money-data-purger';
- import { CategoriesController } from './categories/categories.controller';
- import { CategoriesService } from './categories/categories.service';
-+import { RecurringController } from './recurring/recurring.controller';
-+import { RecurringScheduler } from './recurring/recurring.scheduler';
-+import { RecurringService } from './recurring/recurring.service';
- import { TransactionsController } from './transactions/transactions.controller';
- import { TransactionsService } from './transactions/transactions.service';
- 
-@@ -17,6 +20,7 @@ import { TransactionsService } from './transactions/transactions.service';
-     CategoriesController,
-     TransactionsController,
-     BudgetsController,
-+    RecurringController,
-   ],
-   providers: [
-     AccountsService,
-@@ -24,6 +28,8 @@ import { TransactionsService } from './transactions/transactions.service';
-     CategoriesService,
-     TransactionsService,
-     BudgetsService,
-+    RecurringService,
-+    RecurringScheduler,
-   ],
- })
- export class MoneyModule {}
-diff --git a/apps/api/src/money/recurring/recurring-schedule.spec.ts b/apps/api/src/money/recurring/recurring-schedule.spec.ts
+diff --git a/apps/api/src/money/goals/goal-calc.ts b/apps/api/src/money/goals/goal-calc.ts
 new file mode 100644
-index 0000000..9d2a256
+index 0000000..c983306
 --- /dev/null
-+++ b/apps/api/src/money/recurring/recurring-schedule.spec.ts
-@@ -0,0 +1,102 @@
-+import {
-+  dueOccurrences,
-+  nextOccurrence,
-+  occurrenceDate,
-+  skipBefore,
-+  type Schedule,
-+} from './recurring-schedule';
++++ b/apps/api/src/money/goals/goal-calc.ts
+@@ -0,0 +1,10 @@
++import type { ContributionKind } from '@lifeos/shared';
 +
-+const monthly = (over: Partial<Schedule> = {}): Schedule => ({
-+  startsOn: '2026-01-31',
-+  endsOn: null,
-+  frequency: 'monthly',
-+  interval: 1,
-+  runCount: 0,
-+  ...over,
-+});
++export type SumRow = { kind: ContributionKind; sum: bigint };
 +
-+describe('occurrenceDate', () => {
-+  it('clamps the day in short months without drifting', () => {
-+    const dates = [0, 1, 2, 3].map((i) =>
-+      occurrenceDate('2026-01-31', 'monthly', 1, i),
-+    );
-+    expect(dates).toEqual([
-+      '2026-01-31',
-+      '2026-02-28',
-+      '2026-03-31',
-+      '2026-04-30',
-+    ]);
-+  });
++/** Deposits minus withdrawals, never below zero (the service refuses to go there). */
++export function netSaved(rows: SumRow[]): bigint {
++  let total = 0n;
++  for (const r of rows) total += r.kind === 'deposit' ? r.sum : -r.sum;
++  return total < 0n ? 0n : total;
++}
+diff --git a/apps/api/src/money/goals/goal-helpers.spec.ts b/apps/api/src/money/goals/goal-helpers.spec.ts
+new file mode 100644
+index 0000000..aea85c3
+--- /dev/null
++++ b/apps/api/src/money/goals/goal-helpers.spec.ts
+@@ -0,0 +1,72 @@
++import { goalProgress, monthlyNeeded } from '@lifeos/shared';
++import { netSaved } from './goal-calc';
 +
-+  it('handles weekly, every-N and year changes', () => {
-+    expect(occurrenceDate('2026-12-28', 'weekly', 1, 1)).toBe('2027-01-04');
-+    expect(occurrenceDate('2026-12-28', 'weekly', 2, 2)).toBe('2027-01-25');
-+    expect(occurrenceDate('2026-11-15', 'monthly', 3, 2)).toBe('2027-05-15');
-+    expect(occurrenceDate('2026-11-15', 'monthly', 1, 2)).toBe('2027-01-15');
-+  });
-+
-+  it('moves a 29 February to 28 February in non-leap years', () => {
-+    expect(occurrenceDate('2028-02-29', 'yearly', 1, 1)).toBe('2029-02-28');
-+    expect(occurrenceDate('2028-02-29', 'yearly', 1, 4)).toBe('2032-02-29');
-+  });
-+});
-+
-+describe('nextOccurrence', () => {
-+  it('is null once past the end date', () => {
-+    expect(nextOccurrence(monthly({ endsOn: '2026-01-31' }))).toBe(
-+      '2026-01-31',
-+    );
-+    expect(nextOccurrence(monthly({ endsOn: '2026-01-31', runCount: 1 }))).toBe(
-+      null,
-+    );
-+  });
-+});
-+
-+describe('dueOccurrences', () => {
-+  it('creates nothing before the first date', () => {
-+    expect(dueOccurrences(monthly(), '2026-01-30')).toEqual({
-+      dates: [],
-+      nextRunOn: '2026-01-31',
++describe('goalProgress', () => {
++  it('rounds down, and reaches 100 only at the target', () => {
++    expect(goalProgress('0', '100000')).toEqual({ percent: 0, reached: false });
++    expect(goalProgress('99999', '100000')).toEqual({
++      percent: 99,
++      reached: false,
++    });
++    expect(goalProgress('100000', '100000')).toEqual({
++      percent: 100,
++      reached: true,
++    });
++    expect(goalProgress('250000', '100000')).toEqual({
++      percent: 100,
++      reached: true,
 +    });
 +  });
 +
-+  it('includes today and catches up on missed months, oldest first', () => {
-+    expect(dueOccurrences(monthly(), '2026-03-31')).toEqual({
-+      dates: ['2026-01-31', '2026-02-28', '2026-03-31'],
-+      nextRunOn: '2026-04-30',
-+    });
++  it('copes with a zero target and stays exact above 2^53', () => {
++    expect(goalProgress('5', '0')).toEqual({ percent: 0, reached: false });
++    expect(goalProgress('9007199254740993', '9007199254740993').reached).toBe(
++      true,
++    );
++  });
++});
++
++describe('monthlyNeeded', () => {
++  it('splits what is left over the months to the deadline, rounding up', () => {
++    // 3 months from 15 Nov to 15 Feb, 100,000 left.
++    expect(monthlyNeeded('0', '100000', '2027-02-15', '2026-11-15')).toBe(
++      '33334',
++    );
++    expect(monthlyNeeded('40000', '100000', '2027-02-15', '2026-11-15')).toBe(
++      '20000',
++    );
 +  });
 +
-+  it('resumes from the run count', () => {
++  it('counts a started month as a whole one and never divides by zero', () => {
++    expect(monthlyNeeded('0', '90000', '2026-12-20', '2026-11-30')).toBe(
++      '90000',
++    );
++    expect(monthlyNeeded('0', '90000', '2027-01-05', '2026-11-30')).toBe(
++      '45000',
++    );
++    expect(monthlyNeeded('0', '90000', '2026-11-30', '2026-11-30')).toBe(
++      '90000',
++    );
++  });
++
++  it('is null without a deadline, once reached, or after the deadline', () => {
++    expect(monthlyNeeded('0', '1000', null, '2026-11-30')).toBeNull();
 +    expect(
-+      dueOccurrences(monthly({ runCount: 2 }), '2026-03-31').dates,
-+    ).toEqual(['2026-03-31']);
++      monthlyNeeded('1000', '1000', '2027-01-01', '2026-11-30'),
++    ).toBeNull();
++    expect(monthlyNeeded('0', '1000', '2026-11-29', '2026-11-30')).toBeNull();
 +  });
++});
 +
-+  it('stops at the end date and reports the series as ended', () => {
++describe('netSaved', () => {
++  it('is deposits minus withdrawals and never negative', () => {
 +    expect(
-+      dueOccurrences(monthly({ endsOn: '2026-02-28' }), '2026-12-31'),
-+    ).toEqual({ dates: ['2026-01-31', '2026-02-28'], nextRunOn: null });
-+  });
-+
-+  it('caps one run and leaves the rest due', () => {
-+    const result = dueOccurrences(
-+      { ...monthly(), frequency: 'weekly', startsOn: '2020-01-01' },
-+      '2026-12-31',
-+      5,
-+    );
-+    expect(result.dates).toHaveLength(5);
-+    expect(result.nextRunOn).toBe('2020-02-05');
++      netSaved([
++        { kind: 'deposit', sum: 5_000n },
++        { kind: 'withdrawal', sum: 1_200n },
++      ]),
++    ).toBe(3_800n);
++    expect(netSaved([{ kind: 'withdrawal', sum: 10n }])).toBe(0n);
++    expect(netSaved([])).toBe(0n);
 +  });
 +});
-+
-+describe('skipBefore', () => {
-+  it('skips everything before today but keeps today', () => {
-+    expect(skipBefore(monthly({ startsOn: '2026-01-15' }), '2026-04-15')).toBe(
-+      3,
-+    );
-+    expect(skipBefore(monthly({ startsOn: '2026-01-15' }), '2026-04-16')).toBe(
-+      4,
-+    );
-+  });
-+});
-diff --git a/apps/api/src/money/recurring/recurring-schedule.ts b/apps/api/src/money/recurring/recurring-schedule.ts
+diff --git a/apps/api/src/money/goals/goals.controller.ts b/apps/api/src/money/goals/goals.controller.ts
 new file mode 100644
-index 0000000..083b402
+index 0000000..d59f903
 --- /dev/null
-+++ b/apps/api/src/money/recurring/recurring-schedule.ts
-@@ -0,0 +1,77 @@
-+import type { RecurrenceFrequency } from '@lifeos/shared';
-+
-+export type Schedule = {
-+  /** YYYY-MM-DD */
-+  startsOn: string;
-+  endsOn: string | null;
-+  frequency: RecurrenceFrequency;
-+  interval: number;
-+  /** How many occurrences have been created already. */
-+  runCount: number;
-+};
-+
-+/** One catch-up run never creates more than this many per rule (a year of daily-ish rules). */
-+export const MAX_CATCH_UP = 366;
-+
-+const iso = (d: Date) => d.toISOString().slice(0, 10);
-+
-+/**
-+ * The date of occurrence number `index` (0 is `startsOn`). Always computed from the start date,
-+ * never from the previous occurrence, so a rule on the 31st goes 31 Jan, 28 Feb, 31 Mar.
-+ */
-+export function occurrenceDate(
-+  startsOn: string,
-+  frequency: RecurrenceFrequency,
-+  interval: number,
-+  index: number,
-+): string {
-+  const [y, m, d] = startsOn.split('-').map(Number);
-+  if (frequency === 'weekly') {
-+    return iso(new Date(Date.UTC(y, m - 1, d + index * interval * 7)));
-+  }
-+  const months = index * interval * (frequency === 'yearly' ? 12 : 1);
-+  const total = m - 1 + months;
-+  const year = y + Math.floor(total / 12);
-+  const month = ((total % 12) + 12) % 12;
-+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-+  return iso(new Date(Date.UTC(year, month, Math.min(d, lastDay))));
-+}
-+
-+/** The next occurrence to create, or null when the series has ended. */
-+export function nextOccurrence(s: Schedule): string | null {
-+  const date = occurrenceDate(s.startsOn, s.frequency, s.interval, s.runCount);
-+  return s.endsOn && date > s.endsOn ? null : date;
-+}
-+
-+/** Every occurrence due on or before `today` (oldest first), and what comes after them. */
-+export function dueOccurrences(
-+  s: Schedule,
-+  today: string,
-+  cap = MAX_CATCH_UP,
-+): { dates: string[]; nextRunOn: string | null } {
-+  const dates: string[] = [];
-+  let index = s.runCount;
-+  while (dates.length < cap) {
-+    const date = occurrenceDate(s.startsOn, s.frequency, s.interval, index);
-+    if (s.endsOn && date > s.endsOn) return { dates, nextRunOn: null };
-+    if (date > today) return { dates, nextRunOn: date };
-+    dates.push(date);
-+    index += 1;
-+  }
-+  // Hit the cap: whatever is next stays due for the following run.
-+  return { dates, nextRunOn: nextOccurrence({ ...s, runCount: index }) };
-+}
-+
-+/** The run count after skipping every occurrence before `today`. Used when a rule is resumed. */
-+export function skipBefore(s: Schedule, today: string, limit = 10_000): number {
-+  let index = s.runCount;
-+  while (
-+    index - s.runCount < limit &&
-+    occurrenceDate(s.startsOn, s.frequency, s.interval, index) < today
-+  ) {
-+    index += 1;
-+  }
-+  return index;
-+}
-+
-+export const todayUtc = (now = new Date()) => iso(now);
-diff --git a/apps/api/src/money/recurring/recurring.controller.ts b/apps/api/src/money/recurring/recurring.controller.ts
-new file mode 100644
-index 0000000..f780f27
---- /dev/null
-+++ b/apps/api/src/money/recurring/recurring.controller.ts
-@@ -0,0 +1,88 @@
++++ b/apps/api/src/money/goals/goals.controller.ts
+@@ -0,0 +1,139 @@
 +import {
 +  Body,
 +  Controller,
@@ -388,73 +107,90 @@ index 0000000..f780f27
 +  Param,
 +  Patch,
 +  Post,
++  Query,
 +} from '@nestjs/common';
-+import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 +import {
-+  createRecurringSchema,
-+  recurringIdSchema,
-+  recurringListSchema,
-+  recurringSchema,
-+  runRecurringResultSchema,
-+  updateRecurringSchema,
-+  type CreateRecurringInput,
-+  type UpdateRecurringInput,
++  ApiBearerAuth,
++  ApiCookieAuth,
++  ApiQuery,
++  ApiTags,
++} from '@nestjs/swagger';
++import {
++  contributionIdSchema,
++  contributionSchema,
++  contributionsResponseSchema,
++  createContributionSchema,
++  createGoalSchema,
++  goalIdSchema,
++  goalSchema,
++  goalsResponseSchema,
++  listGoalsQuerySchema,
++  updateGoalSchema,
++  type CreateContributionInput,
++  type CreateGoalInput,
++  type UpdateGoalInput,
 +} from '@lifeos/shared';
 +import { CurrentUser } from '../../auth/current-user.decorator';
 +import { ApiErrors, ZodBody, ZodResponse } from '../../common/openapi';
 +import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 +import { RequireTool } from '../../users/tools/tool-access';
-+import { RecurringService } from './recurring.service';
++import { GoalsService } from './goals.service';
 +
-+const idPipe = new ZodValidationPipe(recurringIdSchema);
++const idPipe = new ZodValidationPipe(goalIdSchema);
++const contributionIdPipe = new ZodValidationPipe(contributionIdSchema);
 +
 +@ApiTags('money')
 +@ApiBearerAuth()
 +@ApiCookieAuth('access_token')
 +@RequireTool('money')
-+@Controller('money/recurring')
-+export class RecurringController {
-+  constructor(private readonly recurring: RecurringService) {}
++@Controller('money/goals')
++export class GoalsController {
++  constructor(private readonly goals: GoalsService) {}
 +
 +  @Get()
-+  @ZodResponse(200, recurringListSchema)
-+  @ApiErrors(401, 403)
-+  list(@CurrentUser() user: { id: string }) {
-+    return this.recurring.list(user.id);
-+  }
-+
-+  /** Creates anything that is due now. The app calls it on open so nothing waits for the daily job. */
-+  @Post('run')
-+  @HttpCode(200)
-+  @ZodResponse(200, runRecurringResultSchema)
-+  @ApiErrors(401, 403)
-+  async run(@CurrentUser() user: { id: string }) {
-+    return { created: await this.recurring.runDue(user.id) };
++  @ApiQuery({
++    name: 'includeArchived',
++    required: false,
++    enum: ['true', 'false'],
++  })
++  @ZodResponse(200, goalsResponseSchema)
++  @ApiErrors(400, 401, 403)
++  async list(
++    @CurrentUser() user: { id: string },
++    @Query(new ZodValidationPipe(listGoalsQuerySchema))
++    query: { includeArchived: boolean },
++  ) {
++    return { goals: await this.goals.list(user.id, query.includeArchived) };
 +  }
 +
 +  @Post()
-+  @ZodBody(createRecurringSchema)
-+  @ZodResponse(201, recurringSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
++  @ZodBody(createGoalSchema)
++  @ZodResponse(201, goalSchema)
++  @ApiErrors(400, 401, 403, 409)
 +  create(
 +    @CurrentUser() user: { id: string },
-+    @Body(new ZodValidationPipe(createRecurringSchema))
-+    body: CreateRecurringInput,
++    @Body(new ZodValidationPipe(createGoalSchema)) body: CreateGoalInput,
 +  ) {
-+    return this.recurring.create(user.id, body);
++    return this.goals.create(user.id, body);
++  }
++
++  @Get(':id')
++  @ZodResponse(200, goalSchema)
++  @ApiErrors(401, 403, 404)
++  get(@CurrentUser() user: { id: string }, @Param('id', idPipe) id: string) {
++    return this.goals.get(user.id, id);
 +  }
 +
 +  @Patch(':id')
-+  @ZodBody(updateRecurringSchema)
-+  @ZodResponse(200, recurringSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
++  @ZodBody(updateGoalSchema)
++  @ZodResponse(200, goalSchema)
++  @ApiErrors(400, 401, 403, 404)
 +  update(
 +    @CurrentUser() user: { id: string },
 +    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(updateRecurringSchema))
-+    body: UpdateRecurringInput,
++    @Body(new ZodValidationPipe(updateGoalSchema)) body: UpdateGoalInput,
 +  ) {
-+    return this.recurring.update(user.id, id, body);
++    return this.goals.update(user.id, id, body);
 +  }
 +
 +  @Delete(':id')
@@ -464,920 +200,1090 @@ index 0000000..f780f27
 +    @CurrentUser() user: { id: string },
 +    @Param('id', idPipe) id: string,
 +  ) {
-+    await this.recurring.remove(user.id, id);
++    await this.goals.remove(user.id, id);
++  }
++
++  @Get(':id/contributions')
++  @ZodResponse(200, contributionsResponseSchema)
++  @ApiErrors(401, 403, 404)
++  async contributions(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++  ) {
++    return { contributions: await this.goals.contributions(user.id, id) };
++  }
++
++  @Post(':id/contributions')
++  @ZodBody(createContributionSchema)
++  @ZodResponse(201, contributionSchema)
++  @ApiErrors(400, 401, 403, 404, 409)
++  addContribution(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Body(new ZodValidationPipe(createContributionSchema))
++    body: CreateContributionInput,
++  ) {
++    return this.goals.addContribution(user.id, id, body);
++  }
++
++  @Delete(':id/contributions/:contributionId')
++  @HttpCode(204)
++  @ApiErrors(401, 403, 404, 409)
++  async removeContribution(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Param('contributionId', contributionIdPipe) contributionId: string,
++  ) {
++    await this.goals.removeContribution(user.id, id, contributionId);
 +  }
 +}
-diff --git a/apps/api/src/money/recurring/recurring.mapper.ts b/apps/api/src/money/recurring/recurring.mapper.ts
+diff --git a/apps/api/src/money/goals/goals.mapper.ts b/apps/api/src/money/goals/goals.mapper.ts
 new file mode 100644
-index 0000000..963f7c7
+index 0000000..034106f
 --- /dev/null
-+++ b/apps/api/src/money/recurring/recurring.mapper.ts
-@@ -0,0 +1,47 @@
++++ b/apps/api/src/money/goals/goals.mapper.ts
+@@ -0,0 +1,56 @@
 +import type {
-+  Recurring,
-+  RecurrenceFrequency,
-+  TransactionType,
++  CategoryColor,
++  Contribution,
++  ContributionKind,
++  Goal,
 +} from '@lifeos/shared';
 +
-+export type RecurringRow = {
++type GoalRow = {
 +  id: string;
-+  type: TransactionType;
-+  amount: bigint;
++  name: string;
++  icon: string;
++  color: string;
 +  currency: string;
-+  accountId: string;
-+  toAccountId: string | null;
-+  categoryId: string | null;
-+  note: string | null;
-+  frequency: RecurrenceFrequency;
-+  interval: number;
-+  startsOn: Date;
-+  endsOn: Date | null;
-+  runCount: number;
-+  nextRunOn: Date | null;
-+  paused: boolean;
++  targetAmount: bigint;
++  deadline: Date | null;
++  archivedAt: Date | null;
 +  createdAt: Date;
 +};
 +
-+const day = (d: Date) => d.toISOString().slice(0, 10);
++type ContributionRow = {
++  id: string;
++  goalId: string;
++  kind: ContributionKind;
++  amount: bigint;
++  date: Date;
++  note: string | null;
++  createdAt: Date;
++};
 +
-+/** Dates are calendar days stored at UTC midnight. BigInt in, strings out. */
-+export function toRecurringDto(row: RecurringRow): Recurring {
++/** BigInt in, strings out. Dates are calendar days stored at UTC midnight. */
++export function toGoalDto(row: GoalRow, saved: bigint = 0n): Goal {
 +  return {
 +    id: row.id,
-+    type: row.type,
-+    amount: row.amount.toString(),
++    name: row.name,
++    icon: row.icon,
++    color: row.color as CategoryColor,
 +    currency: row.currency,
-+    accountId: row.accountId,
-+    toAccountId: row.toAccountId,
-+    categoryId: row.categoryId,
-+    note: row.note,
-+    frequency: row.frequency,
-+    interval: row.interval,
-+    startsOn: day(row.startsOn),
-+    endsOn: row.endsOn ? day(row.endsOn) : null,
-+    nextRunOn: row.nextRunOn ? day(row.nextRunOn) : null,
-+    paused: row.paused,
++    targetAmount: row.targetAmount.toString(),
++    saved: saved.toString(),
++    deadline: row.deadline ? row.deadline.toISOString().slice(0, 10) : null,
++    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
 +    createdAt: row.createdAt.toISOString(),
 +  };
 +}
-diff --git a/apps/api/src/money/recurring/recurring.scheduler.ts b/apps/api/src/money/recurring/recurring.scheduler.ts
-new file mode 100644
-index 0000000..fa16d9f
---- /dev/null
-+++ b/apps/api/src/money/recurring/recurring.scheduler.ts
-@@ -0,0 +1,19 @@
-+import { Injectable, Logger } from '@nestjs/common';
-+import { Cron } from '@nestjs/schedule';
-+import { RecurringService } from './recurring.service';
 +
-+@Injectable()
-+export class RecurringScheduler {
-+  private readonly logger = new Logger(RecurringScheduler.name);
-+
-+  constructor(private readonly recurring: RecurringService) {}
-+
-+  // Every day at 00:05 UTC. Opening the app also catches up (see POST /money/recurring/run).
-+  @Cron('5 0 * * *', { name: 'recurring-transactions', timeZone: 'UTC' })
-+  async handleCron() {
-+    const created = await this.recurring.runAllDue();
-+    if (created > 0) {
-+      this.logger.log(`Created ${created} recurring transaction(s)`);
-+    }
-+  }
++export function toContributionDto(row: ContributionRow): Contribution {
++  return {
++    id: row.id,
++    goalId: row.goalId,
++    kind: row.kind,
++    amount: row.amount.toString(),
++    date: row.date.toISOString().slice(0, 10),
++    note: row.note,
++    createdAt: row.createdAt.toISOString(),
++  };
 +}
-diff --git a/apps/api/src/money/recurring/recurring.service.spec.ts b/apps/api/src/money/recurring/recurring.service.spec.ts
+diff --git a/apps/api/src/money/goals/goals.service.spec.ts b/apps/api/src/money/goals/goals.service.spec.ts
 new file mode 100644
-index 0000000..5fcd786
+index 0000000..576f2c4
 --- /dev/null
-+++ b/apps/api/src/money/recurring/recurring.service.spec.ts
-@@ -0,0 +1,232 @@
++++ b/apps/api/src/money/goals/goals.service.spec.ts
+@@ -0,0 +1,252 @@
 +import { ConflictException, NotFoundException } from '@nestjs/common';
-+import { RecurringService } from './recurring.service';
++import { GoalsService } from './goals.service';
 +
-+const rule = (over = {}) => ({
-+  id: 'r1',
++const goal = (over = {}) => ({
++  id: 'g1',
 +  userId: 'u1',
-+  type: 'expense' as const,
-+  amount: 50_000n,
++  name: 'Laptop',
++  icon: 'laptop',
++  color: 'blue',
 +  currency: 'MAD',
-+  accountId: 'a1',
-+  toAccountId: null as string | null,
-+  categoryId: 'k1' as string | null,
-+  note: 'Rent' as string | null,
-+  frequency: 'monthly' as const,
-+  interval: 1,
-+  startsOn: new Date('2026-09-01T00:00:00.000Z'),
-+  endsOn: null as Date | null,
-+  runCount: 0,
-+  nextRunOn: new Date('2026-09-01T00:00:00.000Z') as Date | null,
-+  paused: false,
-+  createdAt: new Date('2026-08-30T10:00:00.000Z'),
++  targetAmount: 1_000_000n,
++  deadline: null as Date | null,
++  archivedAt: null as Date | null,
++  createdAt: new Date('2026-11-01T00:00:00.000Z'),
++  ...over,
++});
++const contribution = (over = {}) => ({
++  id: 'c1',
++  userId: 'u1',
++  goalId: 'g1',
++  kind: 'deposit' as const,
++  amount: 50_000n,
++  date: new Date('2026-11-10T00:00:00.000Z'),
++  note: null as string | null,
++  createdAt: new Date('2026-11-10T10:00:00.000Z'),
 +  ...over,
 +});
 +
 +function setup() {
 +  const prisma = {
-+    recurringTransaction: {
++    goal: {
 +      findMany: vi.fn().mockResolvedValue([]),
-+      findFirst: vi.fn(),
-+      create: vi.fn().mockImplementation(({ data }) => rule(data)),
++      findFirst: vi.fn().mockResolvedValue(goal()),
++      count: vi.fn().mockResolvedValue(0),
++      create: vi.fn().mockImplementation(({ data }) => goal(data)),
 +      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
 +      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
 +    },
-+    transaction: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
++    goalContribution: {
++      groupBy: vi.fn().mockResolvedValue([]),
++      findMany: vi.fn().mockResolvedValue([]),
++      findFirst: vi.fn(),
++      create: vi.fn().mockImplementation(({ data }) => contribution(data)),
++      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++    },
 +    $transaction: vi.fn(),
 +  };
 +  prisma.$transaction.mockImplementation((fn) => fn(prisma));
-+  const transactions = { checkRefs: vi.fn().mockResolvedValue('MAD') };
++  const users = { findById: vi.fn().mockResolvedValue({ currency: 'EUR' }) };
 +  return {
 +    prisma,
-+    transactions,
-+    service: new RecurringService(prisma as never, transactions as never),
++    users,
++    service: new GoalsService(prisma as never, users as never),
 +  };
 +}
 +
-+describe('RecurringService', () => {
++const sums = (deposit: bigint, withdrawal = 0n) => [
++  { goalId: 'g1', kind: 'deposit', _sum: { amount: deposit } },
++  { goalId: 'g1', kind: 'withdrawal', _sum: { amount: withdrawal } },
++];
++
++describe('GoalsService', () => {
++  it("lists the user's goals with what is saved, hiding archived ones by default", async () => {
++    const { prisma, service } = setup();
++    prisma.goal.findMany.mockResolvedValue([goal()]);
++    prisma.goalContribution.groupBy.mockResolvedValue(sums(70_000n, 20_000n));
++    const [first] = await service.list('u1', false);
++    expect(first.saved).toBe('50000');
++    expect(first.targetAmount).toBe('1000000');
++    expect(prisma.goal.findMany.mock.calls[0][0].where).toEqual({
++      userId: 'u1',
++      archivedAt: null,
++    });
++    expect(prisma.goalContribution.groupBy.mock.calls[0][0].where).toEqual({
++      userId: 'u1',
++      goalId: { in: ['g1'] },
++    });
++  });
++
++  it('skips the sum query when there are no goals', async () => {
++    const { prisma, service } = setup();
++    await service.list('u1', true);
++    expect(prisma.goalContribution.groupBy).not.toHaveBeenCalled();
++  });
++
 +  describe('create', () => {
-+    it('validates the references and stores the first run date', async () => {
-+      const { prisma, transactions, service } = setup();
-+      await service.create('u1', {
-+        type: 'expense',
-+        amount: '50000',
-+        accountId: 'a1',
-+        categoryId: 'k1',
-+        frequency: 'monthly',
-+        startsOn: '2026-12-05',
-+      });
-+      expect(transactions.checkRefs).toHaveBeenCalledWith('u1', {
-+        type: 'expense',
-+        accountId: 'a1',
-+        toAccountId: null,
-+        categoryId: 'k1',
-+      });
-+      const data = prisma.recurringTransaction.create.mock.calls[0][0].data;
-+      expect(data.userId).toBe('u1');
-+      expect(data.interval).toBe(1);
-+      expect(data.runCount).toBe(0);
-+      expect(data.nextRunOn).toEqual(new Date('2026-12-05T00:00:00.000Z'));
-+    });
-+
-+    it('stores no category on a transfer', async () => {
-+      const { prisma, transactions, service } = setup();
-+      await service.create('u1', {
-+        type: 'transfer',
-+        amount: '1000',
-+        accountId: 'a1',
-+        toAccountId: 'a2',
-+        frequency: 'weekly',
-+        interval: 2,
-+        startsOn: '2026-12-05',
-+      });
-+      expect(transactions.checkRefs.mock.calls[0][1]).toEqual({
-+        type: 'transfer',
-+        accountId: 'a1',
-+        toAccountId: 'a2',
-+        categoryId: null,
-+      });
-+      expect(
-+        prisma.recurringTransaction.create.mock.calls[0][0].data.interval,
-+      ).toBe(2);
-+    });
-+  });
-+
-+  describe('runDue', () => {
-+    it('creates every missed occurrence and advances the rule in one transaction', async () => {
++    it("defaults the currency to the user's", async () => {
 +      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
-+      const created = await service.runDue('u1', '2026-11-29');
-+
-+      expect(created).toBe(3);
-+      expect(
-+        prisma.recurringTransaction.findMany.mock.calls[0][0].where,
-+      ).toEqual({
++      await service.create('u1', { name: 'Trip', targetAmount: '500000' });
++      const data = prisma.goal.create.mock.calls[0][0].data;
++      expect(data).toMatchObject({
 +        userId: 'u1',
-+        paused: false,
-+        nextRunOn: { lte: new Date('2026-11-29T00:00:00.000Z') },
-+      });
-+      expect(prisma.recurringTransaction.updateMany.mock.calls[0][0]).toEqual({
-+        where: { id: 'r1', userId: 'u1', runCount: 0 },
-+        data: {
-+          runCount: 3,
-+          nextRunOn: new Date('2026-12-01T00:00:00.000Z'),
-+        },
-+      });
-+      const rows = prisma.transaction.createMany.mock.calls[0][0].data;
-+      expect(
-+        rows.map((r: { date: Date }) => r.date.toISOString().slice(0, 10)),
-+      ).toEqual(['2026-09-01', '2026-10-01', '2026-11-01']);
-+      expect(rows[0]).toMatchObject({
-+        userId: 'u1',
-+        type: 'expense',
-+        amount: 50_000n,
-+        currency: 'MAD',
-+        accountId: 'a1',
-+        categoryId: 'k1',
-+        note: 'Rent',
++        currency: 'EUR',
++        targetAmount: 500_000n,
++        deadline: null,
 +      });
 +    });
 +
-+    it('creates nothing when another run already took these occurrences', async () => {
++    it('stops at the limit', async () => {
 +      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
-+      prisma.recurringTransaction.updateMany.mockResolvedValueOnce({
-+        count: 0,
-+      });
-+      expect(await service.runDue('u1', '2026-11-29')).toBe(0);
-+      expect(prisma.transaction.createMany).not.toHaveBeenCalled();
-+    });
-+
-+    it('leaves a rule on hold while its account or category is archived', async () => {
-+      const { prisma, transactions, service } = setup();
-+      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
-+      transactions.checkRefs.mockRejectedValueOnce(
-+        new ConflictException('This account is archived'),
-+      );
-+      expect(await service.runDue('u1', '2026-11-29')).toBe(0);
-+      expect(prisma.$transaction).not.toHaveBeenCalled();
-+    });
-+
-+    it('ends the series after the last occurrence', async () => {
-+      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findMany.mockResolvedValue([
-+        rule({ endsOn: new Date('2026-10-01T00:00:00.000Z') }),
-+      ]);
-+      await service.runDue('u1', '2026-11-29');
-+      expect(
-+        prisma.recurringTransaction.updateMany.mock.calls[0][0].data,
-+      ).toEqual({ runCount: 2, nextRunOn: null });
-+    });
-+  });
-+
-+  describe('runAllDue', () => {
-+    it('keeps going when one rule fails', async () => {
-+      const { prisma, transactions, service } = setup();
-+      prisma.recurringTransaction.findMany.mockResolvedValue([
-+        rule({ id: 'bad' }),
-+        rule({ id: 'good' }),
-+      ]);
-+      transactions.checkRefs
-+        .mockRejectedValueOnce(new Error('db down'))
-+        .mockResolvedValue('MAD');
-+      expect(await service.runAllDue('2026-09-01')).toBe(1);
++      prisma.goal.count.mockResolvedValue(50);
++      await expect(
++        service.create('u1', { name: 'x', targetAmount: '1' }),
++      ).rejects.toBeInstanceOf(ConflictException);
++      expect(prisma.goal.create).not.toHaveBeenCalled();
 +    });
 +  });
 +
 +  describe('update', () => {
-+    it('skips what was missed while paused when resuming', async () => {
++    it('archives and restores', async () => {
 +      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findFirst.mockResolvedValue(
-+        rule({ paused: true, runCount: 1 }),
-+      );
-+      await service.update('u1', 'r1', { paused: false }, '2026-11-29');
-+      const data = prisma.recurringTransaction.updateMany.mock.calls[0][0].data;
-+      // Occurrences: Sep 1 (done), Oct 1, Nov 1, Dec 1 -> next is Dec 1, run count 3.
-+      expect(data.runCount).toBe(3);
-+      expect(data.nextRunOn).toEqual(new Date('2026-12-01T00:00:00.000Z'));
-+      expect(data.paused).toBe(false);
-+    });
-+
-+    it('recomputes the next run when the end date changes', async () => {
-+      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findFirst.mockResolvedValue(
-+        rule({ runCount: 2, nextRunOn: new Date('2026-11-01T00:00:00.000Z') }),
-+      );
-+      await service.update('u1', 'r1', { endsOn: '2026-10-15' });
++      await service.update('u1', 'g1', { archived: true });
 +      expect(
-+        prisma.recurringTransaction.updateMany.mock.calls[0][0].data.nextRunOn,
-+      ).toBe(null);
++        prisma.goal.updateMany.mock.calls[0][0].data.archivedAt,
++      ).toBeInstanceOf(Date);
++      await service.update('u1', 'g1', { archived: false });
++      expect(
++        prisma.goal.updateMany.mock.calls[1][0].data.archivedAt,
++      ).toBeNull();
 +    });
 +
-+    it('is scoped to the user', async () => {
++    it('clears the deadline with null and is scoped to the user', async () => {
 +      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findFirst.mockResolvedValue(null);
++      await service.update('u1', 'g1', { deadline: null });
++      expect(prisma.goal.updateMany.mock.calls[0][0]).toMatchObject({
++        where: { id: 'g1', userId: 'u1' },
++        data: { deadline: null },
++      });
++      prisma.goal.findFirst.mockResolvedValueOnce(null);
 +      await expect(service.update('u1', 'x', {})).rejects.toBeInstanceOf(
 +        NotFoundException,
 +      );
-+      expect(
-+        prisma.recurringTransaction.findFirst.mock.calls[0][0].where,
-+      ).toEqual({ id: 'x', userId: 'u1' });
 +    });
 +  });
 +
-+  it('removes only the rule, scoped to the user', async () => {
++  it('deletes a goal scoped to the user', async () => {
 +    const { prisma, service } = setup();
-+    await service.remove('u1', 'r1');
-+    expect(
-+      prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
-+    ).toEqual({ id: 'r1', userId: 'u1' });
-+    prisma.recurringTransaction.deleteMany.mockResolvedValueOnce({ count: 0 });
++    await service.remove('u1', 'g1');
++    expect(prisma.goal.deleteMany.mock.calls[0][0].where).toEqual({
++      id: 'g1',
++      userId: 'u1',
++    });
++    prisma.goal.deleteMany.mockResolvedValueOnce({ count: 0 });
 +    await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
 +      NotFoundException,
 +    );
 +  });
 +
-+  it('erases every rule of a user for the data purge', async () => {
++  describe('addContribution', () => {
++    const deposit = {
++      kind: 'deposit' as const,
++      amount: '25000',
++      date: '2026-11-30',
++    };
++
++    it('records a deposit', async () => {
++      const { prisma, service } = setup();
++      const result = await service.addContribution('u1', 'g1', deposit);
++      expect(result.amount).toBe('25000');
++      expect(
++        prisma.goalContribution.create.mock.calls[0][0].data,
++      ).toMatchObject({
++        userId: 'u1',
++        goalId: 'g1',
++        kind: 'deposit',
++        amount: 25_000n,
++      });
++      expect(prisma.goalContribution.groupBy).not.toHaveBeenCalled();
++    });
++
++    it('lets a withdrawal take out what is saved, but not more', async () => {
++      const { prisma, service } = setup();
++      prisma.goalContribution.groupBy.mockResolvedValue(sums(50_000n, 10_000n));
++      await service.addContribution('u1', 'g1', {
++        ...deposit,
++        kind: 'withdrawal',
++        amount: '40000',
++      });
++      expect(prisma.goalContribution.create).toHaveBeenCalledTimes(1);
++
++      await expect(
++        service.addContribution('u1', 'g1', {
++          ...deposit,
++          kind: 'withdrawal',
++          amount: '40001',
++        }),
++      ).rejects.toBeInstanceOf(ConflictException);
++      expect(prisma.goalContribution.create).toHaveBeenCalledTimes(1);
++    });
++
++    it('refuses an archived goal', async () => {
++      const { prisma, service } = setup();
++      prisma.goal.findFirst.mockResolvedValue(goal({ archivedAt: new Date() }));
++      await expect(
++        service.addContribution('u1', 'g1', deposit),
++      ).rejects.toBeInstanceOf(ConflictException);
++    });
++  });
++
++  describe('removeContribution', () => {
++    it('removes a withdrawal freely', async () => {
++      const { prisma, service } = setup();
++      prisma.goalContribution.findFirst.mockResolvedValue(
++        contribution({ kind: 'withdrawal' }),
++      );
++      await service.removeContribution('u1', 'g1', 'c1');
++      expect(prisma.goalContribution.deleteMany.mock.calls[0][0].where).toEqual(
++        { id: 'c1', goalId: 'g1', userId: 'u1' },
++      );
++    });
++
++    it("won't remove a deposit that a withdrawal depends on", async () => {
++      const { prisma, service } = setup();
++      prisma.goalContribution.findFirst.mockResolvedValue(
++        contribution({ amount: 50_000n }),
++      );
++      prisma.goalContribution.groupBy.mockResolvedValue(sums(50_000n, 30_000n));
++      await expect(
++        service.removeContribution('u1', 'g1', 'c1'),
++      ).rejects.toBeInstanceOf(ConflictException);
++      expect(prisma.goalContribution.deleteMany).not.toHaveBeenCalled();
++    });
++
++    it("is a 404 for someone else's contribution", async () => {
++      const { prisma, service } = setup();
++      prisma.goalContribution.findFirst.mockResolvedValue(null);
++      await expect(
++        service.removeContribution('u1', 'g1', 'x'),
++      ).rejects.toBeInstanceOf(NotFoundException);
++      expect(prisma.goalContribution.findFirst.mock.calls[0][0].where).toEqual({
++        id: 'x',
++        goalId: 'g1',
++        userId: 'u1',
++      });
++    });
++  });
++
++  it('erases contributions before goals for the data purge', async () => {
 +    const { prisma, service } = setup();
++    const order: string[] = [];
++    prisma.goalContribution.deleteMany.mockImplementation(() => {
++      order.push('contributions');
++      return Promise.resolve({ count: 0 });
++    });
++    prisma.goal.deleteMany.mockImplementation(() => {
++      order.push('goals');
++      return Promise.resolve({ count: 0 });
++    });
 +    await service.removeAllForUser('u1');
-+    expect(
-+      prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
-+    ).toEqual({ userId: 'u1' });
++    expect(order).toEqual(['contributions', 'goals']);
 +  });
 +});
-diff --git a/apps/api/src/money/recurring/recurring.service.ts b/apps/api/src/money/recurring/recurring.service.ts
+diff --git a/apps/api/src/money/goals/goals.service.ts b/apps/api/src/money/goals/goals.service.ts
 new file mode 100644
-index 0000000..d554605
+index 0000000..553c9e2
 --- /dev/null
-+++ b/apps/api/src/money/recurring/recurring.service.ts
-@@ -0,0 +1,255 @@
++++ b/apps/api/src/money/goals/goals.service.ts
+@@ -0,0 +1,220 @@
 +import {
-+  BadRequestException,
-+  HttpException,
++  ConflictException,
 +  Injectable,
-+  Logger,
 +  NotFoundException,
 +} from '@nestjs/common';
-+import type {
-+  CreateRecurringInput,
-+  Recurring,
-+  RecurringList,
-+  UpdateRecurringInput,
++import {
++  MAX_GOALS_PER_USER,
++  type Contribution,
++  type ContributionKind,
++  type CreateContributionInput,
++  type CreateGoalInput,
++  type Goal,
++  type UpdateGoalInput,
 +} from '@lifeos/shared';
 +import { PrismaService } from '../../prisma/prisma.service';
++import { UsersService } from '../../users/users.service';
 +import { toDbDate } from '../transactions/transactions.mapper';
-+import {
-+  TransactionsService,
-+  type TransactionRefs,
-+} from '../transactions/transactions.service';
-+import { toRecurringDto, type RecurringRow } from './recurring.mapper';
-+import {
-+  dueOccurrences,
-+  nextOccurrence,
-+  skipBefore,
-+  todayUtc,
-+  type Schedule,
-+} from './recurring-schedule';
++import { netSaved, type SumRow } from './goal-calc';
++import { toContributionDto, toGoalDto } from './goals.mapper';
 +
-+const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
++type GroupRow = {
++  goalId: string;
++  kind: ContributionKind;
++  _sum: { amount: bigint | null };
++};
++
++/** The most contributions one history request returns. */
++const HISTORY_LIMIT = 200;
 +
 +@Injectable()
-+export class RecurringService {
-+  private readonly logger = new Logger(RecurringService.name);
-+
++export class GoalsService {
 +  constructor(
 +    private readonly prisma: PrismaService,
-+    private readonly transactions: TransactionsService,
++    private readonly users: UsersService,
 +  ) {}
 +
-+  async list(userId: string): Promise<RecurringList> {
-+    const rows: RecurringRow[] =
-+      await this.prisma.recurringTransaction.findMany({
-+        where: { userId },
-+        orderBy: [
-+          { nextRunOn: { sort: 'asc', nulls: 'last' } },
-+          { createdAt: 'asc' },
-+        ],
-+      });
-+    return { recurring: rows.map(toRecurringDto) };
-+  }
-+
-+  async get(userId: string, id: string): Promise<Recurring> {
-+    return toRecurringDto(await this.getOwned(userId, id));
-+  }
-+
-+  async create(
-+    userId: string,
-+    input: CreateRecurringInput,
-+  ): Promise<Recurring> {
-+    const refs: TransactionRefs = {
-+      type: input.type,
-+      accountId: input.accountId,
-+      toAccountId: input.type === 'transfer' ? input.toAccountId : null,
-+      categoryId: input.type === 'transfer' ? null : input.categoryId,
-+    };
-+    const currency = await this.transactions.checkRefs(userId, refs);
-+    const interval = input.interval ?? 1;
-+    const next = nextOccurrence({
-+      startsOn: input.startsOn,
-+      endsOn: input.endsOn ?? null,
-+      frequency: input.frequency,
-+      interval,
-+      runCount: 0,
++  async list(userId: string, includeArchived: boolean): Promise<Goal[]> {
++    const rows = await this.prisma.goal.findMany({
++      where: { userId, ...(includeArchived ? {} : { archivedAt: null }) },
++      orderBy: { createdAt: 'asc' },
 +    });
-+    const row = await this.prisma.recurringTransaction.create({
++    const saved = await this.savedByGoal(
++      userId,
++      rows.map((r: { id: string }) => r.id),
++    );
++    return rows.map((r: Parameters<typeof toGoalDto>[0]) =>
++      toGoalDto(r, saved.get(r.id)),
++    );
++  }
++
++  async get(userId: string, id: string): Promise<Goal> {
++    const row = await this.getOwned(userId, id);
++    const saved = await this.savedByGoal(userId, [id]);
++    return toGoalDto(row, saved.get(id));
++  }
++
++  async create(userId: string, input: CreateGoalInput): Promise<Goal> {
++    const count = await this.prisma.goal.count({ where: { userId } });
++    if (count >= MAX_GOALS_PER_USER) {
++      throw new ConflictException(
++        `You can have up to ${MAX_GOALS_PER_USER} goals.`,
++      );
++    }
++    const currency =
++      input.currency ?? (await this.users.findById(userId))?.currency ?? 'MAD';
++    const row = await this.prisma.goal.create({
 +      data: {
 +        userId,
-+        ...refs,
++        name: input.name,
++        icon: input.icon ?? 'wallet',
++        color: input.color ?? 'teal',
 +        currency,
-+        amount: BigInt(input.amount),
-+        note: input.note?.trim() || null,
-+        frequency: input.frequency,
-+        interval,
-+        startsOn: toDbDate(input.startsOn),
-+        endsOn: input.endsOn ? toDbDate(input.endsOn) : null,
-+        runCount: 0,
-+        nextRunOn: next ? toDbDate(next) : null,
++        targetAmount: BigInt(input.targetAmount),
++        deadline: input.deadline ? toDbDate(input.deadline) : null,
 +      },
 +    });
-+    return toRecurringDto(row);
++    return toGoalDto(row);
 +  }
 +
 +  async update(
 +    userId: string,
 +    id: string,
-+    input: UpdateRecurringInput,
-+    today = todayUtc(),
-+  ): Promise<Recurring> {
++    input: UpdateGoalInput,
++  ): Promise<Goal> {
 +    const existing = await this.getOwned(userId, id);
-+    const refs: TransactionRefs = {
-+      type: existing.type,
-+      accountId: input.accountId ?? existing.accountId,
-+      toAccountId: input.toAccountId ?? existing.toAccountId,
-+      categoryId: input.categoryId ?? existing.categoryId,
-+    };
-+    // A rule keeps an account or category that was archived since, like a transaction does.
-+    const currency = await this.transactions.checkRefs(userId, refs, existing);
-+
-+    const startsOn = day(existing.startsOn)!;
-+    const endsOn =
-+      input.endsOn !== undefined ? input.endsOn : day(existing.endsOn);
-+    if (endsOn && endsOn < startsOn) {
-+      throw new BadRequestException('`endsOn` must not be before `startsOn`');
-+    }
-+    const paused = input.paused ?? existing.paused;
-+    const schedule: Schedule = {
-+      startsOn,
-+      endsOn,
-+      frequency: existing.frequency,
-+      interval: existing.interval,
-+      runCount: existing.runCount,
-+    };
-+    // Occurrences missed while paused are skipped, not created in a burst.
-+    const runCount =
-+      existing.paused && !paused
-+        ? skipBefore(schedule, today)
-+        : existing.runCount;
-+    const next = nextOccurrence({ ...schedule, runCount });
-+
-+    await this.prisma.recurringTransaction.updateMany({
++    const { archived, targetAmount, deadline, ...rest } = input;
++    await this.prisma.goal.updateMany({
 +      where: { id, userId },
 +      data: {
-+        accountId: refs.accountId,
-+        toAccountId: refs.toAccountId,
-+        categoryId: refs.categoryId,
-+        currency,
-+        paused,
-+        runCount,
-+        endsOn: endsOn ? toDbDate(endsOn) : null,
-+        nextRunOn: next ? toDbDate(next) : null,
-+        ...(input.amount !== undefined && { amount: BigInt(input.amount) }),
-+        ...(input.note !== undefined && { note: input.note?.trim() || null }),
++        ...rest,
++        ...(targetAmount !== undefined && {
++          targetAmount: BigInt(targetAmount),
++        }),
++        ...(deadline !== undefined && {
++          deadline: deadline ? toDbDate(deadline) : null,
++        }),
++        ...(archived !== undefined && {
++          archivedAt: archived ? (existing.archivedAt ?? new Date()) : null,
++        }),
 +      },
 +    });
 +    return this.get(userId, id);
 +  }
 +
-+  /** Stops the rule. Transactions it already created stay. */
++  /** Deletes the goal and, with it, its contributions (the database cascades). */
 +  async remove(userId: string, id: string): Promise<void> {
-+    const { count } = await this.prisma.recurringTransaction.deleteMany({
++    const { count } = await this.prisma.goal.deleteMany({
 +      where: { id, userId },
 +    });
-+    if (count === 0) throw new NotFoundException('Recurring rule not found');
++    if (count === 0) throw new NotFoundException('Goal not found');
 +  }
 +
-+  /** Creates what is due for one user. Returns how many transactions were created. */
-+  async runDue(userId: string, today = todayUtc()): Promise<number> {
-+    const rules: RecurringRow[] =
-+      await this.prisma.recurringTransaction.findMany({
-+        where: { userId, paused: false, nextRunOn: { lte: toDbDate(today) } },
-+      });
-+    let created = 0;
-+    for (const rule of rules) {
-+      created += await this.processRule({ ...rule, userId }, today);
-+    }
-+    return created;
++  async contributions(userId: string, goalId: string): Promise<Contribution[]> {
++    await this.getOwned(userId, goalId);
++    const rows = await this.prisma.goalContribution.findMany({
++      where: { userId, goalId },
++      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
++      take: HISTORY_LIMIT,
++    });
++    return rows.map(toContributionDto);
 +  }
 +
-+  /** The daily job: everyone's due rules. A failing rule never blocks the others. */
-+  async runAllDue(today = todayUtc()): Promise<number> {
-+    const rules: (RecurringRow & { userId: string })[] =
-+      await this.prisma.recurringTransaction.findMany({
-+        where: { paused: false, nextRunOn: { lte: toDbDate(today) } },
-+      });
-+    let created = 0;
-+    for (const rule of rules) {
-+      try {
-+        created += await this.processRule(rule, today);
-+      } catch (error) {
-+        this.logger.error(`Recurring rule ${rule.id} failed`, error as Error);
++  /** A withdrawal can't take out more than is saved. Checked and written in one transaction. */
++  async addContribution(
++    userId: string,
++    goalId: string,
++    input: CreateContributionInput,
++  ): Promise<Contribution> {
++    const goal = await this.getOwned(userId, goalId);
++    if (goal.archivedAt) throw new ConflictException('This goal is archived');
++    const amount = BigInt(input.amount);
++
++    const row = await this.prisma.$transaction(async (tx) => {
++      if (input.kind === 'withdrawal') {
++        const saved = netSaved(await this.sums(tx, userId, goalId));
++        if (amount > saved) {
++          throw new ConflictException('You can only withdraw what is saved');
++        }
 +      }
-+    }
-+    return created;
-+  }
-+
-+  /**
-+   * Creates the due occurrences and moves the rule forward in one database transaction. The
-+   * update only matches the run count we read, so two runs at once can't create them twice.
-+   * A rule whose account or category is archived stays due ("on hold") until it is restored.
-+   */
-+  private async processRule(
-+    rule: RecurringRow & { userId: string },
-+    today: string,
-+  ): Promise<number> {
-+    const { userId } = rule;
-+    const schedule: Schedule = {
-+      startsOn: day(rule.startsOn)!,
-+      endsOn: day(rule.endsOn),
-+      frequency: rule.frequency,
-+      interval: rule.interval,
-+      runCount: rule.runCount,
-+    };
-+    const { dates, nextRunOn } = dueOccurrences(schedule, today);
-+    if (dates.length === 0) return 0;
-+
-+    const refs: TransactionRefs = {
-+      type: rule.type,
-+      accountId: rule.accountId,
-+      toAccountId: rule.toAccountId,
-+      categoryId: rule.categoryId,
-+    };
-+    let currency: string;
-+    try {
-+      currency = await this.transactions.checkRefs(userId, refs);
-+    } catch (error) {
-+      if (error instanceof HttpException) return 0;
-+      throw error;
-+    }
-+
-+    return this.prisma.$transaction(async (tx) => {
-+      const { count } = await tx.recurringTransaction.updateMany({
-+        where: { id: rule.id, userId, runCount: rule.runCount },
++      return tx.goalContribution.create({
 +        data: {
-+          runCount: rule.runCount + dates.length,
-+          nextRunOn: nextRunOn ? toDbDate(nextRunOn) : null,
++          userId,
++          goalId,
++          kind: input.kind,
++          amount,
++          date: toDbDate(input.date),
++          note: input.note?.trim() || null,
 +        },
 +      });
-+      if (count === 0) return 0;
-+      await tx.transaction.createMany({
-+        data: dates.map((date) => ({
-+          userId,
-+          ...refs,
-+          currency,
-+          amount: rule.amount,
-+          date: toDbDate(date),
-+          note: rule.note,
-+        })),
-+      });
-+      return dates.length;
 +    });
++    return toContributionDto(row);
++  }
++
++  /** Removing a deposit can't leave less than zero saved. */
++  async removeContribution(
++    userId: string,
++    goalId: string,
++    id: string,
++  ): Promise<void> {
++    await this.prisma.$transaction(async (tx) => {
++      const row = await tx.goalContribution.findFirst({
++        where: { id, goalId, userId },
++      });
++      if (!row) throw new NotFoundException('Contribution not found');
++      if (row.kind === 'deposit') {
++        const saved = netSaved(await this.sums(tx, userId, goalId));
++        if (saved - row.amount < 0n) {
++          throw new ConflictException(
++            'Removing this deposit would leave less than zero saved',
++          );
++        }
++      }
++      await tx.goalContribution.deleteMany({ where: { id, goalId, userId } });
++    });
++  }
++
++  /** Used by the data-deletion job. */
++  async removeAllForUser(userId: string): Promise<void> {
++    await this.prisma.goalContribution.deleteMany({ where: { userId } });
++    await this.prisma.goal.deleteMany({ where: { userId } });
 +  }
 +
 +  private async getOwned(userId: string, id: string) {
-+    const row = await this.prisma.recurringTransaction.findFirst({
-+      where: { id, userId },
-+    });
-+    if (!row) throw new NotFoundException('Recurring rule not found');
++    const row = await this.prisma.goal.findFirst({ where: { id, userId } });
++    if (!row) throw new NotFoundException('Goal not found');
 +    return row;
 +  }
 +
-+  /** Used by the data-deletion job. Runs before accounts and categories are erased. */
-+  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.recurringTransaction.deleteMany({ where: { userId } });
++  private async sums(
++    db: Pick<PrismaService, 'goalContribution'>,
++    userId: string,
++    goalId: string,
++  ): Promise<SumRow[]> {
++    const rows: GroupRow[] = await db.goalContribution.groupBy({
++      by: ['goalId', 'kind'],
++      where: { userId, goalId },
++      _sum: { amount: true },
++    });
++    return rows.map((r) => ({ kind: r.kind, sum: r._sum.amount ?? 0n }));
++  }
++
++  private async savedByGoal(
++    userId: string,
++    ids: string[],
++  ): Promise<Map<string, bigint>> {
++    if (ids.length === 0) return new Map();
++    const rows: GroupRow[] = await this.prisma.goalContribution.groupBy({
++      by: ['goalId', 'kind'],
++      where: { userId, goalId: { in: ids } },
++      _sum: { amount: true },
++    });
++    const byGoal = new Map<string, SumRow[]>();
++    for (const r of rows) {
++      const list = byGoal.get(r.goalId) ?? [];
++      list.push({ kind: r.kind, sum: r._sum.amount ?? 0n });
++      byGoal.set(r.goalId, list);
++    }
++    return new Map([...byGoal].map(([id, list]) => [id, netSaved(list)]));
 +  }
 +}
-diff --git a/apps/api/src/money/transactions/transactions.service.ts b/apps/api/src/money/transactions/transactions.service.ts
-index 9f8aede..eb0c4af 100644
---- a/apps/api/src/money/transactions/transactions.service.ts
-+++ b/apps/api/src/money/transactions/transactions.service.ts
-@@ -19,7 +19,7 @@ import { PrismaService } from '../../prisma/prisma.service';
- import { breakdown, summarize } from './summary';
- import { toDbDate, toTransactionDto } from './transactions.mapper';
+diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
+index 1075f2d..3d34ef4 100644
+--- a/apps/api/src/money/money-data-purger.spec.ts
++++ b/apps/api/src/money/money-data-purger.spec.ts
+@@ -17,12 +17,13 @@ describe('MoneyDataPurger', () => {
+       step('transactions') as never,
+       step('budgets') as never,
+       step('recurring') as never,
++      step('goals') as never,
+     );
+     purger.onModuleInit();
+     expect(registry.register).toHaveBeenCalledWith(purger);
  
--type Refs = {
-+export type TransactionRefs = {
-   type: TransactionType;
-   accountId: string;
-   toAccountId: string | null;
-@@ -119,7 +119,7 @@ export class TransactionsService {
-     userId: string,
-     input: CreateTransactionInput,
-   ): Promise<Transaction> {
--    const refs: Refs = {
-+    const refs: TransactionRefs = {
-       type: input.type,
-       accountId: input.accountId,
-       toAccountId: input.type === 'transfer' ? input.toAccountId : null,
-@@ -145,7 +145,7 @@ export class TransactionsService {
-     input: UpdateTransactionInput,
-   ): Promise<Transaction> {
-     const existing = await this.getOwned(userId, id);
--    const refs: Refs = {
-+    const refs: TransactionRefs = {
-       type: existing.type,
-       accountId: input.accountId ?? existing.accountId,
-       toAccountId: input.toAccountId ?? existing.toAccountId,
-@@ -203,10 +203,10 @@ export class TransactionsService {
-    * Returns the currency to store. `previous` lets an existing transaction keep an account
-    * or category that was archived since, but a newly chosen one can't be archived.
-    */
--  private async checkRefs(
-+  async checkRefs(
-     userId: string,
--    refs: Refs,
--    previous?: Omit<Refs, 'type'>,
-+    refs: TransactionRefs,
-+    previous?: Omit<TransactionRefs, 'type'>,
-   ): Promise<string> {
-     const account = await this.ownedAccount(
-       userId,
+     await purger.purge('u1');
+-    expect(order).toHaveLength(5);
++    expect(order).toHaveLength(6);
+     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
+     expect(order.indexOf('transactions')).toBeLessThan(
+       order.indexOf('accounts'),
+diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
+index 906d8c2..45d61bc 100644
+--- a/apps/api/src/money/money-data-purger.ts
++++ b/apps/api/src/money/money-data-purger.ts
+@@ -6,6 +6,7 @@ import {
+ import { AccountsService } from './accounts/accounts.service';
+ import { CategoriesService } from './categories/categories.service';
+ import { BudgetsService } from './budgets/budgets.service';
++import { GoalsService } from './goals/goals.service';
+ import { RecurringService } from './recurring/recurring.service';
+ import { TransactionsService } from './transactions/transactions.service';
+ 
+@@ -20,6 +21,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+     private readonly transactions: TransactionsService,
+     private readonly budgets: BudgetsService,
+     private readonly recurring: RecurringService,
++    private readonly goals: GoalsService,
+   ) {}
+ 
+   onModuleInit() {
+@@ -32,6 +34,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+     await this.recurring.removeAllForUser(userId);
+     await this.transactions.removeAllForUser(userId);
+     await this.budgets.removeAllForUser(userId);
++    await this.goals.removeAllForUser(userId);
+     await this.categories.removeAllForUser(userId);
+     await this.accounts.removeAllForUser(userId);
+   }
+diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
+index 9442c6c..dc9484a 100644
+--- a/apps/api/src/money/money.module.ts
++++ b/apps/api/src/money/money.module.ts
+@@ -4,6 +4,8 @@ import { AccountsController } from './accounts/accounts.controller';
+ import { AccountsService } from './accounts/accounts.service';
+ import { BudgetsController } from './budgets/budgets.controller';
+ import { BudgetsService } from './budgets/budgets.service';
++import { GoalsController } from './goals/goals.controller';
++import { GoalsService } from './goals/goals.service';
+ import { MoneyDataPurger } from './money-data-purger';
+ import { CategoriesController } from './categories/categories.controller';
+ import { CategoriesService } from './categories/categories.service';
+@@ -21,6 +23,7 @@ import { TransactionsService } from './transactions/transactions.service';
+     TransactionsController,
+     BudgetsController,
+     RecurringController,
++    GoalsController,
+   ],
+   providers: [
+     AccountsService,
+@@ -30,6 +33,7 @@ import { TransactionsService } from './transactions/transactions.service';
+     BudgetsService,
+     RecurringService,
+     RecurringScheduler,
++    GoalsService,
+   ],
+ })
+ export class MoneyModule {}
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 6d569c2..0a33c2a 100644
+index 0a33c2a..307f0c2 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -152,7 +152,8 @@
-     "budgets": "الميزانيات",
-     "goals": "الأهداف",
-     "reports": "التقارير",
--    "tools": "الأدوات"
-+    "tools": "الأدوات",
-+    "recurring": "المتكررة"
-   },
-   "Shell": {
-     "mainDashboard": "لوحة التحكم الرئيسية",
-@@ -508,6 +509,65 @@
-       "recentTitle": "الأحدث",
-       "seeAll": "عرض الكل",
-       "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
+@@ -568,6 +568,74 @@
+       "errorInterval": "أدخل رقماً من 1 إلى {max}.",
+       "deleteTitle": "حذف هذه المعاملة المتكررة؟",
+       "deleteDescription": "لن تُنشأ معاملات جديدة. تبقى المعاملات التي أُنشئت سابقاً."
 +    },
-+    "recurring": {
-+      "description": "الإيجار، الراتب، الاشتراكات: اضبطها مرة واحدة وتُنشأ المعاملات تلقائياً في اليوم المناسب.",
-+      "add": "إضافة معاملة متكررة",
-+      "emptyTitle": "لا شيء متكرر بعد",
-+      "emptyDescription": "أضف إيجاراً أو راتباً أو اشتراكاً وسيُسجَّل تلقائياً.",
-+      "needAccount": "أضف حساباً أولاً، ثم يمكنك إعداد معاملات متكررة.",
-+      "groups": {
-+        "active": "النشطة",
-+        "paused": "المتوقفة مؤقتاً",
-+        "ended": "المنتهية"
-+      },
-+      "every": {
-+        "weekly": "{interval, plural, one {كل أسبوع} two {كل أسبوعين} few {كل # أسابيع} many {كل # أسبوعاً} other {كل # أسبوع}}",
-+        "monthly": "{interval, plural, one {كل شهر} two {كل شهرين} few {كل # أشهر} many {كل # شهراً} other {كل # شهر}}",
-+        "yearly": "{interval, plural, one {كل سنة} two {كل سنتين} few {كل # سنوات} many {كل # سنة} other {كل # سنة}}"
-+      },
-+      "units": {
-+        "weekly": "أسابيع",
-+        "monthly": "أشهر",
-+        "yearly": "سنوات"
-+      },
-+      "next": "التالية: {date}",
-+      "statusPaused": "متوقفة مؤقتاً",
-+      "statusEnded": "منتهية",
-+      "startedOn": "بدأت في {date}",
-+      "onHold": "معلّقة: حسابها أو فئتها مؤرشف. استعده للمتابعة.",
++    "goals": {
++      "description": "ادّخر لشيء محدد: حاسوب، رحلة، صندوق طوارئ. أضف المال كلما وضعته جانباً وراقب الحلقة وهي تمتلئ.",
++      "add": "هدف جديد",
++      "emptyTitle": "لا توجد أهداف بعد",
++      "emptyDescription": "اختر ما تدّخر من أجله، وحدّد مبلغاً مستهدفاً وتاريخاً (اختياري).",
++      "archivedTitle": "المؤرشفة",
++      "ringLabel": "تم ادخار {percent}٪",
++      "savedOf": "{saved} من {target}",
++      "reached": "تم بلوغ الهدف",
++      "toGo": "المتبقي {amount}",
++      "by": "قبل {date}",
++      "overdue": "كان مستحقاً في {date}",
++      "perMonth": "{amount} شهرياً",
++      "archived": "مؤرشف",
 +      "actionsFor": "إجراءات {name}",
++      "withdraw": "سحب",
++      "history": "السجل",
 +      "edit": "تعديل",
-+      "pause": "إيقاف مؤقت",
-+      "resume": "استئناف",
++      "restore": "استعادة",
++      "archive": "أرشفة",
 +      "delete": "حذف",
-+      "createTitle": "إضافة معاملة متكررة",
-+      "editTitle": "تعديل المعاملة المتكررة",
-+      "dialogDescription": "تُنشأ المعاملات تلقائياً، واحدة لكل تاريخ.",
-+      "scheduleLocked": "لا يمكن تغيير النوع والتكرار. احذفها وأضف واحدة جديدة.",
-+      "repeats": "تتكرر",
-+      "everyN": "كل كم",
-+      "startsOn": "تبدأ في",
-+      "endsOn": "تنتهي في (اختياري)",
-+      "endsOnHint": "اتركه فارغاً لتتكرر حتى توقفها.",
++      "deposit": "إضافة مال",
++      "createTitle": "هدف جديد",
++      "editTitle": "تعديل الهدف",
++      "dialogDescription": "الهدف حصّالة تتابعها. لا ينقل المال بين حساباتك.",
++      "name": "الاسم",
++      "namePlaceholder": "حاسوب، رحلة، صندوق طوارئ…",
++      "currency": "العملة",
++      "currencyLocked": "لا يمكن تغيير العملة بعد إنشاء الهدف.",
++      "target": "المبلغ المستهدف",
++      "deadline": "ادّخر قبل (اختياري)",
++      "deadlineHint": "مع تحديد تاريخ سترى كم تضع جانباً كل شهر.",
++      "cancel": "إلغاء",
 +      "save": "حفظ",
 +      "saving": "جارٍ الحفظ…",
-+      "create": "إضافة",
-+      "creating": "جارٍ الإضافة…",
-+      "cancel": "إلغاء",
-+      "toastCreated": "تمت إضافة المعاملة المتكررة.",
-+      "toastSaved": "تم حفظ التغييرات.",
-+      "toastPaused": "تم الإيقاف مؤقتاً.",
-+      "toastResumed": "تم الاستئناف. تُتجاوز التواريخ الفائتة.",
-+      "toastDeleted": "تم حذف المعاملة المتكررة.",
-+      "errorLoad": "تعذّر تحميل معاملاتك المتكررة.",
++      "create": "إنشاء الهدف",
++      "creating": "جارٍ الإنشاء…",
++      "toastSaved": "تم حفظ الهدف.",
++      "toastCreated": "تم إنشاء الهدف.",
++      "toastArchived": "تمت أرشفة الهدف.",
++      "toastRestored": "تمت استعادة الهدف.",
++      "toastDeleted": "تم حذف الهدف.",
++      "toastDeposited": "تمت إضافة المال.",
++      "toastWithdrawn": "تم سحب المال.",
++      "toastEntryRemoved": "تمت إزالة السجل.",
++      "errorLimit": "يمكنك امتلاك ما يصل إلى {max} هدفاً.",
 +      "errorSave": "تعذّر الحفظ. حاول مرة أخرى.",
-+      "errorArchived": "هذا الحساب أو الفئة مؤرشف. اختر آخر.",
-+      "errorDelete": "تعذّر الحذف. حاول مرة أخرى.",
-+      "errorEndBeforeStart": "لا يمكن أن يسبق تاريخ الانتهاء تاريخ البدء.",
-+      "errorInterval": "أدخل رقماً من 1 إلى {max}.",
-+      "deleteTitle": "حذف هذه المعاملة المتكررة؟",
-+      "deleteDescription": "لن تُنشأ معاملات جديدة. تبقى المعاملات التي أُنشئت سابقاً."
++      "errorLoad": "تعذّر تحميل أهدافك.",
++      "errorDelete": "تعذّر حذف الهدف. حاول مرة أخرى.",
++      "errorTooMuch": "لا يمكنك سحب أكثر مما تم ادخاره.",
++      "errorRemoveEntry": "إزالة هذا الإيداع ستجعل المدّخر أقل من الصفر.",
++      "depositTitle": "إضافة مال إلى {name}",
++      "depositDescription": "سجّل المال الذي وضعته جانباً لهذا الهدف.",
++      "withdrawTitle": "السحب من {name}",
++      "withdrawDescription": "سجّل المال الذي أخذته من هذا الهدف.",
++      "amount": "المبلغ",
++      "date": "التاريخ",
++      "note": "ملاحظة (اختياري)",
++      "availableToWithdraw": "المدّخر حتى الآن: {amount}",
++      "historyTitle": "{name}: السجل",
++      "historyDescription": "كل إيداع وسحب، من الأحدث إلى الأقدم.",
++      "historyEmpty": "لا شيء مسجّل بعد.",
++      "kindDeposit": "إيداع",
++      "kindWithdrawal": "سحب",
++      "removeContribution": "إزالة هذا السجل",
++      "deleteTitle": "حذف «{name}»؟",
++      "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك."
      }
    }
  }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 31d64e8..328067b 100644
+index 328067b..3d8d711 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -152,7 +152,8 @@
-     "budgets": "Budgets",
-     "goals": "Goals",
-     "reports": "Reports",
--    "tools": "Tools"
-+    "tools": "Tools",
-+    "recurring": "Recurring"
-   },
-   "Shell": {
-     "mainDashboard": "Main dashboard",
-@@ -508,6 +509,65 @@
-       "recentTitle": "Recent",
-       "seeAll": "See all",
-       "recentEmpty": "No transactions yet. Use the + button to add one."
+@@ -568,6 +568,74 @@
+       "errorInterval": "Enter a number from 1 to {max}.",
+       "deleteTitle": "Delete this recurring transaction?",
+       "deleteDescription": "No new transactions will be created. The ones already created stay."
 +    },
-+    "recurring": {
-+      "description": "Rent, salary, subscriptions: set it once and the transactions are created for you on the right day.",
-+      "add": "Add recurring",
-+      "emptyTitle": "Nothing recurring yet",
-+      "emptyDescription": "Add rent, a salary or a subscription and it will be recorded automatically.",
-+      "needAccount": "Add an account first, then you can set up recurring transactions.",
-+      "groups": {
-+        "active": "Active",
-+        "paused": "Paused",
-+        "ended": "Ended"
-+      },
-+      "every": {
-+        "weekly": "{interval, plural, one {Every week} other {Every # weeks}}",
-+        "monthly": "{interval, plural, one {Every month} other {Every # months}}",
-+        "yearly": "{interval, plural, one {Every year} other {Every # years}}"
-+      },
-+      "units": {
-+        "weekly": "Weeks",
-+        "monthly": "Months",
-+        "yearly": "Years"
-+      },
-+      "next": "Next: {date}",
-+      "statusPaused": "Paused",
-+      "statusEnded": "Ended",
-+      "startedOn": "Started {date}",
-+      "onHold": "On hold: its account or category is archived. Restore it to continue.",
++    "goals": {
++      "description": "Save towards something specific: a laptop, a trip, an emergency fund. Add money as you set it aside and watch the ring fill.",
++      "add": "New goal",
++      "emptyTitle": "No goals yet",
++      "emptyDescription": "Pick something you're saving for, set a target and (optionally) a date.",
++      "archivedTitle": "Archived",
++      "ringLabel": "{percent}% saved",
++      "savedOf": "{saved} of {target}",
++      "reached": "Goal reached",
++      "toGo": "{amount} to go",
++      "by": "By {date}",
++      "overdue": "Was due {date}",
++      "perMonth": "{amount} a month",
++      "archived": "Archived",
 +      "actionsFor": "Actions for {name}",
++      "withdraw": "Withdraw",
++      "history": "History",
 +      "edit": "Edit",
-+      "pause": "Pause",
-+      "resume": "Resume",
++      "restore": "Restore",
++      "archive": "Archive",
 +      "delete": "Delete",
-+      "createTitle": "Add recurring transaction",
-+      "editTitle": "Edit recurring transaction",
-+      "dialogDescription": "Transactions are created automatically, one for each date.",
-+      "scheduleLocked": "The type and schedule can't be changed. Delete this and add a new one instead.",
-+      "repeats": "Repeats",
-+      "everyN": "Every how many",
-+      "startsOn": "Starts on",
-+      "endsOn": "Ends on (optional)",
-+      "endsOnHint": "Leave empty to repeat until you stop it.",
++      "deposit": "Add money",
++      "createTitle": "New goal",
++      "editTitle": "Edit goal",
++      "dialogDescription": "A goal is a pot you keep track of. It doesn't move money between your accounts.",
++      "name": "Name",
++      "namePlaceholder": "Laptop, trip, emergency fund…",
++      "currency": "Currency",
++      "currencyLocked": "The currency can't be changed once the goal is created.",
++      "target": "Target",
++      "deadline": "Save by (optional)",
++      "deadlineHint": "With a date, you'll see how much to put aside each month.",
++      "cancel": "Cancel",
 +      "save": "Save",
 +      "saving": "Saving…",
-+      "create": "Add",
-+      "creating": "Adding…",
-+      "cancel": "Cancel",
-+      "toastCreated": "Recurring transaction added.",
-+      "toastSaved": "Changes saved.",
-+      "toastPaused": "Paused.",
-+      "toastResumed": "Resumed. Missed dates are skipped.",
-+      "toastDeleted": "Recurring transaction deleted.",
-+      "errorLoad": "Couldn't load your recurring transactions.",
++      "create": "Create goal",
++      "creating": "Creating…",
++      "toastSaved": "Goal saved.",
++      "toastCreated": "Goal created.",
++      "toastArchived": "Goal archived.",
++      "toastRestored": "Goal restored.",
++      "toastDeleted": "Goal deleted.",
++      "toastDeposited": "Money added.",
++      "toastWithdrawn": "Money withdrawn.",
++      "toastEntryRemoved": "Entry removed.",
++      "errorLimit": "You can have up to {max} goals.",
 +      "errorSave": "Couldn't save. Try again.",
-+      "errorArchived": "That account or category is archived. Choose another.",
-+      "errorDelete": "Couldn't delete. Try again.",
-+      "errorEndBeforeStart": "The end date can't be before the start date.",
-+      "errorInterval": "Enter a number from 1 to {max}.",
-+      "deleteTitle": "Delete this recurring transaction?",
-+      "deleteDescription": "No new transactions will be created. The ones already created stay."
++      "errorLoad": "Couldn't load your goals.",
++      "errorDelete": "Couldn't delete the goal. Try again.",
++      "errorTooMuch": "You can only withdraw what is saved.",
++      "errorRemoveEntry": "Removing this deposit would leave less than zero saved.",
++      "depositTitle": "Add money to {name}",
++      "depositDescription": "Record money you set aside for this goal.",
++      "withdrawTitle": "Withdraw from {name}",
++      "withdrawDescription": "Record money you took out of this goal.",
++      "amount": "Amount",
++      "date": "Date",
++      "note": "Note (optional)",
++      "availableToWithdraw": "Saved so far: {amount}",
++      "historyTitle": "{name}: history",
++      "historyDescription": "Every deposit and withdrawal, newest first.",
++      "historyEmpty": "Nothing recorded yet.",
++      "kindDeposit": "Deposit",
++      "kindWithdrawal": "Withdrawal",
++      "removeContribution": "Remove this entry",
++      "deleteTitle": "Delete “{name}”?",
++      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
      }
    }
  }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index 23c2e0e..3dfbd48 100644
+index 3dfbd48..1bc072d 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -152,7 +152,8 @@
-     "budgets": "Budgets",
-     "goals": "Objectifs",
-     "reports": "Rapports",
--    "tools": "Outils"
-+    "tools": "Outils",
-+    "recurring": "Récurrentes"
-   },
-   "Shell": {
-     "mainDashboard": "Tableau de bord principal",
-@@ -508,6 +509,65 @@
-       "recentTitle": "Récent",
-       "seeAll": "Tout voir",
-       "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
+@@ -568,6 +568,74 @@
+       "errorInterval": "Saisissez un nombre de 1 à {max}.",
+       "deleteTitle": "Supprimer cette transaction récurrente ?",
+       "deleteDescription": "Plus aucune transaction ne sera créée. Celles déjà créées restent."
 +    },
-+    "recurring": {
-+      "description": "Loyer, salaire, abonnements : configurez-le une fois et les transactions sont créées pour vous au bon jour.",
-+      "add": "Ajouter une récurrence",
-+      "emptyTitle": "Rien de récurrent pour l'instant",
-+      "emptyDescription": "Ajoutez un loyer, un salaire ou un abonnement et il sera enregistré automatiquement.",
-+      "needAccount": "Ajoutez d'abord un compte, puis vous pourrez créer des transactions récurrentes.",
-+      "groups": {
-+        "active": "Actives",
-+        "paused": "En pause",
-+        "ended": "Terminées"
-+      },
-+      "every": {
-+        "weekly": "{interval, plural, one {Chaque semaine} other {Toutes les # semaines}}",
-+        "monthly": "{interval, plural, one {Chaque mois} other {Tous les # mois}}",
-+        "yearly": "{interval, plural, one {Chaque année} other {Tous les # ans}}"
-+      },
-+      "units": {
-+        "weekly": "Semaines",
-+        "monthly": "Mois",
-+        "yearly": "Années"
-+      },
-+      "next": "Prochaine : {date}",
-+      "statusPaused": "En pause",
-+      "statusEnded": "Terminée",
-+      "startedOn": "Commencée le {date}",
-+      "onHold": "En attente : son compte ou sa catégorie est archivé. Restaurez-le pour continuer.",
++    "goals": {
++      "description": "Épargnez pour quelque chose de précis : un ordinateur, un voyage, un fonds d'urgence. Ajoutez de l'argent au fil de l'eau et regardez l'anneau se remplir.",
++      "add": "Nouvel objectif",
++      "emptyTitle": "Aucun objectif pour l'instant",
++      "emptyDescription": "Choisissez ce pour quoi vous épargnez, fixez un montant et (facultatif) une date.",
++      "archivedTitle": "Archivés",
++      "ringLabel": "{percent} % épargné",
++      "savedOf": "{saved} sur {target}",
++      "reached": "Objectif atteint",
++      "toGo": "Encore {amount}",
++      "by": "Avant le {date}",
++      "overdue": "Était prévu le {date}",
++      "perMonth": "{amount} par mois",
++      "archived": "Archivé",
 +      "actionsFor": "Actions pour {name}",
++      "withdraw": "Retirer",
++      "history": "Historique",
 +      "edit": "Modifier",
-+      "pause": "Mettre en pause",
-+      "resume": "Reprendre",
++      "restore": "Restaurer",
++      "archive": "Archiver",
 +      "delete": "Supprimer",
-+      "createTitle": "Ajouter une transaction récurrente",
-+      "editTitle": "Modifier la transaction récurrente",
-+      "dialogDescription": "Les transactions sont créées automatiquement, une par date.",
-+      "scheduleLocked": "Le type et la fréquence ne peuvent pas être modifiés. Supprimez celle-ci et ajoutez-en une nouvelle.",
-+      "repeats": "Se répète",
-+      "everyN": "Tous les combien",
-+      "startsOn": "Commence le",
-+      "endsOn": "Se termine le (facultatif)",
-+      "endsOnHint": "Laissez vide pour répéter jusqu'à ce que vous l'arrêtiez.",
++      "deposit": "Ajouter de l'argent",
++      "createTitle": "Nouvel objectif",
++      "editTitle": "Modifier l'objectif",
++      "dialogDescription": "Un objectif est une cagnotte que vous suivez. Il ne déplace pas d'argent entre vos comptes.",
++      "name": "Nom",
++      "namePlaceholder": "Ordinateur, voyage, fonds d'urgence…",
++      "currency": "Devise",
++      "currencyLocked": "La devise ne peut plus être modifiée une fois l'objectif créé.",
++      "target": "Montant visé",
++      "deadline": "À atteindre avant le (facultatif)",
++      "deadlineHint": "Avec une date, vous verrez combien mettre de côté chaque mois.",
++      "cancel": "Annuler",
 +      "save": "Enregistrer",
 +      "saving": "Enregistrement…",
-+      "create": "Ajouter",
-+      "creating": "Ajout…",
-+      "cancel": "Annuler",
-+      "toastCreated": "Transaction récurrente ajoutée.",
-+      "toastSaved": "Modifications enregistrées.",
-+      "toastPaused": "Mise en pause.",
-+      "toastResumed": "Reprise. Les dates manquées sont ignorées.",
-+      "toastDeleted": "Transaction récurrente supprimée.",
-+      "errorLoad": "Impossible de charger vos transactions récurrentes.",
++      "create": "Créer l'objectif",
++      "creating": "Création…",
++      "toastSaved": "Objectif enregistré.",
++      "toastCreated": "Objectif créé.",
++      "toastArchived": "Objectif archivé.",
++      "toastRestored": "Objectif restauré.",
++      "toastDeleted": "Objectif supprimé.",
++      "toastDeposited": "Argent ajouté.",
++      "toastWithdrawn": "Argent retiré.",
++      "toastEntryRemoved": "Entrée supprimée.",
++      "errorLimit": "Vous pouvez avoir jusqu'à {max} objectifs.",
 +      "errorSave": "Impossible d'enregistrer. Réessayez.",
-+      "errorArchived": "Ce compte ou cette catégorie est archivé. Choisissez-en un autre.",
-+      "errorDelete": "Impossible de supprimer. Réessayez.",
-+      "errorEndBeforeStart": "La date de fin ne peut pas précéder la date de début.",
-+      "errorInterval": "Saisissez un nombre de 1 à {max}.",
-+      "deleteTitle": "Supprimer cette transaction récurrente ?",
-+      "deleteDescription": "Plus aucune transaction ne sera créée. Celles déjà créées restent."
++      "errorLoad": "Impossible de charger vos objectifs.",
++      "errorDelete": "Impossible de supprimer l'objectif. Réessayez.",
++      "errorTooMuch": "Vous ne pouvez retirer que ce qui est épargné.",
++      "errorRemoveEntry": "Supprimer ce dépôt laisserait moins de zéro d'épargné.",
++      "depositTitle": "Ajouter de l'argent à {name}",
++      "depositDescription": "Enregistrez l'argent mis de côté pour cet objectif.",
++      "withdrawTitle": "Retirer de {name}",
++      "withdrawDescription": "Enregistrez l'argent retiré de cet objectif.",
++      "amount": "Montant",
++      "date": "Date",
++      "note": "Note (facultatif)",
++      "availableToWithdraw": "Épargné jusqu'ici : {amount}",
++      "historyTitle": "{name} : historique",
++      "historyDescription": "Chaque dépôt et retrait, du plus récent au plus ancien.",
++      "historyEmpty": "Rien d'enregistré pour l'instant.",
++      "kindDeposit": "Dépôt",
++      "kindWithdrawal": "Retrait",
++      "removeContribution": "Supprimer cette entrée",
++      "deleteTitle": "Supprimer « {name} » ?",
++      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
      }
    }
  }
-diff --git a/apps/web/src/app/[locale]/(app)/money/recurring/page.tsx b/apps/web/src/app/[locale]/(app)/money/recurring/page.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/money/goals/page.tsx b/apps/web/src/app/[locale]/(app)/money/goals/page.tsx
 new file mode 100644
-index 0000000..f429d1f
+index 0000000..5bda737
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/money/recurring/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/money/goals/page.tsx
 @@ -0,0 +1,5 @@
-+import { RecurringView } from "@/features/money/recurring/recurring-view";
++import { GoalsView } from "@/features/money/goals/goals-view";
 +
-+export default function RecurringPage() {
-+  return <RecurringView />;
++export default function GoalsPage() {
++  return <GoalsView />;
 +}
-diff --git a/apps/web/src/features/money/dashboard/dashboard-view.tsx b/apps/web/src/features/money/dashboard/dashboard-view.tsx
-index 96f41d4..0002778 100644
---- a/apps/web/src/features/money/dashboard/dashboard-view.tsx
-+++ b/apps/web/src/features/money/dashboard/dashboard-view.tsx
-@@ -3,11 +3,12 @@
- import { sumByCurrency } from "@lifeos/shared";
- import { ArrowRight, Wallet } from "lucide-react";
- import { useLocale, useTranslations } from "next-intl";
--import { useMemo } from "react";
-+import { useEffect, useMemo } from "react";
- import { Button } from "@/components/ui/button";
- import { useAccounts } from "@/features/money/accounts/use-accounts";
- import { useBudgets } from "@/features/money/budgets/use-budgets";
- import { useCategories } from "@/features/money/categories/use-categories";
-+import { useRunDueRecurring } from "@/features/money/recurring/use-recurring";
- import { Amount } from "@/features/money/shared/amount";
- import {
-   currentPeriod,
-@@ -71,6 +72,10 @@ export function DashboardView() {
-   const budgets = useBudgets(month);
-   const recent = useRecentTransactions(5);
- 
-+  // Create recurring transactions that came due since the last visit.
-+  const { mutate: runDue } = useRunDueRecurring();
-+  useEffect(() => runDue(), [runDue]);
-+
-   const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
-   const active = useMemo(() => accounts.filter((a) => a.archivedAt === null), [accounts]);
-   const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
-diff --git a/apps/web/src/features/money/recurring/delete-recurring-dialog.tsx b/apps/web/src/features/money/recurring/delete-recurring-dialog.tsx
+diff --git a/apps/web/src/features/money/goals/contribution-dialog.tsx b/apps/web/src/features/money/goals/contribution-dialog.tsx
 new file mode 100644
-index 0000000..b719a69
+index 0000000..b07396a
 --- /dev/null
-+++ b/apps/web/src/features/money/recurring/delete-recurring-dialog.tsx
-@@ -0,0 +1,60 @@
++++ b/apps/web/src/features/money/goals/contribution-dialog.tsx
+@@ -0,0 +1,162 @@
 +"use client";
 +
-+import type { Recurring } from "@lifeos/shared";
++import { parseAmount, type ContributionKind, type Goal } from "@lifeos/shared";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { useFormatAmount } from "@/features/money/shared/amount";
++import { localDay } from "@/features/money/transactions/transaction-helpers";
++import { ApiRequestError } from "@/lib/api";
++import { useAddContribution } from "./use-goals";
++
++/** Adds money to a goal, or takes some out. A goal is a pot you track, not a bank account. */
++export function ContributionDialog({
++  goal,
++  kind,
++  onOpenChange,
++}: {
++  goal: Goal | null;
++  kind: ContributionKind;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Money.goals");
++  return (
++    <Dialog open={!!goal} onOpenChange={onOpenChange}>
++      {goal && (
++        <DialogContent data-tool="money" className="sm:max-w-md">
++          <DialogHeader>
++            <DialogTitle className="text-xl font-extrabold">
++              {t(kind === "deposit" ? "depositTitle" : "withdrawTitle", { name: goal.name })}
++            </DialogTitle>
++            <DialogDescription>
++              {t(kind === "deposit" ? "depositDescription" : "withdrawDescription")}
++            </DialogDescription>
++          </DialogHeader>
++          <ContributionForm goal={goal} kind={kind} onDone={() => onOpenChange(false)} />
++        </DialogContent>
++      )}
++    </Dialog>
++  );
++}
++
++function ContributionForm({
++  goal,
++  kind,
++  onDone,
++}: {
++  goal: Goal;
++  kind: ContributionKind;
++  onDone: () => void;
++}) {
++  const t = useTranslations("Money.goals");
++  const tv = useTranslations("Validation");
++  const format = useFormatAmount();
++  const add = useAddContribution();
++
++  const [amount, setAmount] = useState("");
++  const [date, setDate] = useState(localDay());
++  const [note, setNote] = useState("");
++  const [error, setError] = useState<"amount" | "tooMuch" | "date" | null>(null);
++
++  function submit(event: React.FormEvent) {
++    event.preventDefault();
++    const minor = parseAmount(amount.trim(), goal.currency);
++    if (minor === null || minor === "0") return setError("amount");
++    if (kind === "withdrawal" && BigInt(minor) > BigInt(goal.saved)) return setError("tooMuch");
++    if (!date) return setError("date");
++    setError(null);
++
++    add.mutate(
++      {
++        goalId: goal.id,
++        input: { kind, amount: minor, date, note: note.trim() || undefined },
++      },
++      {
++        onSuccess: () => {
++          toast.success(t(kind === "deposit" ? "toastDeposited" : "toastWithdrawn"));
++          onDone();
++        },
++        onError: (e) =>
++          toast.error(
++            e instanceof ApiRequestError && e.status === 409 ? t("errorTooMuch") : t("errorSave"),
++          ),
++      },
++    );
++  }
++
++  return (
++    <form noValidate className="grid gap-5" onSubmit={submit}>
++      <div className="grid gap-2">
++        <Label htmlFor="contribution-amount">
++          {t("amount")}
++          <bdi dir="ltr"> ({goal.currency})</bdi>
++        </Label>
++        <Input
++          id="contribution-amount"
++          dir="ltr"
++          inputMode="decimal"
++          autoComplete="off"
++          autoFocus
++          placeholder="0.00"
++          value={amount}
++          onChange={(e) => setAmount(e.target.value)}
++          aria-invalid={error === "amount" || error === "tooMuch"}
++        />
++        {kind === "withdrawal" && (
++          <p className="text-sm text-muted-foreground">
++            {t("availableToWithdraw", { amount: format(goal.saved, goal.currency) })}
++          </p>
++        )}
++        {(error === "amount" || error === "tooMuch") && (
++          <p role="alert" className="text-sm text-destructive">
++            {error === "amount" ? tv("amount") : t("errorTooMuch")}
++          </p>
++        )}
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="contribution-date">{t("date")}</Label>
++        <Input
++          id="contribution-date"
++          type="date"
++          dir="ltr"
++          value={date}
++          onChange={(e) => setDate(e.target.value)}
++          aria-invalid={error === "date"}
++        />
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="contribution-note">{t("note")}</Label>
++        <Input
++          id="contribution-note"
++          dir="auto"
++          autoComplete="off"
++          maxLength={200}
++          value={note}
++          onChange={(e) => setNote(e.target.value)}
++        />
++      </div>
++
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {t("cancel")}
++        </Button>
++        <Button type="submit" disabled={add.isPending}>
++          {kind === "deposit" ? t("deposit") : t("withdraw")}
++        </Button>
++      </DialogFooter>
++    </form>
++  );
++}
+diff --git a/apps/web/src/features/money/goals/delete-goal-dialog.tsx b/apps/web/src/features/money/goals/delete-goal-dialog.tsx
+new file mode 100644
+index 0000000..b2db214
+--- /dev/null
++++ b/apps/web/src/features/money/goals/delete-goal-dialog.tsx
+@@ -0,0 +1,61 @@
++"use client";
++
++import type { Goal } from "@lifeos/shared";
 +import { useTranslations } from "next-intl";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
@@ -1389,25 +1295,26 @@ index 0000000..b719a69
 +  DialogHeader,
 +  DialogTitle,
 +} from "@/components/ui/dialog";
-+import { useDeleteRecurring } from "./use-recurring";
++import { useDeleteGoal } from "./use-goals";
 +
-+/** Stops the rule. Transactions it already created are kept. */
-+export function DeleteRecurringDialog({
-+  rule,
++export function DeleteGoalDialog({
++  goal,
 +  onOpenChange,
 +}: {
-+  rule: Recurring | null;
++  goal: Goal | null;
 +  onOpenChange: (open: boolean) => void;
 +}) {
-+  const t = useTranslations("Money.recurring");
-+  const remove = useDeleteRecurring();
++  const t = useTranslations("Money.goals");
++  const remove = useDeleteGoal();
 +
 +  return (
-+    <Dialog open={!!rule} onOpenChange={onOpenChange}>
-+      {rule && (
++    <Dialog open={!!goal} onOpenChange={onOpenChange}>
++      {goal && (
 +        <DialogContent data-tool="money" className="sm:max-w-md">
 +          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold">{t("deleteTitle")}</DialogTitle>
++            <DialogTitle className="text-xl font-extrabold">
++              {t("deleteTitle", { name: goal.name })}
++            </DialogTitle>
 +            <DialogDescription>{t("deleteDescription")}</DialogDescription>
 +          </DialogHeader>
 +          <DialogFooter>
@@ -1418,7 +1325,7 @@ index 0000000..b719a69
 +              variant="destructive"
 +              disabled={remove.isPending}
 +              onClick={() =>
-+                remove.mutate(rule.id, {
++                remove.mutate(goal.id, {
 +                  onSuccess: () => {
 +                    toast.success(t("toastDeleted"));
 +                    onOpenChange(false);
@@ -1435,26 +1342,184 @@ index 0000000..b719a69
 +    </Dialog>
 +  );
 +}
-diff --git a/apps/web/src/features/money/recurring/recurring-dialog.tsx b/apps/web/src/features/money/recurring/recurring-dialog.tsx
+diff --git a/apps/web/src/features/money/goals/goal-card.tsx b/apps/web/src/features/money/goals/goal-card.tsx
 new file mode 100644
-index 0000000..41b3085
+index 0000000..b12ed29
 --- /dev/null
-+++ b/apps/web/src/features/money/recurring/recurring-dialog.tsx
-@@ -0,0 +1,395 @@
++++ b/apps/web/src/features/money/goals/goal-card.tsx
+@@ -0,0 +1,158 @@
++"use client";
++
++import { goalProgress, monthlyNeeded, type Goal } from "@lifeos/shared";
++import {
++  Archive,
++  ArchiveRestore,
++  CircleCheck,
++  EllipsisVertical,
++  History,
++  Minus,
++  Pencil,
++  Plus,
++  Trash2,
++} from "lucide-react";
++import { useLocale, useTranslations } from "next-intl";
++import { Button } from "@/components/ui/button";
++import {
++  DropdownMenu,
++  DropdownMenuContent,
++  DropdownMenuItem,
++  DropdownMenuSeparator,
++  DropdownMenuTrigger,
++} from "@/components/ui/dropdown-menu";
++import { CategoryBadge } from "@/features/money/categories/category-badge";
++import { useFormatAmount } from "@/features/money/shared/amount";
++import { ProgressRing } from "@/features/money/shared/progress-ring";
++import { dayLabel } from "@/features/money/transactions/period";
++import { localDay } from "@/features/money/transactions/transaction-helpers";
++import { cn } from "@/lib/utils";
++
++export function GoalCard({
++  goal,
++  onDeposit,
++  onWithdraw,
++  onHistory,
++  onEdit,
++  onToggleArchive,
++  onDelete,
++}: {
++  goal: Goal;
++  onDeposit: () => void;
++  onWithdraw: () => void;
++  onHistory: () => void;
++  onEdit: () => void;
++  onToggleArchive: () => void;
++  onDelete: () => void;
++}) {
++  const t = useTranslations("Money.goals");
++  const format = useFormatAmount();
++  const locale = useLocale();
++
++  const archived = goal.archivedAt !== null;
++  const { percent, reached } = goalProgress(goal.saved, goal.targetAmount);
++  const left = (BigInt(goal.targetAmount) - BigInt(goal.saved)).toString();
++  const perMonth = monthlyNeeded(goal.saved, goal.targetAmount, goal.deadline, localDay());
++  const overdue = !reached && goal.deadline !== null && goal.deadline < localDay();
++
++  return (
++    <article
++      className={cn(
++        "grid gap-4 rounded-3xl border-2 border-border bg-card p-5",
++        archived && "opacity-75",
++      )}
++    >
++      <div className="flex items-start gap-4">
++        <ProgressRing percent={percent} tone="ok" label={t("ringLabel", { percent })} size={84}>
++          {percent}%
++        </ProgressRing>
++
++        <div className="grid min-w-0 flex-1 gap-1">
++          <div className="flex items-center gap-2">
++            <CategoryBadge icon={goal.icon} color={goal.color} className="size-8 rounded-lg" />
++            <h3 dir="auto" className="truncate text-lg font-extrabold">
++              {goal.name}
++            </h3>
++          </div>
++          <p className="text-sm text-muted-foreground">
++            {t("savedOf", {
++              saved: format(goal.saved, goal.currency),
++              target: format(goal.targetAmount, goal.currency),
++            })}
++          </p>
++          {reached ? (
++            <p className="flex items-center gap-1.5 text-sm font-bold text-money">
++              <CircleCheck aria-hidden className="size-4" />
++              {t("reached")}
++            </p>
++          ) : (
++            <p className="text-sm font-bold">
++              {t("toGo", { amount: format(left, goal.currency) })}
++            </p>
++          )}
++          {goal.deadline && (
++            <p
++              className={cn(
++                "text-sm",
++                overdue ? "font-bold text-warning" : "text-muted-foreground",
++              )}
++            >
++              {overdue
++                ? t("overdue", { date: dayLabel(goal.deadline, locale) })
++                : t("by", { date: dayLabel(goal.deadline, locale) })}
++              {perMonth && ` · ${t("perMonth", { amount: format(perMonth, goal.currency) })}`}
++            </p>
++          )}
++          {archived && <p className="text-sm font-bold text-muted-foreground">{t("archived")}</p>}
++        </div>
++
++        <DropdownMenu>
++          <DropdownMenuTrigger asChild>
++            <Button
++              variant="ghost"
++              size="icon-sm"
++              aria-label={t("actionsFor", { name: goal.name })}
++            >
++              <EllipsisVertical aria-hidden />
++            </Button>
++          </DropdownMenuTrigger>
++          <DropdownMenuContent align="end">
++            {!archived && BigInt(goal.saved) > BigInt(0) && (
++              <DropdownMenuItem onSelect={onWithdraw}>
++                <Minus aria-hidden />
++                {t("withdraw")}
++              </DropdownMenuItem>
++            )}
++            <DropdownMenuItem onSelect={onHistory}>
++              <History aria-hidden />
++              {t("history")}
++            </DropdownMenuItem>
++            <DropdownMenuItem onSelect={onEdit}>
++              <Pencil aria-hidden />
++              {t("edit")}
++            </DropdownMenuItem>
++            <DropdownMenuItem onSelect={onToggleArchive}>
++              {archived ? <ArchiveRestore aria-hidden /> : <Archive aria-hidden />}
++              {archived ? t("restore") : t("archive")}
++            </DropdownMenuItem>
++            <DropdownMenuSeparator />
++            <DropdownMenuItem
++              onSelect={onDelete}
++              className="text-destructive focus:text-destructive"
++            >
++              <Trash2 aria-hidden />
++              {t("delete")}
++            </DropdownMenuItem>
++          </DropdownMenuContent>
++        </DropdownMenu>
++      </div>
++
++      {!archived && (
++        <Button onClick={onDeposit} className="justify-self-start">
++          <Plus aria-hidden />
++          {t("deposit")}
++        </Button>
++      )}
++    </article>
++  );
++}
+diff --git a/apps/web/src/features/money/goals/goal-dialog.tsx b/apps/web/src/features/money/goals/goal-dialog.tsx
+new file mode 100644
+index 0000000..9291616
+--- /dev/null
++++ b/apps/web/src/features/money/goals/goal-dialog.tsx
+@@ -0,0 +1,225 @@
 +"use client";
 +
 +import {
-+  MAX_RECURRENCE_INTERVAL,
-+  RECURRENCE_FREQUENCIES,
-+  TRANSACTION_TYPES,
++  MAX_GOALS_PER_USER,
 +  minorToInput,
 +  parseAmount,
-+  type Account,
-+  type Category,
-+  type CreateRecurringInput,
-+  type Recurring,
-+  type RecurrenceFrequency,
-+  type TransactionType,
++  type CategoryColor,
++  type Goal,
 +} from "@lifeos/shared";
 +import { useLocale, useTranslations } from "next-intl";
 +import { useState } from "react";
@@ -1471,44 +1536,37 @@ index 0000000..41b3085
 +import { Input } from "@/components/ui/input";
 +import { Label } from "@/components/ui/label";
 +import { OptionSelect } from "@/components/ui/select";
-+import { AccountSelect } from "@/features/money/accounts/account-select";
-+import { CategoryBadge } from "@/features/money/categories/category-badge";
-+import { useCategoryName } from "@/features/money/categories/use-categories";
-+import { dayLabel } from "@/features/money/transactions/period";
-+import { localDay } from "@/features/money/transactions/transaction-helpers";
 +import { ApiRequestError } from "@/lib/api";
-+import { cn } from "@/lib/utils";
-+import { useCreateRecurring, useUpdateRecurring } from "./use-recurring";
++import { CURRENCIES } from "@/lib/currencies";
++import { StylePicker } from "./style-picker";
++import { useCreateGoal, useUpdateGoal } from "./use-goals";
 +
-+export function RecurringDialog({
++export function GoalDialog({
 +  open,
-+  rule,
-+  accounts,
-+  categories,
++  goal,
++  defaultCurrency,
 +  onOpenChange,
 +}: {
 +  open: boolean;
 +  /** Present when editing, absent when adding. */
-+  rule?: Recurring;
-+  accounts: Account[];
-+  categories: Category[];
++  goal?: Goal;
++  defaultCurrency: string;
 +  onOpenChange: (open: boolean) => void;
 +}) {
-+  const t = useTranslations("Money.recurring");
++  const t = useTranslations("Money.goals");
 +  return (
 +    <Dialog open={open} onOpenChange={onOpenChange}>
 +      {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
 +      <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
 +        <DialogHeader>
 +          <DialogTitle className="text-xl font-extrabold">
-+            {rule ? t("editTitle") : t("createTitle")}
++            {goal ? t("editTitle") : t("createTitle")}
 +          </DialogTitle>
 +          <DialogDescription>{t("dialogDescription")}</DialogDescription>
 +        </DialogHeader>
-+        <RecurringForm
-+          rule={rule}
-+          accounts={accounts}
-+          categories={categories}
++        <GoalForm
++          goal={goal}
++          defaultCurrency={defaultCurrency}
 +          onDone={() => onOpenChange(false)}
 +        />
 +      </DialogContent>
@@ -1516,543 +1574,239 @@ index 0000000..41b3085
 +  );
 +}
 +
-+function RecurringForm({
-+  rule,
-+  accounts,
-+  categories,
++function GoalForm({
++  goal,
++  defaultCurrency,
 +  onDone,
 +}: {
-+  rule?: Recurring;
-+  accounts: Account[];
-+  categories: Category[];
++  goal?: Goal;
++  defaultCurrency: string;
 +  onDone: () => void;
 +}) {
-+  const t = useTranslations("Money.recurring");
-+  const tt = useTranslations("Money.transactions");
++  const t = useTranslations("Money.goals");
 +  const tv = useTranslations("Validation");
 +  const locale = useLocale();
-+  const nameOf = useCategoryName();
-+  const create = useCreateRecurring();
-+  const update = useUpdateRecurring();
++  const create = useCreateGoal();
++  const update = useUpdateGoal();
 +  const pending = create.isPending || update.isPending;
 +
-+  // An existing rule keeps an account or category that was archived since.
-+  const usableAccounts = accounts.filter(
-+    (a) => a.archivedAt === null || a.id === rule?.accountId || a.id === rule?.toAccountId,
-+  );
++  const [name, setName] = useState(goal?.name ?? "");
++  const [currency, setCurrency] = useState(goal?.currency ?? defaultCurrency);
++  const [target, setTarget] = useState(goal ? minorToInput(goal.targetAmount, goal.currency) : "");
++  const [deadline, setDeadline] = useState(goal?.deadline ?? "");
++  const [icon, setIcon] = useState(goal?.icon ?? "wallet");
++  const [color, setColor] = useState<CategoryColor>(goal?.color ?? "teal");
++  const [errors, setErrors] = useState<{ name?: boolean; target?: boolean }>({});
 +
-+  const [type, setType] = useState<TransactionType>(rule?.type ?? "expense");
-+  const [amount, setAmount] = useState(rule ? minorToInput(rule.amount, rule.currency) : "");
-+  const [accountId, setAccountId] = useState(rule?.accountId ?? usableAccounts[0]?.id ?? "");
-+  const [toAccountId, setToAccountId] = useState(rule?.toAccountId ?? "");
-+  const [categoryId, setCategoryId] = useState(rule?.categoryId ?? "");
-+  const [frequency, setFrequency] = useState<RecurrenceFrequency>(rule?.frequency ?? "monthly");
-+  const [interval, setInterval] = useState(String(rule?.interval ?? 1));
-+  const [startsOn, setStartsOn] = useState(rule?.startsOn ?? localDay());
-+  const [endsOn, setEndsOn] = useState(rule?.endsOn ?? "");
-+  const [note, setNote] = useState(rule?.note ?? "");
-+  const [errors, setErrors] = useState<Record<string, string>>({});
-+
-+  const account = accounts.find((a) => a.id === accountId);
-+  const isTransfer = type === "transfer";
-+  const toOptions = usableAccounts.filter(
-+    (a) => a.id !== accountId && a.currency === account?.currency,
-+  );
-+  const categoryOptions = categories.filter(
-+    (c) => c.kind === type && (c.archivedAt === null || c.id === rule?.categoryId),
-+  );
-+
-+  function chooseAccount(id: string) {
-+    setAccountId(id);
-+    // A transfer destination has to share the new source's currency.
-+    const next = accounts.find((a) => a.id === id);
-+    const target = accounts.find((a) => a.id === toAccountId);
-+    if (target && (target.id === id || target.currency !== next?.currency)) setToAccountId("");
-+  }
-+
-+  function chooseType(next: TransactionType) {
-+    setType(next);
-+    setCategoryId("");
-+    setToAccountId("");
-+  }
++  const currencyNames = new Intl.DisplayNames(locale, { type: "currency" });
 +
 +  function submit(event: React.FormEvent) {
 +    event.preventDefault();
-+    const found: Record<string, string> = {};
-+
-+    const minor = parseAmount(amount.trim(), account?.currency ?? "MAD");
-+    if (minor === null || minor === "0") found.amount = "amount";
-+    if (!accountId) found.accountId = "required";
-+    if (isTransfer && !toAccountId) found.toAccountId = "required";
-+    if (!isTransfer && !categoryId) found.categoryId = "required";
-+
-+    const count = Number(interval);
-+    if (!rule && (!Number.isInteger(count) || count < 1 || count > MAX_RECURRENCE_INTERVAL)) {
-+      found.interval = "interval";
-+    }
-+    if (!rule && !startsOn) found.startsOn = "required";
-+    if (endsOn && startsOn && endsOn < startsOn) found.endsOn = "endBeforeStart";
-+
++    const minor = parseAmount(target.trim(), currency);
++    const found = {
++      name: name.trim().length === 0,
++      target: minor === null || minor === "0",
++    };
 +    setErrors(found);
-+    if (Object.keys(found).length > 0 || minor === null) return;
++    if (found.name || found.target || minor === null) return;
 +
 +    const callbacks = {
 +      onSuccess: () => {
-+        toast.success(t(rule ? "toastSaved" : "toastCreated"));
++        toast.success(t(goal ? "toastSaved" : "toastCreated"));
 +        onDone();
 +      },
 +      onError: (error: Error) =>
 +        toast.error(
 +          error instanceof ApiRequestError && error.status === 409
-+            ? t("errorArchived")
++            ? t("errorLimit", { max: MAX_GOALS_PER_USER })
 +            : t("errorSave"),
 +        ),
 +    };
 +
-+    if (rule) {
++    if (goal) {
 +      update.mutate(
 +        {
-+          id: rule.id,
++          id: goal.id,
 +          input: {
-+            amount: minor,
-+            accountId,
-+            note: note.trim() || null,
-+            endsOn: endsOn || null,
-+            ...(isTransfer ? { toAccountId } : { categoryId }),
++            name: name.trim(),
++            icon,
++            color,
++            targetAmount: minor,
++            deadline: deadline || null,
 +          },
 +        },
 +        callbacks,
 +      );
-+      return;
++    } else {
++      create.mutate(
++        {
++          name: name.trim(),
++          icon,
++          color,
++          currency,
++          targetAmount: minor,
++          deadline: deadline || undefined,
++        },
++        callbacks,
++      );
 +    }
-+
-+    const schedule = {
-+      amount: minor,
-+      accountId,
-+      frequency,
-+      interval: count,
-+      startsOn,
-+      endsOn: endsOn || undefined,
-+      note: note.trim() || undefined,
-+    };
-+    const input: CreateRecurringInput =
-+      type === "transfer" ? { type, toAccountId, ...schedule } : { type, categoryId, ...schedule };
-+    create.mutate(input, callbacks);
 +  }
-+
-+  const error = (key: string) =>
-+    errors[key] ? (
-+      <p role="alert" className="text-sm text-destructive">
-+        {errors[key] === "endBeforeStart"
-+          ? t("errorEndBeforeStart")
-+          : errors[key] === "interval"
-+            ? t("errorInterval", { max: MAX_RECURRENCE_INTERVAL })
-+            : tv(errors[key] as "amount" | "required")}
-+      </p>
-+    ) : null;
 +
 +  return (
 +    <form noValidate className="grid gap-5" onSubmit={submit}>
-+      {rule ? (
-+        <p className="text-sm text-muted-foreground">
-+          <span className="font-bold text-foreground">{tt(`types.${rule.type}`)}</span>
-+          {" · "}
-+          {t(`every.${rule.frequency}`, { interval: rule.interval })}
-+          {" · "}
-+          {t("startedOn", { date: dayLabel(rule.startsOn, locale) })}
-+          <br />
-+          {t("scheduleLocked")}
-+        </p>
-+      ) : (
-+        <fieldset className="grid gap-2">
-+          <legend className="mb-2 text-sm font-bold">{tt("type")}</legend>
-+          <div className="grid grid-cols-3 gap-2">
-+            {TRANSACTION_TYPES.map((value) => (
-+              <button
-+                key={value}
-+                type="button"
-+                aria-pressed={type === value}
-+                onClick={() => chooseType(value)}
-+                className={cn(
-+                  "flex items-center justify-center rounded-xl border-2 border-border p-3 text-sm font-bold transition-colors",
-+                  type === value && "border-primary bg-primary/10 text-primary",
-+                )}
-+              >
-+                {tt(`types.${value}`)}
-+              </button>
-+            ))}
-+          </div>
-+        </fieldset>
-+      )}
++      <div className="grid gap-2">
++        <Label htmlFor="goal-name">{t("name")}</Label>
++        <Input
++          id="goal-name"
++          dir="auto"
++          autoFocus
++          autoComplete="off"
++          maxLength={60}
++          placeholder={t("namePlaceholder")}
++          value={name}
++          onChange={(e) => setName(e.target.value)}
++          aria-invalid={!!errors.name}
++        />
++        {errors.name && (
++          <p role="alert" className="text-sm text-destructive">
++            {tv("required")}
++          </p>
++        )}
++      </div>
 +
 +      <div className="grid gap-2">
-+        <Label htmlFor="rec-amount">
-+          {tt("amount")}
-+          {account && <bdi dir="ltr"> ({account.currency})</bdi>}
++        <Label htmlFor="goal-currency">{t("currency")}</Label>
++        <OptionSelect
++          id="goal-currency"
++          value={currency}
++          onValueChange={setCurrency}
++          disabled={!!goal}
++          options={CURRENCIES.map((c) => ({
++            value: c,
++            label: c,
++            description: currencyNames.of(c),
++          }))}
++        />
++        {goal && <p className="text-sm text-muted-foreground">{t("currencyLocked")}</p>}
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="goal-target">
++          {t("target")}
++          <bdi dir="ltr"> ({currency})</bdi>
 +        </Label>
 +        <Input
-+          id="rec-amount"
++          id="goal-target"
 +          dir="ltr"
 +          inputMode="decimal"
 +          autoComplete="off"
-+          autoFocus
 +          placeholder="0.00"
-+          value={amount}
-+          onChange={(e) => setAmount(e.target.value)}
-+          aria-invalid={!!errors.amount}
++          value={target}
++          onChange={(e) => setTarget(e.target.value)}
++          aria-invalid={!!errors.target}
 +        />
-+        {error("amount")}
++        {errors.target && (
++          <p role="alert" className="text-sm text-destructive">
++            {tv("amount")}
++          </p>
++        )}
 +      </div>
 +
 +      <div className="grid gap-2">
-+        <Label htmlFor="rec-account">{isTransfer ? tt("fromAccount") : tt("account")}</Label>
-+        <AccountSelect
-+          id="rec-account"
-+          accounts={usableAccounts}
-+          value={accountId}
-+          onValueChange={chooseAccount}
-+        />
-+      </div>
-+
-+      {isTransfer ? (
-+        <div className="grid gap-2">
-+          <Label htmlFor="rec-to">{tt("toAccount")}</Label>
-+          <AccountSelect
-+            id="rec-to"
-+            accounts={toOptions}
-+            value={toAccountId}
-+            placeholder={tt("chooseAccount")}
-+            invalid={!!errors.toAccountId}
-+            onValueChange={setToAccountId}
-+          />
-+          {toOptions.length === 0 && account && (
-+            <p className="text-sm text-muted-foreground">
-+              {tt("noMatchingAccount", { currency: account.currency })}
-+            </p>
-+          )}
-+          {error("toAccountId")}
-+        </div>
-+      ) : (
-+        <fieldset className="grid gap-2">
-+          <legend className="mb-2 text-sm font-bold">{tt("category")}</legend>
-+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-+            {categoryOptions.map((c) => (
-+              <button
-+                key={c.id}
-+                type="button"
-+                aria-pressed={categoryId === c.id}
-+                onClick={() => setCategoryId(c.id)}
-+                className={cn(
-+                  "flex items-center gap-2 rounded-xl border-2 border-border p-2 text-start text-sm font-bold transition-colors",
-+                  categoryId === c.id && "border-primary bg-primary/10",
-+                )}
-+              >
-+                <CategoryBadge icon={c.icon} color={c.color} className="size-8 rounded-xl" />
-+                <span dir="auto" className="min-w-0 truncate">
-+                  {nameOf(c)}
-+                </span>
-+              </button>
-+            ))}
-+          </div>
-+          {error("categoryId")}
-+        </fieldset>
-+      )}
-+
-+      {!rule && (
-+        <div className="grid gap-2">
-+          <Label htmlFor="rec-interval">{t("repeats")}</Label>
-+          <div className="grid grid-cols-[6rem_1fr] gap-2">
-+            <Input
-+              id="rec-interval"
-+              dir="ltr"
-+              inputMode="numeric"
-+              autoComplete="off"
-+              aria-label={t("everyN")}
-+              value={interval}
-+              onChange={(e) => setInterval(e.target.value.replace(/\D/g, "").slice(0, 2))}
-+              aria-invalid={!!errors.interval}
-+            />
-+            <OptionSelect
-+              id="rec-frequency"
-+              value={frequency}
-+              onValueChange={(v) => setFrequency(v as RecurrenceFrequency)}
-+              options={RECURRENCE_FREQUENCIES.map((f) => ({ value: f, label: t(`units.${f}`) }))}
-+            />
-+          </div>
-+          {error("interval")}
-+        </div>
-+      )}
-+
-+      {!rule && (
-+        <div className="grid gap-2">
-+          <Label htmlFor="rec-start">{t("startsOn")}</Label>
-+          <Input
-+            id="rec-start"
-+            type="date"
-+            dir="ltr"
-+            value={startsOn}
-+            onChange={(e) => setStartsOn(e.target.value)}
-+            aria-invalid={!!errors.startsOn}
-+          />
-+          {error("startsOn")}
-+        </div>
-+      )}
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="rec-end">{t("endsOn")}</Label>
++        <Label htmlFor="goal-deadline">{t("deadline")}</Label>
 +        <Input
-+          id="rec-end"
++          id="goal-deadline"
 +          type="date"
 +          dir="ltr"
-+          value={endsOn}
-+          onChange={(e) => setEndsOn(e.target.value)}
-+          aria-invalid={!!errors.endsOn}
++          value={deadline}
++          onChange={(e) => setDeadline(e.target.value)}
 +        />
-+        <p className="text-sm text-muted-foreground">{t("endsOnHint")}</p>
-+        {error("endsOn")}
++        <p className="text-sm text-muted-foreground">{t("deadlineHint")}</p>
 +      </div>
 +
-+      <div className="grid gap-2">
-+        <Label htmlFor="rec-note">{tt("note")}</Label>
-+        <Input
-+          id="rec-note"
-+          dir="auto"
-+          autoComplete="off"
-+          maxLength={200}
-+          placeholder={tt("notePlaceholder")}
-+          value={note}
-+          onChange={(e) => setNote(e.target.value)}
-+        />
-+      </div>
++      <StylePicker icon={icon} color={color} onIconChange={setIcon} onColorChange={setColor} />
 +
 +      <DialogFooter>
 +        <Button type="button" variant="outline" onClick={onDone}>
 +          {t("cancel")}
 +        </Button>
 +        <Button type="submit" disabled={pending}>
-+          {rule ? (pending ? t("saving") : t("save")) : pending ? t("creating") : t("create")}
++          {goal ? (pending ? t("saving") : t("save")) : pending ? t("creating") : t("create")}
 +        </Button>
 +      </DialogFooter>
 +    </form>
 +  );
 +}
-diff --git a/apps/web/src/features/money/recurring/recurring-row.tsx b/apps/web/src/features/money/recurring/recurring-row.tsx
+diff --git a/apps/web/src/features/money/goals/goals-view.tsx b/apps/web/src/features/money/goals/goals-view.tsx
 new file mode 100644
-index 0000000..67a5899
+index 0000000..a8fe204
 --- /dev/null
-+++ b/apps/web/src/features/money/recurring/recurring-row.tsx
-@@ -0,0 +1,145 @@
++++ b/apps/web/src/features/money/goals/goals-view.tsx
+@@ -0,0 +1,121 @@
 +"use client";
 +
-+import type { Account, Category, Recurring } from "@lifeos/shared";
-+import {
-+  ArrowLeftRight,
-+  EllipsisVertical,
-+  Pause,
-+  Pencil,
-+  Play,
-+  Trash2,
-+  TriangleAlert,
-+} from "lucide-react";
-+import { useLocale, useTranslations } from "next-intl";
-+import { Button } from "@/components/ui/button";
-+import {
-+  DropdownMenu,
-+  DropdownMenuContent,
-+  DropdownMenuItem,
-+  DropdownMenuSeparator,
-+  DropdownMenuTrigger,
-+} from "@/components/ui/dropdown-menu";
-+import { CategoryBadge } from "@/features/money/categories/category-badge";
-+import { useCategoryName } from "@/features/money/categories/use-categories";
-+import { Amount } from "@/features/money/shared/amount";
-+import { dayLabel } from "@/features/money/transactions/period";
-+import { cn } from "@/lib/utils";
-+
-+export function RecurringRow({
-+  rule,
-+  account,
-+  toAccount,
-+  category,
-+  onEdit,
-+  onTogglePause,
-+  onDelete,
-+}: {
-+  rule: Recurring;
-+  account: Account | undefined;
-+  toAccount: Account | undefined;
-+  category: Category | undefined;
-+  onEdit: () => void;
-+  onTogglePause: () => void;
-+  onDelete: () => void;
-+}) {
-+  const t = useTranslations("Money.recurring");
-+  const tt = useTranslations("Money.transactions");
-+  const nameOf = useCategoryName();
-+  const locale = useLocale();
-+  const isTransfer = rule.type === "transfer";
-+
-+  const title = isTransfer
-+    ? tt("transferTitle")
-+    : category
-+      ? nameOf(category)
-+      : tt("uncategorized");
-+  const subtitle = isTransfer
-+    ? tt("transferRoute", { from: account?.name ?? "", to: toAccount?.name ?? "" })
-+    : [account?.name, rule.note].filter(Boolean).join(" · ");
-+
-+  const ended = !rule.paused && rule.nextRunOn === null;
-+  // Due runs wait while an account or category is archived.
-+  const onHold =
-+    !rule.paused &&
-+    !ended &&
-+    (account?.archivedAt != null || toAccount?.archivedAt != null || category?.archivedAt != null);
-+
-+  return (
-+    <li
-+      className={cn(
-+        "flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3",
-+        (rule.paused || ended) && "opacity-75",
-+      )}
-+    >
-+      {isTransfer ? (
-+        <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground">
-+          <ArrowLeftRight aria-hidden className="size-5 rtl:-scale-x-100" />
-+        </span>
-+      ) : (
-+        <CategoryBadge icon={category?.icon ?? "tag"} color={category?.color ?? "slate"} />
-+      )}
-+
-+      <div className="min-w-0 flex-1">
-+        <p dir="auto" className="truncate font-extrabold">
-+          {title}
-+        </p>
-+        <p dir="auto" className="truncate text-sm text-muted-foreground">
-+          {subtitle}
-+        </p>
-+        <p className="text-sm text-muted-foreground">
-+          {t(`every.${rule.frequency}`, { interval: rule.interval })}
-+          {" · "}
-+          {rule.paused
-+            ? t("statusPaused")
-+            : ended
-+              ? t("statusEnded")
-+              : t("next", { date: dayLabel(rule.nextRunOn!, locale) })}
-+        </p>
-+        {onHold && (
-+          <p className="mt-1 flex items-center gap-1.5 text-sm font-bold text-warning">
-+            <TriangleAlert aria-hidden className="size-4 shrink-0" />
-+            {t("onHold")}
-+          </p>
-+        )}
-+      </div>
-+
-+      <p
-+        className={cn(
-+          "shrink-0 text-lg font-extrabold",
-+          rule.type === "income" && "text-income",
-+          rule.type === "expense" && "text-expense",
-+        )}
-+      >
-+        <Amount
-+          minor={rule.type === "expense" ? `-${rule.amount}` : rule.amount}
-+          currency={rule.currency}
-+        />
-+      </p>
-+
-+      <DropdownMenu>
-+        <DropdownMenuTrigger asChild>
-+          <Button variant="ghost" size="icon-sm" aria-label={t("actionsFor", { name: title })}>
-+            <EllipsisVertical aria-hidden />
-+          </Button>
-+        </DropdownMenuTrigger>
-+        <DropdownMenuContent align="end">
-+          <DropdownMenuItem onSelect={onEdit}>
-+            <Pencil aria-hidden />
-+            {t("edit")}
-+          </DropdownMenuItem>
-+          {!ended && (
-+            <DropdownMenuItem onSelect={onTogglePause}>
-+              {rule.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
-+              {rule.paused ? t("resume") : t("pause")}
-+            </DropdownMenuItem>
-+          )}
-+          <DropdownMenuSeparator />
-+          <DropdownMenuItem onSelect={onDelete} className="text-destructive focus:text-destructive">
-+            <Trash2 aria-hidden />
-+            {t("delete")}
-+          </DropdownMenuItem>
-+        </DropdownMenuContent>
-+      </DropdownMenu>
-+    </li>
-+  );
-+}
-diff --git a/apps/web/src/features/money/recurring/recurring-view.tsx b/apps/web/src/features/money/recurring/recurring-view.tsx
-new file mode 100644
-index 0000000..62a1c8e
---- /dev/null
-+++ b/apps/web/src/features/money/recurring/recurring-view.tsx
-@@ -0,0 +1,127 @@
-+"use client";
-+
-+import type { Recurring } from "@lifeos/shared";
-+import { Plus, Repeat } from "lucide-react";
++import type { ContributionKind, Goal } from "@lifeos/shared";
++import { Plus, Target } from "lucide-react";
 +import { useTranslations } from "next-intl";
-+import { useEffect, useMemo, useState } from "react";
++import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
-+import { useAccounts } from "@/features/money/accounts/use-accounts";
-+import { useCategories } from "@/features/money/categories/use-categories";
-+import { DeleteRecurringDialog } from "./delete-recurring-dialog";
-+import { RecurringDialog } from "./recurring-dialog";
-+import { RecurringRow } from "./recurring-row";
-+import { useRecurring, useRunDueRecurring, useUpdateRecurring } from "./use-recurring";
++import { useMe } from "@/features/auth/use-auth";
++import { ContributionDialog } from "./contribution-dialog";
++import { DeleteGoalDialog } from "./delete-goal-dialog";
++import { GoalCard } from "./goal-card";
++import { GoalDialog } from "./goal-dialog";
++import { HistoryDialog } from "./history-dialog";
++import { useGoals, useUpdateGoal } from "./use-goals";
 +
-+export function RecurringView() {
-+  const t = useTranslations("Money.recurring");
++export function GoalsView() {
++  const t = useTranslations("Money.goals");
 +  const tc = useTranslations("Common");
-+  const { data, isPending, isError, refetch } = useRecurring();
-+  const accountsQuery = useAccounts();
-+  const categoriesQuery = useCategories();
-+  const update = useUpdateRecurring();
++  const { data: user } = useMe();
++  const { data, isPending, isError, refetch } = useGoals();
++  const update = useUpdateGoal();
 +
-+  // Catch up on anything that came due since the last visit.
-+  const { mutate: runDue } = useRunDueRecurring();
-+  useEffect(() => runDue(), [runDue]);
++  // null = closed, {} = add, { goal } = edit
++  const [dialog, setDialog] = useState<{ goal?: Goal } | null>(null);
++  const [contribution, setContribution] = useState<{ goal: Goal; kind: ContributionKind } | null>(
++    null,
++  );
++  const [history, setHistory] = useState<Goal | null>(null);
++  const [deleting, setDeleting] = useState<Goal | null>(null);
 +
-+  // null = closed, {} = add, { rule } = edit
-+  const [dialog, setDialog] = useState<{ rule?: Recurring } | null>(null);
-+  const [deleting, setDeleting] = useState<Recurring | null>(null);
++  const goals = data?.goals ?? [];
++  const active = goals.filter((g) => g.archivedAt === null);
++  const archived = goals.filter((g) => g.archivedAt !== null);
 +
-+  const accounts = useMemo(() => accountsQuery.data?.accounts ?? [], [accountsQuery.data]);
-+  const categories = useMemo(() => categoriesQuery.data?.categories ?? [], [categoriesQuery.data]);
-+  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
-+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
-+
-+  const rules = data?.recurring ?? [];
-+  const groups = [
-+    { key: "active", rules: rules.filter((r) => !r.paused && r.nextRunOn !== null) },
-+    { key: "paused", rules: rules.filter((r) => r.paused) },
-+    { key: "ended", rules: rules.filter((r) => !r.paused && r.nextRunOn === null) },
-+  ].filter((g) => g.rules.length > 0);
-+
-+  const hasAccounts = accounts.some((a) => a.archivedAt === null);
-+
-+  function togglePause(rule: Recurring) {
++  function toggleArchive(goal: Goal) {
++    const archiving = goal.archivedAt === null;
 +    update.mutate(
-+      { id: rule.id, input: { paused: !rule.paused } },
++      { id: goal.id, input: { archived: archiving } },
 +      {
-+        onSuccess: () => toast.success(t(rule.paused ? "toastResumed" : "toastPaused")),
++        onSuccess: () => toast.success(t(archiving ? "toastArchived" : "toastRestored")),
 +        onError: () => toast.error(t("errorSave")),
 +      },
 +    );
 +  }
 +
++  const card = (goal: Goal) => (
++    <GoalCard
++      key={goal.id}
++      goal={goal}
++      onDeposit={() => setContribution({ goal, kind: "deposit" })}
++      onWithdraw={() => setContribution({ goal, kind: "withdrawal" })}
++      onHistory={() => setHistory(goal)}
++      onEdit={() => setDialog({ goal })}
++      onToggleArchive={() => toggleArchive(goal)}
++      onDelete={() => setDeleting(goal)}
++    />
++  );
++
 +  return (
-+    <div className="mx-auto grid max-w-3xl gap-6">
++    <div className="mx-auto grid max-w-4xl gap-6">
 +      <div className="flex flex-wrap items-center justify-between gap-3">
 +        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <Button onClick={() => setDialog({})} disabled={!hasAccounts}>
++        <Button onClick={() => setDialog({})}>
 +          <Plus aria-hidden />
 +          {t("add")}
 +        </Button>
@@ -2071,301 +1825,511 @@ index 0000000..62a1c8e
 +        </div>
 +      )}
 +
-+      {data && rules.length === 0 && (
++      {data && goals.length === 0 && (
 +        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
 +          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <Repeat aria-hidden className="size-6" />
++            <Target aria-hidden className="size-6" />
 +          </span>
 +          <h2 className="text-xl">{t("emptyTitle")}</h2>
-+          <p className="text-muted-foreground">
-+            {hasAccounts ? t("emptyDescription") : t("needAccount")}
-+          </p>
-+          {hasAccounts && (
-+            <Button onClick={() => setDialog({})}>
-+              <Plus aria-hidden />
-+              {t("add")}
-+            </Button>
-+          )}
++          <p className="text-muted-foreground">{t("emptyDescription")}</p>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
 +        </section>
 +      )}
 +
-+      {groups.map((group) => (
-+        <section key={group.key} className="grid gap-3">
-+          <h2 className="text-xl">{t(`groups.${group.key as "active" | "paused" | "ended"}`)}</h2>
-+          <ul className="grid gap-3">
-+            {group.rules.map((rule) => (
-+              <RecurringRow
-+                key={rule.id}
-+                rule={rule}
-+                account={accountById.get(rule.accountId)}
-+                toAccount={rule.toAccountId ? accountById.get(rule.toAccountId) : undefined}
-+                category={rule.categoryId ? categoryById.get(rule.categoryId) : undefined}
-+                onEdit={() => setDialog({ rule })}
-+                onTogglePause={() => togglePause(rule)}
-+                onDelete={() => setDeleting(rule)}
-+              />
-+            ))}
-+          </ul>
-+        </section>
-+      ))}
++      {active.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{active.map(card)}</div>}
 +
-+      <RecurringDialog
++      {archived.length > 0 && (
++        <section className="grid gap-3">
++          <h2 className="text-xl">{t("archivedTitle")}</h2>
++          <div className="grid gap-4 sm:grid-cols-2">{archived.map(card)}</div>
++        </section>
++      )}
++
++      <GoalDialog
 +        open={dialog !== null}
-+        rule={dialog?.rule}
-+        accounts={accounts}
-+        categories={categories}
++        goal={dialog?.goal}
++        defaultCurrency={user?.currency ?? "MAD"}
 +        onOpenChange={(open) => !open && setDialog(null)}
 +      />
-+      <DeleteRecurringDialog rule={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
++      <ContributionDialog
++        goal={contribution?.goal ?? null}
++        kind={contribution?.kind ?? "deposit"}
++        onOpenChange={(open) => !open && setContribution(null)}
++      />
++      <HistoryDialog goal={history} onOpenChange={(open) => !open && setHistory(null)} />
++      <DeleteGoalDialog goal={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/money/recurring/use-recurring.ts b/apps/web/src/features/money/recurring/use-recurring.ts
+diff --git a/apps/web/src/features/money/goals/history-dialog.tsx b/apps/web/src/features/money/goals/history-dialog.tsx
 new file mode 100644
-index 0000000..779b211
+index 0000000..da7114f
 --- /dev/null
-+++ b/apps/web/src/features/money/recurring/use-recurring.ts
-@@ -0,0 +1,74 @@
++++ b/apps/web/src/features/money/goals/history-dialog.tsx
+@@ -0,0 +1,109 @@
++"use client";
++
++import type { Goal } from "@lifeos/shared";
++import { Trash2 } from "lucide-react";
++import { useLocale, useTranslations } from "next-intl";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Amount } from "@/features/money/shared/amount";
++import { dayLabel } from "@/features/money/transactions/period";
++import { ApiRequestError } from "@/lib/api";
++import { cn } from "@/lib/utils";
++import { useContributions, useRemoveContribution } from "./use-goals";
++
++export function HistoryDialog({
++  goal,
++  onOpenChange,
++}: {
++  goal: Goal | null;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Money.goals");
++  const tc = useTranslations("Common");
++  const locale = useLocale();
++  const { data, isPending, isError } = useContributions(goal?.id ?? null);
++  const remove = useRemoveContribution();
++
++  return (
++    <Dialog open={!!goal} onOpenChange={onOpenChange}>
++      {goal && (
++        <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
++          <DialogHeader>
++            <DialogTitle className="text-xl font-extrabold">
++              {t("historyTitle", { name: goal.name })}
++            </DialogTitle>
++            <DialogDescription>{t("historyDescription")}</DialogDescription>
++          </DialogHeader>
++
++          {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++          {isError && (
++            <p role="alert" className="text-destructive">
++              {t("errorLoad")}
++            </p>
++          )}
++          {data && data.contributions.length === 0 && (
++            <p className="text-muted-foreground">{t("historyEmpty")}</p>
++          )}
++
++          {data && data.contributions.length > 0 && (
++            <ul className="grid gap-2">
++              {data.contributions.map((c) => (
++                <li
++                  key={c.id}
++                  className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3"
++                >
++                  <div className="min-w-0 flex-1">
++                    <p className="font-bold">
++                      {t(c.kind === "deposit" ? "kindDeposit" : "kindWithdrawal")}
++                    </p>
++                    <p dir="auto" className="truncate text-sm text-muted-foreground">
++                      {dayLabel(c.date, locale)}
++                      {c.note ? ` · ${c.note}` : ""}
++                    </p>
++                  </div>
++                  <Amount
++                    minor={c.kind === "withdrawal" ? `-${c.amount}` : c.amount}
++                    currency={goal.currency}
++                    className={cn(
++                      "font-extrabold",
++                      c.kind === "deposit" ? "text-income" : "text-expense",
++                    )}
++                  />
++                  <Button
++                    variant="ghost"
++                    size="icon-sm"
++                    aria-label={t("removeContribution")}
++                    disabled={remove.isPending}
++                    onClick={() =>
++                      remove.mutate(
++                        { goalId: goal.id, id: c.id },
++                        {
++                          onSuccess: () => toast.success(t("toastEntryRemoved")),
++                          onError: (e) =>
++                            toast.error(
++                              e instanceof ApiRequestError && e.status === 409
++                                ? t("errorRemoveEntry")
++                                : t("errorSave"),
++                            ),
++                        },
++                      )
++                    }
++                  >
++                    <Trash2 aria-hidden />
++                  </Button>
++                </li>
++              ))}
++            </ul>
++          )}
++        </DialogContent>
++      )}
++    </Dialog>
++  );
++}
+diff --git a/apps/web/src/features/money/goals/style-picker.tsx b/apps/web/src/features/money/goals/style-picker.tsx
+new file mode 100644
+index 0000000..931ed19
+--- /dev/null
++++ b/apps/web/src/features/money/goals/style-picker.tsx
+@@ -0,0 +1,107 @@
++"use client";
++
++import { CATEGORY_COLORS, CATEGORY_ICONS, type CategoryColor } from "@lifeos/shared";
++import { Smile } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { Button } from "@/components/ui/button";
++import {
++  categoryColorClasses,
++  categoryIcons,
++  isIconKey,
++} from "@/features/money/categories/category-style";
++import { EmojiPicker } from "@/features/money/categories/emoji-picker";
++import { cn } from "@/lib/utils";
++
++const choice =
++  "flex items-center justify-center rounded-xl border-2 border-border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
++const selected = "border-primary bg-primary/10 text-primary";
++
++/** Icon (a key or an emoji) and color, the same choices categories offer. */
++export function StylePicker({
++  icon,
++  color,
++  onIconChange,
++  onColorChange,
++}: {
++  icon: string;
++  color: CategoryColor;
++  onIconChange: (icon: string) => void;
++  onColorChange: (color: CategoryColor) => void;
++}) {
++  const t = useTranslations("Money.categories");
++  const [pickerOpen, setPickerOpen] = useState(false);
++
++  return (
++    <>
++      <fieldset className="grid gap-3">
++        <legend className="mb-2 text-sm font-bold">{t("icon")}</legend>
++        <div className="grid grid-cols-6 gap-2">
++          {CATEGORY_ICONS.map((value) => {
++            const Icon = categoryIcons[value];
++            return (
++              <button
++                key={value}
++                type="button"
++                aria-pressed={icon === value}
++                onClick={() => onIconChange(value)}
++                className={cn(choice, "aspect-square", icon === value && selected)}
++              >
++                <Icon aria-hidden className="size-5" />
++                <span className="sr-only">{t(`icons.${value}`)}</span>
++              </button>
++            );
++          })}
++        </div>
++
++        <p className="text-sm font-bold text-muted-foreground">{t("emojiTitle")}</p>
++        <Button
++          type="button"
++          variant="outline"
++          aria-expanded={pickerOpen}
++          onClick={() => setPickerOpen((open) => !open)}
++          className="justify-start"
++        >
++          {isIconKey(icon) ? (
++            <Smile aria-hidden />
++          ) : (
++            <span aria-hidden className="text-xl leading-none">
++              {icon}
++            </span>
++          )}
++          {isIconKey(icon) ? t("emojiChoose") : t("emojiChange")}
++        </Button>
++        {pickerOpen && (
++          <EmojiPicker
++            onSelect={(emoji) => {
++              onIconChange(emoji);
++              setPickerOpen(false);
++            }}
++          />
++        )}
++      </fieldset>
++
++      <fieldset className="grid gap-2">
++        <legend className="mb-2 text-sm font-bold">{t("color")}</legend>
++        <div className="flex flex-wrap gap-3">
++          {CATEGORY_COLORS.map((value) => (
++            <button
++              key={value}
++              type="button"
++              aria-pressed={color === value}
++              onClick={() => onColorChange(value)}
++              className={cn(
++                choice,
++                "size-9 rounded-full",
++                color === value && "ring-2 ring-primary ring-offset-2 ring-offset-background",
++              )}
++            >
++              <span className={cn("size-6 rounded-full", categoryColorClasses[value].swatch)} />
++              <span className="sr-only">{t(`colors.${value}`)}</span>
++            </button>
++          ))}
++        </div>
++      </fieldset>
++    </>
++  );
++}
+diff --git a/apps/web/src/features/money/goals/use-goals.ts b/apps/web/src/features/money/goals/use-goals.ts
+new file mode 100644
+index 0000000..f00f768
+--- /dev/null
++++ b/apps/web/src/features/money/goals/use-goals.ts
+@@ -0,0 +1,84 @@
 +"use client";
 +
 +import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 +import type {
-+  CreateRecurringInput,
-+  Recurring,
-+  RecurringList,
-+  RunRecurringResult,
-+  UpdateRecurringInput,
++  Contribution,
++  ContributionsResponse,
++  CreateContributionInput,
++  CreateGoalInput,
++  Goal,
++  GoalsResponse,
++  UpdateGoalInput,
 +} from "@lifeos/shared";
-+import { accountsKey } from "@/features/money/accounts/use-accounts";
-+import { budgetsKey } from "@/features/money/budgets/use-budgets";
-+import { transactionsKey } from "@/features/money/transactions/use-transactions";
 +import { api } from "@/lib/api";
 +
-+export const recurringKey = ["money", "recurring"] as const;
++export const goalsKey = ["money", "goals"] as const;
 +
-+export function useRecurring() {
++export function useGoals() {
++  // One request that includes archived goals, so showing them needs no refetch.
 +  return useQuery({
-+    queryKey: recurringKey,
-+    queryFn: () => api<RecurringList>("/money/recurring"),
++    queryKey: goalsKey,
++    queryFn: () => api<GoalsResponse>("/money/goals?includeArchived=true"),
 +  });
 +}
 +
-+function useRefreshRules() {
++function useRefresh() {
 +  const qc = useQueryClient();
-+  return () => qc.invalidateQueries({ queryKey: recurringKey });
++  return () => qc.invalidateQueries({ queryKey: goalsKey });
 +}
 +
-+export function useCreateRecurring() {
-+  const onSuccess = useRefreshRules();
++export function useCreateGoal() {
++  const onSuccess = useRefresh();
 +  return useMutation({
-+    mutationFn: (input: CreateRecurringInput) =>
-+      api<Recurring>("/money/recurring", { method: "POST", body: JSON.stringify(input) }),
++    mutationFn: (input: CreateGoalInput) =>
++      api<Goal>("/money/goals", { method: "POST", body: JSON.stringify(input) }),
 +    onSuccess,
 +  });
 +}
 +
-+export function useUpdateRecurring() {
-+  const onSuccess = useRefreshRules();
++export function useUpdateGoal() {
++  const onSuccess = useRefresh();
 +  return useMutation({
-+    mutationFn: ({ id, input }: { id: string; input: UpdateRecurringInput }) =>
-+      api<Recurring>(`/money/recurring/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
++    mutationFn: ({ id, input }: { id: string; input: UpdateGoalInput }) =>
++      api<Goal>(`/money/goals/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
 +    onSuccess,
 +  });
 +}
 +
-+export function useDeleteRecurring() {
-+  const onSuccess = useRefreshRules();
++export function useDeleteGoal() {
++  const onSuccess = useRefresh();
 +  return useMutation({
-+    mutationFn: (id: string) => api<void>(`/money/recurring/${id}`, { method: "DELETE" }),
++    mutationFn: (id: string) => api<void>(`/money/goals/${id}`, { method: "DELETE" }),
 +    onSuccess,
 +  });
 +}
 +
-+/**
-+ * Asks the API to create whatever is due now, so nothing waits for the daily job. When it
-+ * created something, everything that shows transactions is refetched.
-+ */
-+export function useRunDueRecurring() {
-+  const qc = useQueryClient();
-+  return useMutation({
-+    mutationFn: () => api<RunRecurringResult>("/money/recurring/run", { method: "POST" }),
-+    onSuccess: ({ created }) => {
-+      if (created === 0) return;
-+      return Promise.all([
-+        qc.invalidateQueries({ queryKey: recurringKey }),
-+        qc.invalidateQueries({ queryKey: transactionsKey }),
-+        qc.invalidateQueries({ queryKey: accountsKey }),
-+        qc.invalidateQueries({ queryKey: budgetsKey }),
-+      ]);
-+    },
++/** Newest first. Only fetched while the history dialog is open. */
++export function useContributions(goalId: string | null) {
++  return useQuery({
++    queryKey: [...goalsKey, "contributions", goalId],
++    enabled: goalId !== null,
++    queryFn: () => api<ContributionsResponse>(`/money/goals/${goalId}/contributions`),
 +  });
 +}
-diff --git a/apps/web/src/features/money/transactions/period.ts b/apps/web/src/features/money/transactions/period.ts
-index d90c046..f51b09b 100644
---- a/apps/web/src/features/money/transactions/period.ts
-+++ b/apps/web/src/features/money/transactions/period.ts
-@@ -35,3 +35,13 @@ export function monthLabel(month: string, locale: string): string {
-     timeZone: "UTC",
-   }).format(new Date(Date.UTC(year, m - 1, 1)));
- }
 +
-+/** "5 Dec 2026" in the viewer's language. `day` is "YYYY-MM-DD". */
-+export function dayLabel(day: string, locale: string): string {
-+  return new Intl.DateTimeFormat(`${locale}-u-nu-latn`, {
-+    day: "numeric",
-+    month: "short",
-+    year: "numeric",
-+    timeZone: "UTC",
-+  }).format(new Date(`${day}T00:00:00Z`));
++export function useAddContribution() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ goalId, input }: { goalId: string; input: CreateContributionInput }) =>
++      api<Contribution>(`/money/goals/${goalId}/contributions`, {
++        method: "POST",
++        body: JSON.stringify(input),
++      }),
++    onSuccess,
++  });
++}
++
++export function useRemoveContribution() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ goalId, id }: { goalId: string; id: string }) =>
++      api<void>(`/money/goals/${goalId}/contributions/${id}`, { method: "DELETE" }),
++    onSuccess,
++  });
 +}
 diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 3ec5b61..3456a6e 100644
+index 3456a6e..df71a09 100644
 --- a/apps/web/src/features/shell/navigation.ts
 +++ b/apps/web/src/features/shell/navigation.ts
-@@ -4,6 +4,7 @@ import {
-   Landmark,
-   LayoutDashboard,
-   PiggyBank,
-+  Repeat,
-   Settings,
-   Tags,
-   Target,
-@@ -20,6 +21,7 @@ export type NavKey =
-   | "accounts"
-   | "categories"
-   | "transactions"
-+  | "recurring"
-   | "budgets"
-   | "goals"
-   | "reports"
-@@ -40,6 +42,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "accounts", href: "/money/accounts", icon: Landmark, enabled: true },
-     { key: "categories", href: "/money/categories", icon: Tags, enabled: true },
+@@ -44,7 +44,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
      { key: "transactions", href: "/money/transactions", icon: ArrowLeftRight, enabled: true },
-+    { key: "recurring", href: "/money/recurring", icon: Repeat, enabled: true },
+     { key: "recurring", href: "/money/recurring", icon: Repeat, enabled: true },
      { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
-     { key: "goals", href: "/money/goals", icon: Target, enabled: false },
+-    { key: "goals", href: "/money/goals", icon: Target, enabled: false },
++    { key: "goals", href: "/money/goals", icon: Target, enabled: true },
      { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
-diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index a6db32c..9551c07 100644
---- a/packages/shared/src/index.ts
-+++ b/packages/shared/src/index.ts
-@@ -9,3 +9,4 @@ export * from "./money-units";
- export * from "./categories";
- export * from "./transactions";
- export * from "./budgets";
-+export * from "./recurring";
-diff --git a/packages/shared/src/recurring.ts b/packages/shared/src/recurring.ts
+   ],
+ };
+diff --git a/packages/shared/src/goals.ts b/packages/shared/src/goals.ts
 new file mode 100644
-index 0000000..6b39172
+index 0000000..3b2c797
 --- /dev/null
-+++ b/packages/shared/src/recurring.ts
-@@ -0,0 +1,108 @@
++++ b/packages/shared/src/goals.ts
+@@ -0,0 +1,123 @@
 +import { z } from "zod";
++import { categoryColorSchema, categoryIconSchema } from "./categories";
 +import { currencySchema } from "./common";
 +import { minorUnitsSchema } from "./money";
-+import {
-+  positiveMinorUnitsSchema,
-+  transactionDateSchema,
-+  transactionTypeSchema,
-+} from "./transactions";
++import { positiveMinorUnitsSchema, transactionDateSchema } from "./transactions";
 +
 +const idSchema = z.cuid();
 +const noteSchema = z.string().trim().max(200);
++const nameSchema = z.string().trim().min(1).max(60);
 +
-+export const RECURRENCE_FREQUENCIES = ["weekly", "monthly", "yearly"] as const;
-+export const recurrenceFrequencySchema = z.enum(RECURRENCE_FREQUENCIES);
-+export type RecurrenceFrequency = z.infer<typeof recurrenceFrequencySchema>;
++export const MAX_GOALS_PER_USER = 50;
 +
-+export const MAX_RECURRENCE_INTERVAL = 12;
-+/** "Every N weeks/months/years". */
-+const intervalSchema = z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL);
-+
-+export const recurringSchema = z.object({
++export const goalSchema = z.object({
 +  id: z.string(),
-+  type: transactionTypeSchema,
-+  amount: minorUnitsSchema,
++  name: z.string(),
++  /** An icon key or a single emoji, like a category's. */
++  icon: z.string(),
++  color: categoryColorSchema,
 +  currency: currencySchema,
-+  accountId: z.string(),
-+  toAccountId: z.string().nullable(),
-+  categoryId: z.string().nullable(),
-+  note: z.string().nullable(),
-+  frequency: recurrenceFrequencySchema,
-+  interval: z.number().int(),
-+  /** The first occurrence. The day of the month is taken from it (clamped in short months). */
-+  startsOn: transactionDateSchema,
-+  endsOn: transactionDateSchema.nullable(),
-+  /** The next transaction to be created. Null once the series has ended. */
-+  nextRunOn: transactionDateSchema.nullable(),
-+  paused: z.boolean(),
++  targetAmount: minorUnitsSchema,
++  /** Deposits minus withdrawals. Computed, never stored. Never below zero. */
++  saved: minorUnitsSchema,
++  deadline: transactionDateSchema.nullable(),
++  archivedAt: z.iso.datetime().nullable(),
 +  createdAt: z.iso.datetime(),
 +});
-+export type Recurring = z.infer<typeof recurringSchema>;
++export type Goal = z.infer<typeof goalSchema>;
 +
-+export const recurringListSchema = z.object({ recurring: z.array(recurringSchema) });
-+export type RecurringList = z.infer<typeof recurringListSchema>;
++export const goalsResponseSchema = z.object({ goals: z.array(goalSchema) });
++export type GoalsResponse = z.infer<typeof goalsResponseSchema>;
 +
-+const scheduleFields = {
-+  frequency: recurrenceFrequencySchema,
-+  interval: intervalSchema.default(1),
-+  startsOn: transactionDateSchema,
-+  /** Inclusive. Leave out to repeat until stopped. */
-+  endsOn: transactionDateSchema.optional(),
++export const listGoalsQuerySchema = z.object({
++  includeArchived: z
++    .enum(["true", "false"])
++    .default("false")
++    .transform((v) => v === "true"),
++});
++
++export const createGoalSchema = z.strictObject({
++  name: nameSchema,
++  icon: categoryIconSchema.default("wallet"),
++  color: categoryColorSchema.default("teal"),
++  currency: currencySchema.optional().describe("Defaults to the user's currency"),
++  targetAmount: positiveMinorUnitsSchema,
++  /** The day to have it saved by. */
++  deadline: transactionDateSchema.optional(),
++});
++export type CreateGoalInput = z.input<typeof createGoalSchema>;
++
++// currency is not editable: money saved is counted in it.
++export const updateGoalSchema = z.strictObject({
++  name: nameSchema.optional(),
++  icon: categoryIconSchema.optional(),
++  color: categoryColorSchema.optional(),
++  targetAmount: positiveMinorUnitsSchema.optional(),
++  /** null removes the deadline. */
++  deadline: transactionDateSchema.nullable().optional(),
++  archived: z.boolean().optional(),
++});
++export type UpdateGoalInput = z.input<typeof updateGoalSchema>;
++
++export const goalIdSchema = idSchema;
++export const contributionIdSchema = idSchema;
++
++export const CONTRIBUTION_KINDS = ["deposit", "withdrawal"] as const;
++export const contributionKindSchema = z.enum(CONTRIBUTION_KINDS);
++export type ContributionKind = z.infer<typeof contributionKindSchema>;
++
++export const contributionSchema = z.object({
++  id: z.string(),
++  goalId: z.string(),
++  kind: contributionKindSchema,
++  /** Always greater than zero. The kind gives the direction. */
++  amount: minorUnitsSchema,
++  date: transactionDateSchema,
++  note: z.string().nullable(),
++  createdAt: z.iso.datetime(),
++});
++export type Contribution = z.infer<typeof contributionSchema>;
++
++export const contributionsResponseSchema = z.object({
++  /** Newest first, at most 200. */
++  contributions: z.array(contributionSchema),
++});
++export type ContributionsResponse = z.infer<typeof contributionsResponseSchema>;
++
++export const createContributionSchema = z.strictObject({
++  kind: contributionKindSchema,
++  amount: positiveMinorUnitsSchema,
++  date: transactionDateSchema,
 +  note: noteSchema.optional(),
-+};
-+
-+const validEnd = (v: { startsOn: string; endsOn?: string }) => !v.endsOn || v.endsOn >= v.startsOn;
-+const endError = { message: "`endsOn` must not be before `startsOn`", path: ["endsOn"] };
-+
-+const createCashFlowSchema = z
-+  .strictObject({
-+    type: z.enum(["income", "expense"]),
-+    amount: positiveMinorUnitsSchema,
-+    accountId: idSchema,
-+    categoryId: idSchema,
-+    ...scheduleFields,
-+  })
-+  .refine(validEnd, endError);
-+
-+const createTransferSchema = z
-+  .strictObject({
-+    type: z.literal("transfer"),
-+    amount: positiveMinorUnitsSchema,
-+    accountId: idSchema.describe("Source account"),
-+    toAccountId: idSchema.describe("Destination account, in the same currency"),
-+    ...scheduleFields,
-+  })
-+  .refine(validEnd, endError)
-+  .refine((v) => v.accountId !== v.toAccountId, {
-+    message: "Choose two different accounts",
-+    path: ["toAccountId"],
-+  });
-+
-+export const createRecurringSchema = z.discriminatedUnion("type", [
-+  createCashFlowSchema,
-+  createTransferSchema,
-+]);
-+export type CreateRecurringInput = z.input<typeof createRecurringSchema>;
-+
-+// type, frequency, interval and startsOn are not editable: delete the rule and add a new one.
-+export const updateRecurringSchema = z.strictObject({
-+  amount: positiveMinorUnitsSchema.optional(),
-+  accountId: idSchema.optional(),
-+  toAccountId: idSchema.optional(),
-+  categoryId: idSchema.optional(),
-+  /** null clears the note. */
-+  note: noteSchema.nullable().optional(),
-+  /** null repeats until stopped. */
-+  endsOn: transactionDateSchema.nullable().optional(),
-+  /** Resuming skips the occurrences missed while paused. */
-+  paused: z.boolean().optional(),
 +});
-+export type UpdateRecurringInput = z.input<typeof updateRecurringSchema>;
++export type CreateContributionInput = z.input<typeof createContributionSchema>;
 +
-+export const recurringIdSchema = idSchema;
++/** How much of the target is saved: whole percent, rounded down, capped at 100. */
++export function goalProgress(saved: string, target: string): { percent: number; reached: boolean } {
++  const have = BigInt(saved);
++  const goal = BigInt(target);
++  if (goal <= 0n) return { percent: 0, reached: false };
++  const reached = have >= goal;
++  const percent = have <= 0n ? 0 : reached ? 100 : Number((have * 100n) / goal);
++  return { percent, reached };
++}
 +
-+export const runRecurringResultSchema = z.object({
-+  /** How many transactions were created. */
-+  created: z.number().int(),
-+});
-+export type RunRecurringResult = z.infer<typeof runRecurringResultSchema>;
++/**
++ * What to put aside each month to reach the target by the deadline. Part of a month counts as
++ * a whole one, and the last month is never skipped. Null without a deadline, once the goal is
++ * reached, or after the deadline.
++ */
++export function monthlyNeeded(
++  saved: string,
++  target: string,
++  deadline: string | null,
++  today: string,
++): string | null {
++  const remaining = BigInt(target) - BigInt(saved);
++  if (!deadline || remaining <= 0n || deadline < today) return null;
++  const [ty, tm, td] = today.split("-").map(Number);
++  const [dy, dm, dd] = deadline.split("-").map(Number);
++  const months = Math.max(1, (dy - ty) * 12 + (dm - tm) + (dd > td ? 1 : 0));
++  const m = BigInt(months);
++  return ((remaining + m - 1n) / m).toString();
++}
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index 9551c07..41441e8 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -10,3 +10,4 @@ export * from "./categories";
+ export * from "./transactions";
+ export * from "./budgets";
+ export * from "./recurring";
++export * from "./goals";

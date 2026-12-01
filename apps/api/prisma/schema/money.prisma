@@ -160,3 +160,48 @@ model RecurringTransaction {
   @@index([categoryId])
   @@map("recurring_transactions")
 }
+
+enum ContributionKind {
+  deposit
+  withdrawal
+}
+
+model Goal {
+  id           String   @id @default(cuid())
+  /// Plain id: tools never relate to User.
+  userId       String
+  name         String
+  /// An icon key or a single emoji.
+  icon         String
+  color        String
+  /// ISO 4217. Fixed after creation.
+  currency     String
+  /// Minor units, greater than zero.
+  targetAmount BigInt
+  deadline     DateTime? @db.Date
+  archivedAt   DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  contributions GoalContribution[]
+
+  @@index([userId, archivedAt])
+  @@map("goals")
+}
+
+model GoalContribution {
+  id        String           @id @default(cuid())
+  userId    String
+  goalId    String
+  goal      Goal             @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  kind      ContributionKind
+  /// Minor units, always greater than zero. The kind gives the direction.
+  amount    BigInt
+  date      DateTime         @db.Date
+  note      String?
+  createdAt DateTime         @default(now())
+
+  @@index([goalId, date(sort: Desc)])
+  @@index([userId])
+  @@map("goal_contributions")
+}

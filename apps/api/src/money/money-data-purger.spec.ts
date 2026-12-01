@@ -17,12 +17,13 @@ describe('MoneyDataPurger', () => {
       step('transactions') as never,
       step('budgets') as never,
       step('recurring') as never,
+      step('goals') as never,
     );
     purger.onModuleInit();
     expect(registry.register).toHaveBeenCalledWith(purger);
 
     await purger.purge('u1');
-    expect(order).toHaveLength(5);
+    expect(order).toHaveLength(6);
     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
     expect(order.indexOf('transactions')).toBeLessThan(
       order.indexOf('accounts'),
