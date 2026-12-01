@@ -68,10 +68,7 @@ export function TransactionDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
-      <DialogContent
-        data-tool="money"
-        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg custom-scrollbar"
-      >
+      <DialogContent data-tool="money" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-xl font-extrabold">
             {transaction ? t("editTitle") : t("createTitle")}
