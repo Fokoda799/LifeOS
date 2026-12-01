@@ -10,6 +10,7 @@ import type {
 } from "@lifeos/shared";
 import { accountsKey } from "@/features/money/accounts/use-accounts";
 import { budgetsKey } from "@/features/money/budgets/use-budgets";
+import { reportsKey } from "@/features/money/reports/use-reports";
 import { transactionsKey } from "@/features/money/transactions/use-transactions";
 import { api } from "@/lib/api";
 
@@ -68,6 +69,7 @@ export function useRunDueRecurring() {
         qc.invalidateQueries({ queryKey: transactionsKey }),
         qc.invalidateQueries({ queryKey: accountsKey }),
         qc.invalidateQueries({ queryKey: budgetsKey }),
+        qc.invalidateQueries({ queryKey: reportsKey }),
       ]);
     },
   });

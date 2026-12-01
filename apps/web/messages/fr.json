@@ -508,7 +508,9 @@
       "seeBudgets": "Tous les budgets",
       "recentTitle": "Récent",
       "seeAll": "Tout voir",
-      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une."
+      "recentEmpty": "Aucune transaction. Utilisez le bouton + pour en ajouter une.",
+      "earned": "Gagné",
+      "donutLabelIncome": "Revenus du mois, {total} au total"
     },
     "recurring": {
       "description": "Loyer, salaire, abonnements : configurez-le une fois et les transactions sont créées pour vous au bon jour.",
@@ -636,6 +638,28 @@
       "removeContribution": "Supprimer cette entrée",
       "deleteTitle": "Supprimer « {name} » ?",
       "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
+    },
+    "reports": {
+      "description": "Voyez où va votre argent et comment il évolue d'un mois à l'autre.",
+      "summaryTitle": "Revenus et dépenses, {month}",
+      "emptyMonth": "Rien d'enregistré ce mois-ci.",
+      "categoriesTitle": "Par catégorie",
+      "categoriesDescription": "Où il est parti en {month}.",
+      "tabExpenses": "Dépenses",
+      "tabIncome": "Revenus",
+      "emptyExpenses": "Aucune dépense ce mois-ci.",
+      "emptyIncome": "Aucun revenu ce mois-ci.",
+      "trendTitle": "Tendance mensuelle",
+      "trendDescription": "Revenus et dépenses sur les {count} derniers mois.",
+      "emptyTrend": "Rien à afficher pour l'instant. Enregistrez d'abord des transactions.",
+      "trendLabel": "Revenus et dépenses par mois, en {currency}",
+      "legendIncome": "Revenus",
+      "legendExpense": "Dépenses",
+      "averageIncome": "Revenus moyens par mois",
+      "averageExpense": "Dépenses moyennes par mois",
+      "tableMonth": "Mois",
+      "tableNet": "Net",
+      "errorLoad": "Impossible de charger ce rapport."
     }
   }
 }

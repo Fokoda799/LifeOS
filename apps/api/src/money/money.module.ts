@@ -12,6 +12,8 @@ import { CategoriesService } from './categories/categories.service';
 import { RecurringController } from './recurring/recurring.controller';
 import { RecurringScheduler } from './recurring/recurring.scheduler';
 import { RecurringService } from './recurring/recurring.service';
+import { ReportsController } from './reports/reports.controller';
+import { ReportsService } from './reports/reports.service';
 import { TransactionsController } from './transactions/transactions.controller';
 import { TransactionsService } from './transactions/transactions.service';
 
@@ -24,6 +26,7 @@ import { TransactionsService } from './transactions/transactions.service';
     BudgetsController,
     RecurringController,
     GoalsController,
+    ReportsController,
   ],
   providers: [
     AccountsService,
@@ -34,6 +37,7 @@ import { TransactionsService } from './transactions/transactions.service';
     RecurringService,
     RecurringScheduler,
     GoalsService,
+    ReportsService,
   ],
 })
 export class MoneyModule {}

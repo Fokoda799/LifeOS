@@ -25,10 +25,13 @@ export function SpendingDonut({
   items,
   currency,
   categoryById,
+  kind = "expense",
 }: {
   items: SpendingBreakdown["items"];
   currency: string;
   categoryById: Map<string, Category>;
+  /** Changes the wording in the middle of the ring and for screen readers. */
+  kind?: "expense" | "income";
 }) {
   const t = useTranslations("Money.dashboard");
   const tt = useTranslations("Money.transactions");
@@ -81,7 +84,9 @@ export function SpendingDonut({
     <div className="grid items-center gap-6 sm:grid-cols-[auto_1fr]">
       <div
         role="img"
-        aria-label={t("donutLabel", { total: format(total.toString(), currency) })}
+        aria-label={t(kind === "income" ? "donutLabelIncome" : "donutLabel", {
+          total: format(total.toString(), currency),
+        })}
         className="relative mx-auto grid place-items-center"
         style={{ width: SIZE, height: SIZE }}
       >
@@ -117,7 +122,9 @@ export function SpendingDonut({
           ))}
         </svg>
         <div aria-hidden className="absolute grid max-w-[7rem] place-items-center text-center">
-          <span className="text-xs font-bold text-muted-foreground">{t("spent")}</span>
+          <span className="text-xs font-bold text-muted-foreground">
+            {t(kind === "income" ? "earned" : "spent")}
+          </span>
           <Amount
             minor={total.toString()}
             currency={currency}

@@ -508,7 +508,9 @@
       "seeBudgets": "كل الميزانيات",
       "recentTitle": "الأحدث",
       "seeAll": "عرض الكل",
-      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة."
+      "recentEmpty": "لا توجد معاملات. استخدم زر + لإضافة معاملة.",
+      "earned": "المكتسب",
+      "donutLabelIncome": "دخل هذا الشهر، المجموع {total}"
     },
     "recurring": {
       "description": "الإيجار، الراتب، الاشتراكات: اضبطها مرة واحدة وتُنشأ المعاملات تلقائياً في اليوم المناسب.",
@@ -636,6 +638,28 @@
       "removeContribution": "إزالة هذا السجل",
       "deleteTitle": "حذف «{name}»؟",
       "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك."
+    },
+    "reports": {
+      "description": "اطّلع على وجهة أموالك وكيف تتغير من شهر إلى آخر.",
+      "summaryTitle": "الدخل والمصروفات، {month}",
+      "emptyMonth": "لا شيء مسجّل هذا الشهر.",
+      "categoriesTitle": "حسب الفئة",
+      "categoriesDescription": "أين ذهبت في {month}.",
+      "tabExpenses": "المصروفات",
+      "tabIncome": "الدخل",
+      "emptyExpenses": "لا مصروفات هذا الشهر.",
+      "emptyIncome": "لا دخل هذا الشهر.",
+      "trendTitle": "الاتجاه الشهري",
+      "trendDescription": "الدخل والمصروفات خلال آخر {count} شهراً.",
+      "emptyTrend": "لا شيء لعرضه بعد. سجّل بعض المعاملات أولاً.",
+      "trendLabel": "الدخل والمصروفات شهرياً، بعملة {currency}",
+      "legendIncome": "الدخل",
+      "legendExpense": "المصروفات",
+      "averageIncome": "متوسط الدخل شهرياً",
+      "averageExpense": "متوسط المصروفات شهرياً",
+      "tableMonth": "الشهر",
+      "tableNet": "الصافي",
+      "errorLoad": "تعذّر تحميل هذا التقرير."
     }
   }
 }
