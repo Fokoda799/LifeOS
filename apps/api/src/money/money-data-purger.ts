@@ -6,6 +6,7 @@ import {
 import { AccountsService } from './accounts/accounts.service';
 import { CategoriesService } from './categories/categories.service';
 import { BudgetsService } from './budgets/budgets.service';
+import { GoalsService } from './goals/goals.service';
 import { RecurringService } from './recurring/recurring.service';
 import { TransactionsService } from './transactions/transactions.service';
 
@@ -20,6 +21,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly transactions: TransactionsService,
     private readonly budgets: BudgetsService,
     private readonly recurring: RecurringService,
+    private readonly goals: GoalsService,
   ) {}
 
   onModuleInit() {
@@ -32,6 +34,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
     await this.recurring.removeAllForUser(userId);
     await this.transactions.removeAllForUser(userId);
     await this.budgets.removeAllForUser(userId);
+    await this.goals.removeAllForUser(userId);
     await this.categories.removeAllForUser(userId);
     await this.accounts.removeAllForUser(userId);
   }

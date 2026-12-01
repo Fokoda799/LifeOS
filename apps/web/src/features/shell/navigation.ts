@@ -44,7 +44,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "transactions", href: "/money/transactions", icon: ArrowLeftRight, enabled: true },
     { key: "recurring", href: "/money/recurring", icon: Repeat, enabled: true },
     { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
-    { key: "goals", href: "/money/goals", icon: Target, enabled: false },
+    { key: "goals", href: "/money/goals", icon: Target, enabled: true },
     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: false },
   ],
 };
