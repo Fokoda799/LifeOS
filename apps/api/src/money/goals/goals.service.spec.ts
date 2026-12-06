@@ -249,4 +249,25 @@ describe('GoalsService', () => {
     await service.removeAllForUser('u1');
     expect(order).toEqual(['contributions', 'goals']);
   });
+
+  describe('contributions', () => {
+    it('lists the history of an owned goal, newest first', async () => {
+      const { prisma, service } = setup();
+      prisma.goalContribution.findMany.mockResolvedValue([contribution()]);
+      const res = await service.contributions('u1', 'g1');
+      expect(res).toHaveLength(1);
+      expect(prisma.goalContribution.findMany.mock.calls[0][0].where).toEqual({
+        userId: 'u1',
+        goalId: 'g1',
+      });
+    });
+
+    it('404s for a goal that is not the user’s', async () => {
+      const { prisma, service } = setup();
+      prisma.goal.findFirst.mockResolvedValue(null);
+      await expect(service.contributions('u1', 'g1')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
 });

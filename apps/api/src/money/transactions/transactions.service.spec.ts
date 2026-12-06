@@ -337,4 +337,19 @@ describe('TransactionsService', () => {
       userId: 'u1',
     });
   });
+
+  describe('spending', () => {
+    it('sums only expenses, whatever type filter was sent, and only the user’s', async () => {
+      const { prisma, service } = setup();
+      prisma.transaction.groupBy.mockResolvedValue([
+        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 3_000n } },
+        { categoryId: 'k2', currency: 'MAD', _sum: { amount: 9_000n } },
+      ]);
+      const res = await service.spending('u1', { type: 'income' });
+      const where = prisma.transaction.groupBy.mock.calls[0][0].where;
+      expect(JSON.stringify(where)).toContain('"userId":"u1"');
+      expect(JSON.stringify(where)).toContain('"type":"expense"');
+      expect(res.items.map((i) => i.categoryId)).toEqual(['k2', 'k1']);
+    });
+  });
 });

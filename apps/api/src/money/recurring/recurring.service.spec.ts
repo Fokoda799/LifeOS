@@ -1,4 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { RecurringService } from './recurring.service';
 
 const rule = (over = {}) => ({
@@ -228,5 +232,28 @@ describe('RecurringService', () => {
     expect(
       prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
     ).toEqual({ userId: 'u1' });
+  });
+
+  describe('list and update guards', () => {
+    it('lists only the user’s rules, soonest first', async () => {
+      const { prisma, service } = setup();
+      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
+      const res = await service.list('u1');
+      expect(res.recurring).toHaveLength(1);
+      expect(
+        prisma.recurringTransaction.findMany.mock.calls[0][0].where,
+      ).toEqual({
+        userId: 'u1',
+      });
+    });
+
+    it('refuses an end date before the start date', async () => {
+      const { prisma, service } = setup();
+      prisma.recurringTransaction.findFirst.mockResolvedValue(rule());
+      await expect(
+        service.update('u1', 'r1', { endsOn: '2026-08-01' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.recurringTransaction.updateMany).not.toHaveBeenCalled();
+    });
   });
 });

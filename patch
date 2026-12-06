@@ -1,1610 +1,731 @@
-diff --git a/apps/api/src/money/backup/dedupe.spec.ts b/apps/api/src/money/backup/dedupe.spec.ts
-index 84a49bf..cd83277 100644
---- a/apps/api/src/money/backup/dedupe.spec.ts
-+++ b/apps/api/src/money/backup/dedupe.spec.ts
-@@ -26,7 +26,9 @@ describe('duplicates', () => {
-       existing,
-     );
-     expect(duplicates).toHaveLength(1);
--    expect(fresh.map((r) => (r as { id: number }).id)).toEqual([2, 3]);
-+    expect(fresh.map((r) => (r as unknown as { id: number }).id)).toEqual([
-+      2, 3,
-+    ]);
-   });
- 
-   it('does not change the counts it is given', () => {
-diff --git a/apps/api/src/money/backup/sections/rates.section.ts b/apps/api/src/money/backup/sections/rates.section.ts
+diff --git a/apps/api/src/money/backup/sections-more.spec.ts b/apps/api/src/money/backup/sections-more.spec.ts
 new file mode 100644
-index 0000000..f754bca
+index 0000000..bc1240c
 --- /dev/null
-+++ b/apps/api/src/money/backup/sections/rates.section.ts
-@@ -0,0 +1,69 @@
-+import { Injectable } from '@nestjs/common';
-+import {
-+  currencySchema,
-+  rateSchema,
-+  rateToScaled,
-+  scaledToRate,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  emptyResult,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { RegisteredSection } from './section-base';
++++ b/apps/api/src/money/backup/sections-more.spec.ts
+@@ -0,0 +1,564 @@
++import { ConflictException } from '@nestjs/common';
++import { describe, expect, it, vi } from 'vitest';
++import { BackupRegistry } from './backup-registry';
++import type { RestoreContext } from './backup-section';
++import { AccountsSection } from './sections/accounts.section';
++import { BudgetsSection } from './sections/budgets.section';
++import { CategoriesSection } from './sections/categories.section';
++import { GoalsSection } from './sections/goals.section';
++import { RatesSection } from './sections/rates.section';
++import { RecurringSection } from './sections/recurring.section';
++import { TransactionsSection } from './sections/transactions.section';
 +
-+const rowSchema = z.object({
-+  base: currencySchema,
-+  currency: currencySchema,
-+  rate: rateSchema,
++const reg = () => new BackupRegistry();
++const ctx = (
++  db: unknown,
++  mode: 'merge' | 'replace' = 'merge',
++): RestoreContext => ({
++  db: db as never,
++  userId: 'u1',
++  mode,
++  ids: new Map(),
++});
++const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
++
++describe('sections register themselves once', () => {
++  it('adds each section to the registry on module init, in restore order', () => {
++    const registry = reg();
++    for (const S of [
++      TransactionsSection,
++      CategoriesSection,
++      AccountsSection,
++      RatesSection,
++    ]) {
++      new S(registry).onModuleInit();
++    }
++    expect(registry.sections().map((s) => s.key)).toEqual([
++      'rates',
++      'accounts',
++      'categories',
++      'transactions',
++    ]);
++  });
 +});
 +
-+@Injectable()
-+export class RatesSection extends RegisteredSection implements BackupSection {
-+  readonly key = 'rates';
-+  readonly order = 5;
++describe('CategoriesSection', () => {
++  const existing = (extra: object[] = []) => [
++    { id: 'd1', kind: 'expense', systemKey: 'groceries', name: null },
++    ...extra,
++  ];
++  const dbWith = (rows: object[], total = rows.length) => ({
++    category: {
++      createMany: vi.fn().mockResolvedValue({ count: 0 }),
++      findMany: vi.fn().mockResolvedValue(rows),
++      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
++      create: vi.fn().mockResolvedValue({ id: 'new1' }),
++      total,
++    },
++  });
++  const def = {
++    id: 'f1',
++    kind: 'expense',
++    systemKey: 'groceries',
++    name: null,
++    icon: 'cart',
++    color: 'teal',
++    archivedAt: null,
++  };
++  const custom = (over: object = {}) => ({
++    id: 'f2',
++    kind: 'expense',
++    systemKey: null,
++    name: 'Pets',
++    icon: 'pet',
++    color: 'pink',
++    archivedAt: null,
++    ...over,
++  });
 +
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
-+  }
-+
-+  async export(userId: string, db: Db) {
-+    const rows = await db.exchangeRate.findMany({
-+      where: { userId },
-+      orderBy: [{ base: 'asc' }, { currency: 'asc' }],
-+    });
-+    return rows.map((r: { base: string; currency: string; rate: bigint }) => ({
-+      base: r.base,
-+      currency: r.currency,
-+      rate: scaledToRate(r.rate),
-+    }));
-+  }
-+
-+  async wipe(userId: string, db: Db) {
-+    await db.exchangeRate.deleteMany({ where: { userId } });
-+  }
-+
-+  /** A rate you already set is kept (merge). Replace starts from an empty table. */
-+  async restore({ db, userId }: RestoreContext, rows: unknown[]) {
-+    const result = emptyResult();
-+    const valid = parseRows(rows, rowSchema, result).filter(
-+      (r) => r.currency !== r.base,
++  it('maps defaults to your own copy and matches custom ones by kind and name', async () => {
++    const db = dbWith(
++      existing([{ id: 'c9', kind: 'expense', systemKey: null, name: 'pets' }]),
 +    );
-+    const { count } = await db.exchangeRate.createMany({
-+      data: valid.map((r) => ({
-+        userId,
-+        base: r.base,
-+        currency: r.currency,
-+        rate: rateToScaled(r.rate),
-+      })),
-+      skipDuplicates: true,
++    const c = ctx(db);
++    const res = await new CategoriesSection(reg()).restore(c, [
++      def,
++      custom(),
++      custom({ id: 'f3', name: 'Gifts' }),
++    ]);
++    expect(res).toMatchObject({ created: 1, skipped: 2, failed: 0 });
++    const map = c.ids.get('categories')!;
++    expect([map.get('f1'), map.get('f2'), map.get('f3')]).toEqual([
++      'd1',
++      'c9',
++      'new1',
++    ]);
++    expect(db.category.updateMany).not.toHaveBeenCalled();
++  });
++
++  it('takes archived state of defaults from the file only when replacing', async () => {
++    const db = dbWith(existing());
++    await new CategoriesSection(reg()).restore(ctx(db, 'replace'), [
++      { ...def, archivedAt: '2026-11-01T00:00:00.000Z' },
++    ]);
++    expect(db.category.updateMany.mock.calls[0][0]).toMatchObject({
++      where: { id: 'd1', userId: 'u1' },
++      data: { archivedAt: new Date('2026-11-01T00:00:00.000Z') },
 +    });
-+    result.created = count;
-+    result.skipped = valid.length - count;
-+    return result;
-+  }
-+}
++  });
++
++  it('reports unknown defaults and unnamed custom categories', async () => {
++    const db = dbWith(existing());
++    const res = await new CategoriesSection(reg()).restore(ctx(db), [
++      { ...def, id: 'x', systemKey: 'from_the_future' },
++      custom({ name: null }),
++    ]);
++    expect(res).toMatchObject({ created: 0, failed: 2 });
++  });
++
++  it('stops, and so rolls back, when the category limit would be passed', async () => {
++    const full = Array.from({ length: 100 }, (_, i) => ({
++      id: `c${i}`,
++      kind: 'income',
++      systemKey: null,
++      name: `n${i}`,
++    }));
++    await expect(
++      new CategoriesSection(reg()).restore(ctx(dbWith(full)), [custom()]),
++    ).rejects.toBeInstanceOf(ConflictException);
++  });
++
++  it('exports and wipes only the user’s categories', async () => {
++    const db = {
++      category: {
++        findMany: vi.fn().mockResolvedValue([
++          {
++            id: 'k',
++            kind: 'income',
++            systemKey: null,
++            name: 'Gig',
++            icon: 'tag',
++            color: 'blue',
++            archivedAt: d('2026-11-02'),
++          },
++        ]),
++        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++      },
++    };
++    const s = new CategoriesSection(reg());
++    expect(await s.export('u1', db as never)).toEqual([
++      {
++        id: 'k',
++        kind: 'income',
++        systemKey: null,
++        name: 'Gig',
++        icon: 'tag',
++        color: 'blue',
++        archivedAt: '2026-11-02T00:00:00.000Z',
++      },
++    ]);
++    await s.wipe('u1', db as never);
++    expect(db.category.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++    });
++  });
++});
++
++describe('GoalsSection', () => {
++  const goalRow = (over: object = {}) => ({
++    id: 'g1',
++    name: 'Laptop',
++    icon: 'laptop',
++    color: 'blue',
++    currency: 'MAD',
++    targetAmount: '1000000',
++    deadline: '2027-06-30',
++    archivedAt: null,
++    contributions: [
++      { kind: 'deposit', amount: '50000', date: '2026-11-10', note: null },
++      { kind: 'withdrawal', amount: '0', date: '2026-11-11', note: null },
++    ],
++    ...over,
++  });
++  const dbWith = (existing: object[] = []) => ({
++    goal: {
++      findMany: vi.fn().mockResolvedValue(existing),
++      create: vi.fn().mockResolvedValue({ id: 'ng1' }),
++      deleteMany: vi.fn(),
++    },
++    goalContribution: {
++      createMany: vi.fn().mockResolvedValue({ count: 1 }),
++      findMany: vi.fn(),
++      deleteMany: vi.fn(),
++    },
++  });
++
++  it('creates a goal with its valid contributions and reports the bad ones', async () => {
++    const db = dbWith();
++    const c = ctx(db);
++    const res = await new GoalsSection(reg()).restore(c, [goalRow()]);
++    expect(res).toMatchObject({ created: 1, skipped: 0, failed: 1 });
++    expect(c.ids.get('goals')!.get('g1')).toBe('ng1');
++    const data = db.goalContribution.createMany.mock.calls[0][0].data;
++    expect(data).toEqual([
++      {
++        userId: 'u1',
++        goalId: 'ng1',
++        kind: 'deposit',
++        amount: 50_000n,
++        date: d('2026-11-10'),
++        note: null,
++      },
++    ]);
++  });
++
++  it('keeps a goal you already have, with its own history', async () => {
++    const db = dbWith([{ id: 'old', name: 'laptop', currency: 'MAD' }]);
++    const res = await new GoalsSection(reg()).restore(ctx(db), [goalRow()]);
++    expect(res).toMatchObject({ created: 0, skipped: 1 });
++    expect(db.goal.create).not.toHaveBeenCalled();
++    expect(db.goalContribution.createMany).not.toHaveBeenCalled();
++  });
++
++  it('stops at the goal limit', async () => {
++    const many = Array.from({ length: 50 }, (_, i) => ({
++      id: `x${i}`,
++      name: `g${i}`,
++      currency: 'MAD',
++    }));
++    await expect(
++      new GoalsSection(reg()).restore(ctx(dbWith(many)), [goalRow()]),
++    ).rejects.toBeInstanceOf(ConflictException);
++  });
++
++  it('exports goals with their contributions and wipes contributions first', async () => {
++    const db = dbWith();
++    db.goal.findMany.mockResolvedValue([
++      {
++        id: 'g1',
++        name: 'Laptop',
++        icon: 'laptop',
++        color: 'blue',
++        currency: 'MAD',
++        targetAmount: 1_000_000n,
++        deadline: d('2027-06-30'),
++        archivedAt: null,
++      },
++    ]);
++    db.goalContribution.findMany.mockResolvedValue([
++      {
++        goalId: 'g1',
++        kind: 'deposit',
++        amount: 50_000n,
++        date: d('2026-11-10'),
++        note: 'Salary',
++      },
++      {
++        goalId: 'other',
++        kind: 'deposit',
++        amount: 1n,
++        date: d('2026-11-10'),
++        note: null,
++      },
++    ]);
++    const s = new GoalsSection(reg());
++    const out = (await s.export('u1', db as never)) as {
++      contributions: unknown[];
++      deadline: string;
++    }[];
++    expect(out).toHaveLength(1);
++    expect(out[0].deadline).toBe('2027-06-30');
++    expect(out[0].contributions).toEqual([
++      { kind: 'deposit', amount: '50000', date: '2026-11-10', note: 'Salary' },
++    ]);
++    await s.wipe('u1', db as never);
++    expect(
++      db.goalContribution.deleteMany.mock.invocationCallOrder[0],
++    ).toBeLessThan(db.goal.deleteMany.mock.invocationCallOrder[0]);
++  });
++});
++
++describe('RatesSection', () => {
++  it('exports readable rates and wipes the user’s', async () => {
++    const db = {
++      exchangeRate: {
++        findMany: vi
++          .fn()
++          .mockResolvedValue([
++            { base: 'MAD', currency: 'EUR', rate: 10_800_000_000n },
++          ]),
++        deleteMany: vi.fn(),
++        createMany: vi.fn().mockResolvedValue({ count: 1 }),
++      },
++    };
++    const s = new RatesSection(reg());
++    expect(await s.export('u1', db as never)).toEqual([
++      { base: 'MAD', currency: 'EUR', rate: '10.8' },
++    ]);
++    await s.wipe('u1', db as never);
++    expect(db.exchangeRate.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++    });
++  });
++
++  it('restores scaled rates, skips ones you have and drops base-to-base and bad rows', async () => {
++    const db = {
++      exchangeRate: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
++    };
++    const res = await new RatesSection(reg()).restore(ctx(db), [
++      { base: 'MAD', currency: 'EUR', rate: '10.8' },
++      { base: 'MAD', currency: 'USD', rate: '9.9' },
++      { base: 'MAD', currency: 'MAD', rate: '1' },
++      { base: 'MAD', currency: 'GBP', rate: '0' },
++    ]);
++    expect(res).toMatchObject({ created: 1, skipped: 1, failed: 1 });
++    expect(db.exchangeRate.createMany.mock.calls[0][0]).toMatchObject({
++      skipDuplicates: true,
++      data: [
++        { userId: 'u1', base: 'MAD', currency: 'EUR', rate: 10_800_000_000n },
++        { userId: 'u1', base: 'MAD', currency: 'USD', rate: 9_900_000_000n },
++      ],
++    });
++  });
++});
++
++describe('RecurringSection', () => {
++  const base = {
++    type: 'expense',
++    amount: '50000',
++    currency: 'MAD',
++    accountId: 'a1',
++    toAccountId: null,
++    categoryId: 'c1',
++    note: 'Rent',
++    frequency: 'monthly',
++    interval: 1,
++    startsOn: '2026-09-01',
++    endsOn: null,
++    runCount: 3,
++    nextRunOn: '2026-12-01',
++    paused: false,
++  };
++  const withIds = (db: unknown) => {
++    const c = ctx(db);
++    c.ids.set(
++      'accounts',
++      new Map([
++        ['a1', 'x1'],
++        ['a2', 'x2'],
++      ]),
++    );
++    c.ids.set('categories', new Map([['c1', 'y1']]));
++    return c;
++  };
++  const dbWith = (existing: object[] = []) => ({
++    recurringTransaction: {
++      findMany: vi.fn().mockResolvedValue(existing),
++      createMany: vi.fn().mockResolvedValue({ count: 1 }),
++      deleteMany: vi.fn(),
++    },
++  });
++
++  it('remaps references, keeps the schedule state and skips rules you already have', async () => {
++    const db = dbWith([
++      {
++        type: 'expense',
++        accountId: 'x1',
++        toAccountId: null,
++        categoryId: 'y1',
++        amount: 70_000n,
++        frequency: 'monthly',
++        interval: 1,
++        startsOn: d('2026-09-01'),
++        note: 'Gym',
++      },
++    ]);
++    const res = await new RecurringSection(reg()).restore(withIds(db), [
++      base,
++      { ...base, amount: '70000', note: 'Gym' },
++      { ...base, note: 'Rent' }, // same as the first one in the file
++    ]);
++    expect(res).toMatchObject({ created: 1, skipped: 2, failed: 0 });
++    expect(
++      db.recurringTransaction.createMany.mock.calls[0][0].data[0],
++    ).toMatchObject({
++      userId: 'u1',
++      accountId: 'x1',
++      categoryId: 'y1',
++      amount: 50_000n,
++      runCount: 3,
++      nextRunOn: d('2026-12-01'),
++      startsOn: d('2026-09-01'),
++      paused: false,
++    });
++  });
++
++  it('restores transfers and rejects rules with missing accounts or categories', async () => {
++    const db = dbWith();
++    const res = await new RecurringSection(reg()).restore(withIds(db), [
++      {
++        ...base,
++        type: 'transfer',
++        toAccountId: 'a2',
++        categoryId: null,
++        note: 'Save',
++      },
++      {
++        ...base,
++        type: 'transfer',
++        toAccountId: 'a1',
++        categoryId: null,
++        note: 'Same',
++      },
++      { ...base, accountId: 'nope', note: 'No account' },
++      { ...base, categoryId: 'nope', note: 'No category' },
++      { ...base, interval: 99, note: 'Bad interval' },
++    ]);
++    expect(res).toMatchObject({ created: 1, failed: 4 });
++    expect(
++      db.recurringTransaction.createMany.mock.calls[0][0].data[0],
++    ).toMatchObject({
++      type: 'transfer',
++      toAccountId: 'x2',
++      categoryId: null,
++    });
++  });
++
++  it('exports dates as days and wipes only the user’s rules', async () => {
++    const db = dbWith([
++      {
++        type: 'expense',
++        amount: 50_000n,
++        currency: 'MAD',
++        accountId: 'a1',
++        toAccountId: null,
++        categoryId: 'c1',
++        note: null,
++        frequency: 'weekly',
++        interval: 2,
++        startsOn: d('2026-09-01'),
++        endsOn: d('2027-01-01'),
++        runCount: 2,
++        nextRunOn: null,
++        paused: true,
++      },
++    ]);
++    const s = new RecurringSection(reg());
++    expect(await s.export('u1', db as never)).toEqual([
++      {
++        type: 'expense',
++        amount: '50000',
++        currency: 'MAD',
++        accountId: 'a1',
++        toAccountId: null,
++        categoryId: 'c1',
++        note: null,
++        frequency: 'weekly',
++        interval: 2,
++        startsOn: '2026-09-01',
++        endsOn: '2027-01-01',
++        runCount: 2,
++        nextRunOn: null,
++        paused: true,
++      },
++    ]);
++    await s.wipe('u1', db as never);
++    expect(db.recurringTransaction.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++    });
++  });
++});
++
++describe('exports of the other sections', () => {
++  it('writes amounts as strings and dates as days', async () => {
++    const db = {
++      account: {
++        findMany: vi.fn().mockResolvedValue([
++          {
++            id: 'a1',
++            name: 'Cash',
++            type: 'cash',
++            currency: 'MAD',
++            openingBalance: 500n,
++            archivedAt: null,
++          },
++        ]),
++        deleteMany: vi.fn(),
++      },
++      budget: {
++        findMany: vi.fn().mockResolvedValue([
++          {
++            categoryId: null,
++            currency: 'MAD',
++            amount: 9_000n,
++            startsOn: d('2026-11-01'),
++          },
++        ]),
++        deleteMany: vi.fn(),
++      },
++      transaction: {
++        findMany: vi.fn().mockResolvedValue([
++          {
++            type: 'income',
++            amount: 1_000n,
++            currency: 'MAD',
++            accountId: 'a1',
++            toAccountId: null,
++            categoryId: 'c1',
++            date: d('2026-11-05'),
++            note: null,
++          },
++        ]),
++        deleteMany: vi.fn(),
++      },
++    };
++    expect(await new AccountsSection(reg()).export('u1', db as never)).toEqual([
++      {
++        id: 'a1',
++        name: 'Cash',
++        type: 'cash',
++        currency: 'MAD',
++        openingBalance: '500',
++        archivedAt: null,
++      },
++    ]);
++    expect(await new BudgetsSection(reg()).export('u1', db as never)).toEqual([
++      {
++        categoryId: null,
++        currency: 'MAD',
++        amount: '9000',
++        startsOn: '2026-11',
++      },
++    ]);
++    expect(
++      await new TransactionsSection(reg()).export('u1', db as never),
++    ).toEqual([
++      {
++        type: 'income',
++        amount: '1000',
++        currency: 'MAD',
++        accountId: 'a1',
++        toAccountId: null,
++        categoryId: 'c1',
++        date: '2026-11-05',
++        note: null,
++      },
++    ]);
++    for (const s of [
++      new AccountsSection(reg()),
++      new BudgetsSection(reg()),
++      new TransactionsSection(reg()),
++    ]) {
++      await s.wipe('u1', db as never);
++    }
++    expect(db.account.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++    });
++    expect(db.budget.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++    });
++    expect(db.transaction.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++    });
++  });
++});
 diff --git a/apps/api/src/money/budgets/budgets.service.spec.ts b/apps/api/src/money/budgets/budgets.service.spec.ts
-index a88c624..f586daf 100644
+index f586daf..cb25329 100644
 --- a/apps/api/src/money/budgets/budgets.service.spec.ts
 +++ b/apps/api/src/money/budgets/budgets.service.spec.ts
-@@ -3,6 +3,7 @@ import {
-   ConflictException,
-   NotFoundException,
- } from '@nestjs/common';
-+import { makeConverter } from '@lifeos/shared';
- import { BudgetsService } from './budgets.service';
- import { monthStart } from './budget-months';
- 
-@@ -34,7 +35,14 @@ function setup() {
-     transaction: { groupBy: vi.fn().mockResolvedValue([]) },
-   };
-   prisma.$transaction = vi.fn().mockImplementation((fn) => fn(prisma));
--  return { prisma, service: new BudgetsService(prisma as never) };
-+  const rates = {
-+    converter: vi.fn().mockResolvedValue(makeConverter('MAD', [])),
-+  };
-+  return {
-+    prisma,
-+    rates,
-+    service: new BudgetsService(prisma as never, rates as never),
-+  };
- }
- 
- describe('BudgetsService', () => {
-@@ -235,4 +243,23 @@ describe('BudgetsService', () => {
-       userId: 'u1',
+@@ -262,4 +262,19 @@ describe('BudgetsService', () => {
+       expect(budgets[0].spent).toBe('64000');
      });
    });
-+  describe('spending in other currencies', () => {
-+    it('counts converted spending toward a limit in the main currency', async () => {
-+      const { prisma, rates, service } = setup();
-+      rates.converter.mockResolvedValue(
-+        makeConverter('MAD', [{ currency: 'EUR', rate: '10.8' }]),
-+      );
++
++  describe('history', () => {
++    it('shows limit and spending only for months a limit applied', async () => {
++      const { prisma, service } = setup();
 +      prisma.budget.findMany.mockResolvedValue([
-+        budgetRow({ categoryId: null, scopeKey: 'overall', amount: 500000n }),
++        budgetRow({ startsOn: monthStart('2026-10') }),
 +      ]);
 +      prisma.transaction.groupBy.mockResolvedValue([
-+        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 10000n } },
-+        { categoryId: 'k1', currency: 'EUR', _sum: { amount: 5000n } },
-+        { categoryId: 'k2', currency: 'USD', _sum: { amount: 9999n } },
++        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 25_000n } },
 +      ]);
-+      const { budgets } = await service.list('u1', '2026-11');
-+      // 100.00 MAD + 50.00 EUR * 10.8 = 640.00 MAD. USD has no rate, so it is left out.
-+      expect(budgets[0].spent).toBe('64000');
++      const res = await service.history('u1', { month: '2026-11', months: 3 });
++      expect(res.months.map((m) => m.month)).toEqual(['2026-10', '2026-11']);
++      expect(res.months[0]).toMatchObject({ currency: 'MAD', spent: '25000' });
 +    });
 +  });
  });
-diff --git a/apps/api/src/money/budgets/budgets.service.ts b/apps/api/src/money/budgets/budgets.service.ts
-index 4336935..a8baab2 100644
---- a/apps/api/src/money/budgets/budgets.service.ts
-+++ b/apps/api/src/money/budgets/budgets.service.ts
-@@ -12,6 +12,7 @@ import type {
-   SetBudgetInput,
- } from '@lifeos/shared';
- import { PrismaService } from '../../prisma/prisma.service';
-+import { RatesService } from '../rates/rates.service';
- import {
-   effectiveRows,
-   monthTotals,
-@@ -26,7 +27,10 @@ export const OVERALL = 'overall';
- 
- @Injectable()
- export class BudgetsService {
--  constructor(private readonly prisma: PrismaService) {}
-+  constructor(
-+    private readonly prisma: PrismaService,
-+    private readonly rates: RatesService,
-+  ) {}
- 
-   /** The budgets in force in a month, with what was spent against each. */
-   async list(userId: string, month: string): Promise<BudgetsResponse> {
-@@ -188,7 +192,7 @@ export class BudgetsService {
-       },
-       _sum: { amount: true },
-     });
--    return groups.map(
-+    const rows: SpentRow[] = groups.map(
-       (g: {
-         categoryId: string | null;
-         currency: string;
-@@ -199,5 +203,20 @@ export class BudgetsService {
-         sum: g._sum.amount ?? 0n,
-       }),
-     );
-+    // Spending in other currencies also counts toward limits in the main currency, at your rates.
-+    const converter = await this.rates.converter(userId);
-+    const converted: SpentRow[] = [];
-+    for (const r of rows) {
-+      if (r.currency === converter.base) continue;
-+      const sum = converter.convert(r.sum.toString(), r.currency);
-+      if (sum !== null) {
-+        converted.push({
-+          categoryId: r.categoryId,
-+          currency: converter.base,
-+          sum: BigInt(sum),
-+        });
-+      }
-+    }
-+    return [...rows, ...converted];
-   }
- }
-diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
-index 3d34ef4..db0e9b2 100644
---- a/apps/api/src/money/money-data-purger.spec.ts
-+++ b/apps/api/src/money/money-data-purger.spec.ts
-@@ -18,12 +18,13 @@ describe('MoneyDataPurger', () => {
-       step('budgets') as never,
-       step('recurring') as never,
-       step('goals') as never,
-+      step('rates') as never,
-     );
-     purger.onModuleInit();
-     expect(registry.register).toHaveBeenCalledWith(purger);
- 
-     await purger.purge('u1');
--    expect(order).toHaveLength(6);
-+    expect(order).toHaveLength(7);
-     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
-     expect(order.indexOf('transactions')).toBeLessThan(
-       order.indexOf('accounts'),
-diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
-index 45d61bc..2c4b77f 100644
---- a/apps/api/src/money/money-data-purger.ts
-+++ b/apps/api/src/money/money-data-purger.ts
-@@ -7,6 +7,7 @@ import { AccountsService } from './accounts/accounts.service';
- import { CategoriesService } from './categories/categories.service';
- import { BudgetsService } from './budgets/budgets.service';
- import { GoalsService } from './goals/goals.service';
-+import { RatesService } from './rates/rates.service';
- import { RecurringService } from './recurring/recurring.service';
- import { TransactionsService } from './transactions/transactions.service';
- 
-@@ -22,6 +23,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
-     private readonly budgets: BudgetsService,
-     private readonly recurring: RecurringService,
-     private readonly goals: GoalsService,
-+    private readonly rates: RatesService,
-   ) {}
- 
-   onModuleInit() {
-@@ -37,5 +39,6 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
-     await this.goals.removeAllForUser(userId);
-     await this.categories.removeAllForUser(userId);
-     await this.accounts.removeAllForUser(userId);
-+    await this.rates.removeAllForUser(userId);
-   }
- }
-diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
-index 8f637de..2b561f3 100644
---- a/apps/api/src/money/money.module.ts
-+++ b/apps/api/src/money/money.module.ts
-@@ -18,6 +18,9 @@ import { GoalsService } from './goals/goals.service';
- import { MoneyDataPurger } from './money-data-purger';
- import { CategoriesController } from './categories/categories.controller';
- import { CategoriesService } from './categories/categories.service';
-+import { RatesController } from './rates/rates.controller';
-+import { RatesService } from './rates/rates.service';
-+import { RatesSection } from './backup/sections/rates.section';
- import { RecurringController } from './recurring/recurring.controller';
- import { RecurringScheduler } from './recurring/recurring.scheduler';
- import { RecurringService } from './recurring/recurring.service';
-@@ -37,6 +40,7 @@ import { TransactionsService } from './transactions/transactions.service';
-     GoalsController,
-     ReportsController,
-     BackupController,
-+    RatesController,
-   ],
-   providers: [
-     AccountsService,
-@@ -48,9 +52,11 @@ import { TransactionsService } from './transactions/transactions.service';
-     RecurringScheduler,
-     GoalsService,
-     ReportsService,
-+    RatesService,
-     BackupRegistry,
-     BackupService,
-     // A new Money table = one more section here (and its file in backup/sections).
-+    RatesSection,
-     AccountsSection,
-     CategoriesSection,
-     GoalsSection,
-diff --git a/apps/api/src/money/rates/rates.controller.ts b/apps/api/src/money/rates/rates.controller.ts
-new file mode 100644
-index 0000000..b56c7c3
---- /dev/null
-+++ b/apps/api/src/money/rates/rates.controller.ts
-@@ -0,0 +1,64 @@
-+import {
-+  Body,
-+  Controller,
-+  Delete,
-+  Get,
-+  HttpCode,
-+  Param,
-+  Put,
-+} from '@nestjs/common';
-+import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
-+import {
-+  currencySchema,
-+  exchangeRateSchema,
-+  ratesResponseSchema,
-+  setRateSchema,
-+  type SetRateInput,
-+} from '@lifeos/shared';
-+import { CurrentUser } from '../../auth/current-user.decorator';
-+import { ApiErrors, ZodBody, ZodResponse } from '../../common/openapi';
-+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
-+import { RequireTool } from '../../users/tools/tool-access';
-+import { RatesService } from './rates.service';
+diff --git a/apps/api/src/money/goals/goals.service.spec.ts b/apps/api/src/money/goals/goals.service.spec.ts
+index 576f2c4..a1afbdc 100644
+--- a/apps/api/src/money/goals/goals.service.spec.ts
++++ b/apps/api/src/money/goals/goals.service.spec.ts
+@@ -249,4 +249,25 @@ describe('GoalsService', () => {
+     await service.removeAllForUser('u1');
+     expect(order).toEqual(['contributions', 'goals']);
+   });
 +
-+const currencyPipe = new ZodValidationPipe(currencySchema);
-+
-+@ApiTags('money')
-+@ApiBearerAuth()
-+@ApiCookieAuth('access_token')
-+@RequireTool('money')
-+@Controller('money/rates')
-+export class RatesController {
-+  constructor(private readonly rates: RatesService) {}
-+
-+  /** Your main currency, the rates you set, and the other currencies you use. */
-+  @Get()
-+  @ZodResponse(200, ratesResponseSchema)
-+  @ApiErrors(401, 403)
-+  list(@CurrentUser() user: { id: string }) {
-+    return this.rates.list(user.id);
-+  }
-+
-+  /** How much 1 unit of `currency` is worth in your main currency. */
-+  @Put(':currency')
-+  @ZodBody(setRateSchema)
-+  @ZodResponse(200, exchangeRateSchema)
-+  @ApiErrors(400, 401, 403, 409)
-+  set(
-+    @CurrentUser() user: { id: string },
-+    @Param('currency', currencyPipe) currency: string,
-+    @Body(new ZodValidationPipe(setRateSchema)) body: SetRateInput,
-+  ) {
-+    return this.rates.set(user.id, currency, body);
-+  }
-+
-+  @Delete(':currency')
-+  @HttpCode(204)
-+  @ApiErrors(401, 403, 404)
-+  async remove(
-+    @CurrentUser() user: { id: string },
-+    @Param('currency', currencyPipe) currency: string,
-+  ) {
-+    await this.rates.remove(user.id, currency);
-+  }
-+}
-diff --git a/apps/api/src/money/rates/rates.service.spec.ts b/apps/api/src/money/rates/rates.service.spec.ts
-new file mode 100644
-index 0000000..8a80758
---- /dev/null
-+++ b/apps/api/src/money/rates/rates.service.spec.ts
-@@ -0,0 +1,109 @@
-+import {
-+  BadRequestException,
-+  ConflictException,
-+  NotFoundException,
-+} from '@nestjs/common';
-+import { RatesService } from './rates.service';
-+
-+function setup(currency = 'MAD') {
-+  const prisma = {
-+    exchangeRate: {
-+      findMany: vi.fn().mockResolvedValue([]),
-+      findUnique: vi.fn().mockResolvedValue(null),
-+      count: vi.fn().mockResolvedValue(0),
-+      upsert: vi.fn().mockImplementation(({ create }) =>
-+        Promise.resolve({
-+          ...create,
-+          updatedAt: new Date('2026-12-06T10:00:00Z'),
-+        }),
-+      ),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    account: { findMany: vi.fn().mockResolvedValue([]) },
-+    goal: { findMany: vi.fn().mockResolvedValue([]) },
-+  };
-+  const users = { findById: vi.fn().mockResolvedValue({ currency }) };
-+  return { prisma, service: new RatesService(prisma as never, users as never) };
-+}
-+
-+describe('RatesService', () => {
-+  it('lists rates for the current main currency and the other currencies in use', async () => {
-+    const { prisma, service } = setup();
-+    prisma.exchangeRate.findMany.mockResolvedValue([
-+      {
-+        currency: 'EUR',
-+        rate: 10_800_000_000n,
-+        updatedAt: new Date('2026-12-01T00:00:00Z'),
-+      },
-+    ]);
-+    prisma.account.findMany.mockResolvedValue([
-+      { currency: 'MAD' },
-+      { currency: 'EUR' },
-+      { currency: 'USD' },
-+    ]);
-+    prisma.goal.findMany.mockResolvedValue([{ currency: 'USD' }]);
-+    const res = await service.list('u1');
-+    expect(res.base).toBe('MAD');
-+    expect(res.rates).toEqual([
-+      { currency: 'EUR', rate: '10.8', updatedAt: '2026-12-01T00:00:00.000Z' },
-+    ]);
-+    expect(res.used).toEqual(['EUR', 'USD']);
-+    expect(prisma.exchangeRate.findMany.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+      base: 'MAD',
++  describe('contributions', () => {
++    it('lists the history of an owned goal, newest first', async () => {
++      const { prisma, service } = setup();
++      prisma.goalContribution.findMany.mockResolvedValue([contribution()]);
++      const res = await service.contributions('u1', 'g1');
++      expect(res).toHaveLength(1);
++      expect(prisma.goalContribution.findMany.mock.calls[0][0].where).toEqual({
++        userId: 'u1',
++        goalId: 'g1',
++      });
 +    });
-+  });
 +
-+  it('stores the rate scaled, never as a float', async () => {
-+    const { prisma, service } = setup();
-+    const res = await service.set('u1', 'EUR', { rate: '10.8' });
-+    expect(prisma.exchangeRate.upsert.mock.calls[0][0].create).toMatchObject({
-+      userId: 'u1',
-+      base: 'MAD',
-+      currency: 'EUR',
-+      rate: 10_800_000_000n,
-+    });
-+    expect(res.rate).toBe('10.8');
-+  });
-+
-+  it('refuses a rate for the main currency itself', async () => {
-+    const { service } = setup('EUR');
-+    await expect(
-+      service.set('u1', 'EUR', { rate: '1' }),
-+    ).rejects.toBeInstanceOf(BadRequestException);
-+  });
-+
-+  it('caps the number of rates but still lets existing ones be updated', async () => {
-+    const { prisma, service } = setup();
-+    prisma.exchangeRate.count.mockResolvedValue(50);
-+    await expect(
-+      service.set('u1', 'EUR', { rate: '10' }),
-+    ).rejects.toBeInstanceOf(ConflictException);
-+    prisma.exchangeRate.findUnique.mockResolvedValue({ id: 'r1' });
-+    await expect(
-+      service.set('u1', 'EUR', { rate: '10' }),
-+    ).resolves.toBeDefined();
-+  });
-+
-+  it('removes only the current main currency rate and 404s when there is none', async () => {
-+    const { prisma, service } = setup();
-+    await service.remove('u1', 'EUR');
-+    expect(prisma.exchangeRate.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1', base: 'MAD', currency: 'EUR' },
-+    });
-+    prisma.exchangeRate.deleteMany.mockResolvedValue({ count: 0 });
-+    await expect(service.remove('u1', 'EUR')).rejects.toBeInstanceOf(
-+      NotFoundException,
-+    );
-+  });
-+
-+  it('builds a converter from the stored rates', async () => {
-+    const { prisma, service } = setup();
-+    prisma.exchangeRate.findMany.mockResolvedValue([
-+      { currency: 'EUR', rate: 10_800_000_000n, updatedAt: new Date() },
-+    ]);
-+    const conv = await service.converter('u1');
-+    expect(conv.convert('100', 'EUR')).toBe('1080');
-+    expect(conv.convert('100', 'USD')).toBeNull();
-+  });
-+});
-diff --git a/apps/api/src/money/rates/rates.service.ts b/apps/api/src/money/rates/rates.service.ts
-new file mode 100644
-index 0000000..4a46924
---- /dev/null
-+++ b/apps/api/src/money/rates/rates.service.ts
-@@ -0,0 +1,121 @@
-+import {
-+  BadRequestException,
-+  ConflictException,
-+  Injectable,
-+  NotFoundException,
-+} from '@nestjs/common';
-+import {
-+  MAX_RATES_PER_USER,
-+  makeConverter,
-+  rateToScaled,
-+  scaledToRate,
-+  type Converter,
-+  type RatesResponse,
-+  type SetRateInput,
-+  type ExchangeRate,
-+} from '@lifeos/shared';
-+import { PrismaService } from '../../prisma/prisma.service';
-+import { UsersService } from '../../users/users.service';
-+
-+@Injectable()
-+export class RatesService {
-+  constructor(
-+    private readonly prisma: PrismaService,
-+    private readonly users: UsersService,
-+  ) {}
-+
-+  /** The user's main currency: every rate converts into it. */
-+  async baseCurrency(userId: string): Promise<string> {
-+    return (await this.users.findById(userId))?.currency ?? 'MAD';
-+  }
-+
-+  async list(userId: string): Promise<RatesResponse> {
-+    const base = await this.baseCurrency(userId);
-+    const [rows, accounts, goals] = await Promise.all([
-+      this.rows(userId, base),
-+      this.prisma.account.findMany({
-+        where: { userId },
-+        distinct: ['currency'],
-+        select: { currency: true },
-+      }),
-+      this.prisma.goal.findMany({
-+        where: { userId },
-+        distinct: ['currency'],
-+        select: { currency: true },
-+      }),
-+    ]);
-+    const used = [
-+      ...new Set(
-+        [...accounts, ...goals]
-+          .map((r: { currency: string }) => r.currency)
-+          .filter((c) => c !== base),
-+      ),
-+    ].sort();
-+    return { base, rates: rows.map(toDto), used };
-+  }
-+
-+  async set(
-+    userId: string,
-+    currency: string,
-+    input: SetRateInput,
-+  ): Promise<ExchangeRate> {
-+    const base = await this.baseCurrency(userId);
-+    if (currency === base) {
-+      throw new BadRequestException(
-+        'Your main currency always has a rate of 1',
++    it('404s for a goal that is not the user’s', async () => {
++      const { prisma, service } = setup();
++      prisma.goal.findFirst.mockResolvedValue(null);
++      await expect(service.contributions('u1', 'g1')).rejects.toBeInstanceOf(
++        NotFoundException,
 +      );
-+    }
-+    const where = { userId_base_currency: { userId, base, currency } };
-+    const existing = await this.prisma.exchangeRate.findUnique({ where });
-+    if (!existing) {
-+      const count = await this.prisma.exchangeRate.count({ where: { userId } });
-+      if (count >= MAX_RATES_PER_USER) {
-+        throw new ConflictException('You have reached the exchange rate limit');
-+      }
-+    }
-+    const rate = rateToScaled(input.rate);
-+    const row = await this.prisma.exchangeRate.upsert({
-+      where,
-+      update: { rate },
-+      create: { userId, base, currency, rate },
 +    });
-+    return toDto(row);
-+  }
++  });
+ });
+diff --git a/apps/api/src/money/recurring/recurring.scheduler.spec.ts b/apps/api/src/money/recurring/recurring.scheduler.spec.ts
+new file mode 100644
+index 0000000..b3f1557
+--- /dev/null
++++ b/apps/api/src/money/recurring/recurring.scheduler.spec.ts
+@@ -0,0 +1,16 @@
++import { RecurringScheduler } from './recurring.scheduler';
 +
-+  async remove(userId: string, currency: string): Promise<void> {
-+    const base = await this.baseCurrency(userId);
-+    const { count } = await this.prisma.exchangeRate.deleteMany({
-+      where: { userId, base, currency },
++describe('RecurringScheduler', () => {
++  it('creates what is due once a day', async () => {
++    const recurring = { runAllDue: vi.fn().mockResolvedValue(3) };
++    await new RecurringScheduler(recurring as never).handleCron();
++    expect(recurring.runAllDue).toHaveBeenCalledOnce();
++  });
++
++  it('stays quiet when nothing was due', async () => {
++    const recurring = { runAllDue: vi.fn().mockResolvedValue(0) };
++    await expect(
++      new RecurringScheduler(recurring as never).handleCron(),
++    ).resolves.toBeUndefined();
++  });
++});
+diff --git a/apps/api/src/money/recurring/recurring.service.spec.ts b/apps/api/src/money/recurring/recurring.service.spec.ts
+index 5fcd786..4cb236c 100644
+--- a/apps/api/src/money/recurring/recurring.service.spec.ts
++++ b/apps/api/src/money/recurring/recurring.service.spec.ts
+@@ -1,4 +1,8 @@
+-import { ConflictException, NotFoundException } from '@nestjs/common';
++import {
++  BadRequestException,
++  ConflictException,
++  NotFoundException,
++} from '@nestjs/common';
+ import { RecurringService } from './recurring.service';
+ 
+ const rule = (over = {}) => ({
+@@ -229,4 +233,27 @@ describe('RecurringService', () => {
+       prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
+     ).toEqual({ userId: 'u1' });
+   });
++
++  describe('list and update guards', () => {
++    it('lists only the user’s rules, soonest first', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
++      const res = await service.list('u1');
++      expect(res.recurring).toHaveLength(1);
++      expect(
++        prisma.recurringTransaction.findMany.mock.calls[0][0].where,
++      ).toEqual({
++        userId: 'u1',
++      });
 +    });
-+    if (count === 0) throw new NotFoundException('Exchange rate not found');
-+  }
 +
-+  /** For server-side totals (budgets). Currencies without a rate can't be converted. */
-+  async converter(userId: string): Promise<Converter> {
-+    const base = await this.baseCurrency(userId);
-+    const rows = await this.rows(userId, base);
-+    return makeConverter(base, rows.map(toDto));
-+  }
++    it('refuses an end date before the start date', async () => {
++      const { prisma, service } = setup();
++      prisma.recurringTransaction.findFirst.mockResolvedValue(rule());
++      await expect(
++        service.update('u1', 'r1', { endsOn: '2026-08-01' }),
++      ).rejects.toBeInstanceOf(BadRequestException);
++      expect(prisma.recurringTransaction.updateMany).not.toHaveBeenCalled();
++    });
++  });
+ });
+diff --git a/apps/api/src/money/transactions/transactions.service.spec.ts b/apps/api/src/money/transactions/transactions.service.spec.ts
+index 15d4186..814691b 100644
+--- a/apps/api/src/money/transactions/transactions.service.spec.ts
++++ b/apps/api/src/money/transactions/transactions.service.spec.ts
+@@ -337,4 +337,19 @@ describe('TransactionsService', () => {
+       userId: 'u1',
+     });
+   });
 +
-+  /** Used by the data-deletion job. */
-+  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.exchangeRate.deleteMany({ where: { userId } });
-+  }
-+
-+  private rows(userId: string, base: string) {
-+    return this.prisma.exchangeRate.findMany({
-+      where: { userId, base },
-+      orderBy: { currency: 'asc' },
-+    }) as Promise<RateRow[]>;
-+  }
-+}
-+
-+type RateRow = { currency: string; rate: bigint; updatedAt: Date };
-+
-+function toDto(row: RateRow): ExchangeRate {
-+  return {
-+    currency: row.currency,
-+    rate: scaledToRate(row.rate),
-+    updatedAt: row.updatedAt.toISOString(),
-+  };
-+}
-diff --git a/apps/api/src/money/rates/rates.spec.ts b/apps/api/src/money/rates/rates.spec.ts
-new file mode 100644
-index 0000000..9f5fc37
---- /dev/null
-+++ b/apps/api/src/money/rates/rates.spec.ts
-@@ -0,0 +1,143 @@
-+import { describe, expect, it } from 'vitest';
-+import {
-+  convertMinor,
-+  makeConverter,
-+  mergeCategories,
-+  mergeMonthly,
-+  parseRate,
-+  rateToScaled,
-+  scaledToRate,
-+  totalInBase,
-+} from '@lifeos/shared';
-+
-+const eur = rateToScaled('10.8');
-+
-+describe('rate text', () => {
-+  it('parses typed rates', () => {
-+    expect(parseRate('10.8')).toBe('10.8');
-+    expect(parseRate('10,8')).toBe('10.8');
-+    expect(parseRate(' ٢٫٥ ')).toBe('2.5');
-+    expect(parseRate('0.000064')).toBe('0.000064');
-+    expect(parseRate('007')).toBe('7');
++  describe('spending', () => {
++    it('sums only expenses, whatever type filter was sent, and only the user’s', async () => {
++      const { prisma, service } = setup();
++      prisma.transaction.groupBy.mockResolvedValue([
++        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 3_000n } },
++        { categoryId: 'k2', currency: 'MAD', _sum: { amount: 9_000n } },
++      ]);
++      const res = await service.spending('u1', { type: 'income' });
++      const where = prisma.transaction.groupBy.mock.calls[0][0].where;
++      expect(JSON.stringify(where)).toContain('"userId":"u1"');
++      expect(JSON.stringify(where)).toContain('"type":"expense"');
++      expect(res.items.map((i) => i.categoryId)).toEqual(['k2', 'k1']);
++    });
 +  });
-+  it('rejects invalid ones', () => {
-+    for (const bad of [
-+      '',
-+      '0',
-+      '0.0',
-+      '-1',
-+      'abc',
-+      '1.2.3',
-+      '1.1234567891',
-+      '1e5',
-+    ])
-+      expect(parseRate(bad)).toBeNull();
-+  });
-+  it('round-trips the scaled form', () => {
-+    expect(rateToScaled('10.8')).toBe(10_800_000_000n);
-+    expect(scaledToRate(10_800_000_000n)).toBe('10.8');
-+    expect(scaledToRate(rateToScaled('0.000064'))).toBe('0.000064');
-+    expect(scaledToRate(rateToScaled('3'))).toBe('3');
-+  });
-+});
-+
-+describe('convertMinor', () => {
-+  it('converts minor units exactly', () => {
-+    // 100.00 EUR at 10.8 = 1080.00 MAD
-+    expect(convertMinor('10000', 'EUR', 'MAD', eur)).toBe(108000n);
-+    // 1.00 EUR = 10.80 MAD
-+    expect(convertMinor(100n, 'EUR', 'MAD', eur)).toBe(1080n);
-+  });
-+  it('rounds half away from zero and handles negatives', () => {
-+    // 0.01 EUR at 10.85 = 0.1085 MAD = 0.11 -> 11 minor units
-+    expect(convertMinor(1n, 'EUR', 'MAD', rateToScaled('10.85'))).toBe(11n);
-+    expect(convertMinor(-1n, 'EUR', 'MAD', rateToScaled('10.85'))).toBe(-11n);
-+    expect(convertMinor(1n, 'EUR', 'MAD', rateToScaled('10.4'))).toBe(10n);
-+  });
-+  it('respects currencies with different minor units', () => {
-+    // 1000 JPY (0 digits) at 0.07 MAD = 70.00 MAD -> 7000
-+    expect(convertMinor(1000n, 'JPY', 'MAD', rateToScaled('0.07'))).toBe(7000n);
-+    // 10.00 MAD at 0.1 KWD (3 digits) = 1.000 KWD -> 1000
-+    expect(convertMinor(1000n, 'MAD', 'KWD', rateToScaled('0.1'))).toBe(1000n);
-+  });
-+  it('leaves the same currency alone', () => {
-+    expect(convertMinor('123', 'MAD', 'MAD', 1n)).toBe(123n);
-+  });
-+});
-+
-+describe('converter helpers', () => {
-+  const conv = makeConverter('MAD', [{ currency: 'EUR', rate: '10.8' }]);
-+  it('totals across currencies and reports missing rates', () => {
-+    expect(
-+      totalInBase(
-+        [
-+          { currency: 'MAD', amount: '5000' },
-+          { currency: 'EUR', amount: '10000' },
-+          { currency: 'USD', amount: '100' },
-+        ],
-+        conv,
-+      ),
-+    ).toEqual({ total: '113000', missing: ['USD'] });
-+  });
-+  it('merges a monthly report into the main currency', () => {
-+    const rows = [
-+      {
-+        month: '2026-10',
-+        currency: 'MAD',
-+        income: '100000',
-+        expense: '40000',
-+        net: '60000',
-+      },
-+      {
-+        month: '2026-10',
-+        currency: 'EUR',
-+        income: '1000',
-+        expense: '500',
-+        net: '500',
-+      },
-+      {
-+        month: '2026-11',
-+        currency: 'EUR',
-+        income: '0',
-+        expense: '100',
-+        net: '-100',
-+      },
-+    ];
-+    expect(mergeMonthly(rows, conv)).toEqual([
-+      {
-+        month: '2026-10',
-+        currency: 'MAD',
-+        income: '110800',
-+        expense: '45400',
-+        net: '65400',
-+      },
-+      {
-+        month: '2026-11',
-+        currency: 'MAD',
-+        income: '0',
-+        expense: '1080',
-+        net: '-1080',
-+      },
-+    ]);
-+    expect(
-+      mergeMonthly([...rows, { ...rows[0], currency: 'USD' }], conv),
-+    ).toBeNull();
-+  });
-+  it('merges categories largest first', () => {
-+    const items = [
-+      { categoryId: 'a', currency: 'MAD', total: '1000' },
-+      { categoryId: 'b', currency: 'EUR', total: '500' },
-+      { categoryId: 'a', currency: 'EUR', total: '100' },
-+    ];
-+    expect(mergeCategories(items, conv)).toEqual([
-+      { categoryId: 'b', currency: 'MAD', total: '5400' },
-+      { categoryId: 'a', currency: 'MAD', total: '2080' },
-+    ]);
-+    expect(
-+      mergeCategories(
-+        [{ categoryId: null, currency: 'USD', total: '1' }],
-+        conv,
-+      ),
-+    ).toBeNull();
-+  });
-+});
-diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 649e59d..25b0445 100644
---- a/apps/web/messages/ar.json
-+++ b/apps/web/messages/ar.json
-@@ -154,7 +154,8 @@
-     "reports": "التقارير",
-     "tools": "الأدوات",
-     "recurring": "المتكررة",
--    "backup": "نسخة احتياطية"
-+    "backup": "نسخة احتياطية",
-+    "rates": "الأسعار"
+ });
+diff --git a/apps/api/vitest.config.ts b/apps/api/vitest.config.ts
+index 8dc91ec..4f96c08 100644
+--- a/apps/api/vitest.config.ts
++++ b/apps/api/vitest.config.ts
+@@ -8,5 +8,13 @@ export default defineConfig({
+     globals: true,
+     root: './',
+     include: ['**/*.spec.ts'],
++    coverage: {
++      provider: 'v8',
++      // Money logic: services, calculations, mappers and backup sections. Controllers and the
++      // module only wire HTTP and DI, so they are left out.
++      include: ['src/money/**/*.ts'],
++      exclude: ['**/*.spec.ts', '**/*.controller.ts', '**/*.module.ts'],
++      thresholds: { statements: 90, lines: 90, functions: 90, branches: 85 },
++    },
    },
-   "Shell": {
-     "mainDashboard": "لوحة التحكم الرئيسية",
-@@ -638,7 +639,8 @@
-       "kindWithdrawal": "سحب",
-       "removeContribution": "إزالة هذا السجل",
-       "deleteTitle": "حذف «{name}»؟",
--      "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك."
-+      "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك.",
-+      "combinedTotal": "المدّخر بـ{currency}:"
-     },
-     "reports": {
-       "description": "اطّلع على وجهة أموالك وكيف تتغير من شهر إلى آخر.",
-@@ -711,6 +713,24 @@
-         "recurring": "المتكررة",
-         "goals": "الأهداف"
-       }
-+    },
-+    "rates": {
-+      "title": "أسعار الصرف",
-+      "description": "حدّد قيمة العملات الأخرى بـ{currency}، عملتك الأساسية. يستخدم LifeOS هذه الأسعار لجمع إجمالياتك.",
-+      "hint": "وحدة واحدة من العملة = كم {currency}. عدّل السعر متى شئت.",
-+      "empty": "أنت تستخدم {currency} فقط حتى الآن. أضف حساباً أو هدفاً بعملة أخرى وسيظهر هنا.",
-+      "save": "حفظ",
-+      "saved": "حُفظ سعر {currency}.",
-+      "removed": "حُذف سعر {currency}.",
-+      "remove": "حذف سعر {currency}",
-+      "invalid": "أدخل رقماً أكبر من الصفر، مثل 10.8.",
-+      "example": "{from} = {to}",
-+      "errorSave": "تعذّر حفظ السعر. حاول مرة أخرى.",
-+      "errorLoad": "تعذّر تحميل أسعار الصرف.",
-+      "editRates": "تعديل الأسعار",
-+      "combinedNote": "مجمّعة بـ{currency} حسب أسعار الصرف لديك.",
-+      "missingNote": "لا يوجد سعر صرف لـ{currencies}، لذا تُعرض العملات منفصلة.",
-+      "budgetsNote": "يُحتسب الإنفاق بعملات أخرى ضمن ميزانياتك بـ{currency} حسب هذه الأسعار."
-     }
-   }
- }
-diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 9d1ceee..2798af9 100644
---- a/apps/web/messages/en.json
-+++ b/apps/web/messages/en.json
-@@ -154,7 +154,8 @@
-     "reports": "Reports",
-     "tools": "Tools",
-     "recurring": "Recurring",
--    "backup": "Backup"
-+    "backup": "Backup",
-+    "rates": "Rates"
-   },
-   "Shell": {
-     "mainDashboard": "Main dashboard",
-@@ -638,7 +639,8 @@
-       "kindWithdrawal": "Withdrawal",
-       "removeContribution": "Remove this entry",
-       "deleteTitle": "Delete “{name}”?",
--      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
-+      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected.",
-+      "combinedTotal": "Saved in {currency}:"
-     },
-     "reports": {
-       "description": "See where your money goes and how it changes from month to month.",
-@@ -711,6 +713,24 @@
-         "recurring": "Recurring",
-         "goals": "Goals"
-       }
-+    },
-+    "rates": {
-+      "title": "Exchange rates",
-+      "description": "Set what other currencies are worth in {currency}, your main currency. LifeOS uses these rates to combine your totals.",
-+      "hint": "1 unit of the currency = how many {currency}. Update a rate whenever you like.",
-+      "empty": "You only use {currency} so far. Add an account or goal in another currency and it will show up here.",
-+      "save": "Save",
-+      "saved": "{currency} rate saved.",
-+      "removed": "{currency} rate removed.",
-+      "remove": "Remove the {currency} rate",
-+      "invalid": "Enter a number greater than zero, such as 10.8.",
-+      "example": "{from} = {to}",
-+      "errorSave": "Couldn't save the rate. Try again.",
-+      "errorLoad": "Couldn't load your exchange rates.",
-+      "editRates": "Edit rates",
-+      "combinedNote": "Combined in {currency} at your exchange rates.",
-+      "missingNote": "No exchange rate for {currencies}, so currencies are shown separately.",
-+      "budgetsNote": "Spending in other currencies counts toward your {currency} budgets at these rates."
-     }
-   }
- }
-diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index d598e67..abedde1 100644
---- a/apps/web/messages/fr.json
-+++ b/apps/web/messages/fr.json
-@@ -154,7 +154,8 @@
-     "reports": "Rapports",
-     "tools": "Outils",
-     "recurring": "Récurrentes",
--    "backup": "Sauvegarde"
-+    "backup": "Sauvegarde",
-+    "rates": "Taux"
-   },
-   "Shell": {
-     "mainDashboard": "Tableau de bord principal",
-@@ -638,7 +639,8 @@
-       "kindWithdrawal": "Retrait",
-       "removeContribution": "Supprimer cette entrée",
-       "deleteTitle": "Supprimer « {name} » ?",
--      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
-+      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés.",
-+      "combinedTotal": "Épargné en {currency} :"
-     },
-     "reports": {
-       "description": "Voyez où va votre argent et comment il évolue d'un mois à l'autre.",
-@@ -711,6 +713,24 @@
-         "recurring": "Récurrents",
-         "goals": "Objectifs"
-       }
-+    },
-+    "rates": {
-+      "title": "Taux de change",
-+      "description": "Indiquez ce que valent les autres devises en {currency}, votre devise principale. LifeOS utilise ces taux pour regrouper vos totaux.",
-+      "hint": "1 unité de la devise = combien de {currency}. Modifiez un taux quand vous voulez.",
-+      "empty": "Vous n'utilisez que le {currency} pour l'instant. Ajoutez un compte ou un objectif dans une autre devise et il apparaîtra ici.",
-+      "save": "Enregistrer",
-+      "saved": "Taux {currency} enregistré.",
-+      "removed": "Taux {currency} supprimé.",
-+      "remove": "Supprimer le taux {currency}",
-+      "invalid": "Saisissez un nombre supérieur à zéro, par exemple 10,8.",
-+      "example": "{from} = {to}",
-+      "errorSave": "Impossible d'enregistrer le taux. Réessayez.",
-+      "errorLoad": "Impossible de charger vos taux de change.",
-+      "editRates": "Modifier les taux",
-+      "combinedNote": "Regroupé en {currency} avec vos taux de change.",
-+      "missingNote": "Pas de taux de change pour {currencies} : les devises sont affichées séparément.",
-+      "budgetsNote": "Les dépenses dans d'autres devises comptent dans vos budgets en {currency} à ces taux."
-     }
-   }
- }
-diff --git a/apps/web/src/app/[locale]/(app)/money/rates/page.tsx b/apps/web/src/app/[locale]/(app)/money/rates/page.tsx
-new file mode 100644
-index 0000000..cdcf697
---- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/money/rates/page.tsx
-@@ -0,0 +1,5 @@
-+import { RatesView } from "@/features/money/rates/rates-view";
-+
-+export default function RatesPage() {
-+  return <RatesView />;
-+}
-diff --git a/apps/web/src/features/money/dashboard/dashboard-view.tsx b/apps/web/src/features/money/dashboard/dashboard-view.tsx
-index 0002778..bbe86d8 100644
---- a/apps/web/src/features/money/dashboard/dashboard-view.tsx
-+++ b/apps/web/src/features/money/dashboard/dashboard-view.tsx
-@@ -1,6 +1,6 @@
- "use client";
+ });
  
--import { sumByCurrency } from "@lifeos/shared";
-+import { sumByCurrency, totalInBase } from "@lifeos/shared";
- import { ArrowRight, Wallet } from "lucide-react";
- import { useLocale, useTranslations } from "next-intl";
- import { useEffect, useMemo } from "react";
-@@ -9,6 +9,8 @@ import { useAccounts } from "@/features/money/accounts/use-accounts";
- import { useBudgets } from "@/features/money/budgets/use-budgets";
- import { useCategories } from "@/features/money/categories/use-categories";
- import { useRunDueRecurring } from "@/features/money/recurring/use-recurring";
-+import { RatesNote } from "@/features/money/rates/rates-note";
-+import { useConverter } from "@/features/money/rates/use-rates";
- import { Amount } from "@/features/money/shared/amount";
- import {
-   currentPeriod,
-@@ -70,6 +72,7 @@ export function DashboardView() {
-   const summary = useTransactionsSummary(filters);
-   const spending = useSpendingBreakdown(filters);
-   const budgets = useBudgets(month);
-+  const converter = useConverter();
-   const recent = useRecentTransactions(5);
- 
-   // Create recurring transactions that came due since the last visit.
-@@ -88,6 +91,15 @@ export function DashboardView() {
-     [active],
-   );
- 
-+  // One total in the main currency when every currency has a rate; the breakdown stays below.
-+  const combined =
-+    converter && balances.length > 1 && balances.every((b) => converter.can(b.currency))
-+      ? totalInBase(
-+          balances.map((b) => ({ currency: b.currency, amount: b.total })),
-+          converter,
-+        ).total
-+      : null;
-+
-   if (accountsQuery.isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
-   if (accountsQuery.isError) {
-     return (
-@@ -125,16 +137,30 @@ export function DashboardView() {
-       <section aria-label={t("balanceTitle")} className="grid gap-3">
-         <div className="grid gap-4 rounded-3xl border-2 border-money bg-card p-6">
-           <p className="text-sm font-bold text-muted-foreground">{t("balanceTitle")}</p>
--          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
-+          {combined !== null && converter ? (
-+            <Amount
-+              minor={combined}
-+              currency={converter.base}
-+              className="text-4xl font-extrabold"
-+            />
-+          ) : null}
-+          <div
-+            className={
-+              combined !== null
-+                ? "flex flex-wrap items-baseline gap-x-5 gap-y-1 text-muted-foreground"
-+                : "flex flex-wrap items-baseline gap-x-6 gap-y-2"
-+            }
-+          >
-             {balances.map((b) => (
-               <Amount
-                 key={b.currency}
-                 minor={b.total}
-                 currency={b.currency}
--                className="text-4xl font-extrabold"
-+                className={combined !== null ? "text-base font-bold" : "text-4xl font-extrabold"}
-               />
-             ))}
-           </div>
-+          <RatesNote currencies={balances.map((b) => b.currency)} converter={converter} />
-           <p className="text-sm text-muted-foreground">
-             {t("acrossAccounts", { count: active.length })}
-           </p>
-diff --git a/apps/web/src/features/money/goals/goals-view.tsx b/apps/web/src/features/money/goals/goals-view.tsx
-index a8fe204..ad3b32f 100644
---- a/apps/web/src/features/money/goals/goals-view.tsx
-+++ b/apps/web/src/features/money/goals/goals-view.tsx
-@@ -1,12 +1,15 @@
- "use client";
- 
--import type { ContributionKind, Goal } from "@lifeos/shared";
-+import { totalInBase, type ContributionKind, type Goal } from "@lifeos/shared";
- import { Plus, Target } from "lucide-react";
- import { useTranslations } from "next-intl";
- import { useState } from "react";
- import { toast } from "sonner";
- import { Button } from "@/components/ui/button";
- import { useMe } from "@/features/auth/use-auth";
-+import { RatesNote } from "@/features/money/rates/rates-note";
-+import { useConverter } from "@/features/money/rates/use-rates";
-+import { Amount } from "@/features/money/shared/amount";
- import { ContributionDialog } from "./contribution-dialog";
- import { DeleteGoalDialog } from "./delete-goal-dialog";
- import { GoalCard } from "./goal-card";
-@@ -29,10 +32,26 @@ export function GoalsView() {
-   const [history, setHistory] = useState<Goal | null>(null);
-   const [deleting, setDeleting] = useState<Goal | null>(null);
- 
-+  const converter = useConverter();
-   const goals = data?.goals ?? [];
-   const active = goals.filter((g) => g.archivedAt === null);
-   const archived = goals.filter((g) => g.archivedAt !== null);
- 
-+  const goalCurrencies = active.map((g) => g.currency);
-+  const combined =
-+    converter && new Set(goalCurrencies).size > 1 && goalCurrencies.every((c) => converter.can(c))
-+      ? {
-+          saved: totalInBase(
-+            active.map((g) => ({ currency: g.currency, amount: g.saved })),
-+            converter,
-+          ).total,
-+          target: totalInBase(
-+            active.map((g) => ({ currency: g.currency, amount: g.targetAmount })),
-+            converter,
-+          ).total,
-+        }
-+      : null;
-+
-   function toggleArchive(goal: Goal) {
-     const archiving = goal.archivedAt === null;
-     update.mutate(
-@@ -94,6 +113,24 @@ export function GoalsView() {
-         </section>
-       )}
- 
-+      {active.length > 1 && converter && new Set(goalCurrencies).size > 1 && (
-+        <section className="grid gap-1 rounded-3xl border-2 border-border bg-card p-5">
-+          {combined && (
-+            <p className="text-lg font-extrabold">
-+              {t("combinedTotal", { currency: converter.base })}{" "}
-+              <Amount minor={combined.saved} currency={converter.base} />
-+              <span className="text-muted-foreground"> / </span>
-+              <Amount
-+                minor={combined.target}
-+                currency={converter.base}
-+                className="text-muted-foreground"
-+              />
-+            </p>
-+          )}
-+          <RatesNote currencies={goalCurrencies} converter={converter} />
-+        </section>
-+      )}
-+
-       {active.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{active.map(card)}</div>}
- 
-       {archived.length > 0 && (
-diff --git a/apps/web/src/features/money/rates/rates-note.tsx b/apps/web/src/features/money/rates/rates-note.tsx
-new file mode 100644
-index 0000000..6967b80
---- /dev/null
-+++ b/apps/web/src/features/money/rates/rates-note.tsx
-@@ -0,0 +1,35 @@
-+"use client";
-+
-+import type { Converter } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { Link } from "@/i18n/navigation";
-+
-+/**
-+ * Shown under a total that spans currencies: says whether it was combined in the main currency
-+ * or which currencies still need a rate. Renders nothing when there is one currency.
-+ */
-+export function RatesNote({
-+  currencies,
-+  converter,
-+}: {
-+  currencies: readonly string[];
-+  converter: Converter | null;
-+}) {
-+  const t = useTranslations("Money.rates");
-+  const distinct = [...new Set(currencies)];
-+  if (!converter || distinct.length <= 1) return null;
-+  const missing = distinct.filter((c) => !converter.can(c));
-+  return (
-+    <p className="text-sm text-muted-foreground">
-+      {missing.length === 0
-+        ? t("combinedNote", { currency: converter.base })
-+        : t("missingNote", { currencies: missing.join(", ") })}{" "}
-+      <Link
-+        href="/money/rates"
-+        className="font-bold text-primary underline-offset-4 hover:underline"
-+      >
-+        {t("editRates")}
-+      </Link>
-+    </p>
-+  );
-+}
-diff --git a/apps/web/src/features/money/rates/rates-view.tsx b/apps/web/src/features/money/rates/rates-view.tsx
-new file mode 100644
-index 0000000..5235981
---- /dev/null
-+++ b/apps/web/src/features/money/rates/rates-view.tsx
-@@ -0,0 +1,174 @@
-+"use client";
-+
-+import { convertMinor, formatMinor, parseRate, rateToScaled } from "@lifeos/shared";
-+import { Trash2 } from "lucide-react";
-+import { useLocale, useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import { Input } from "@/components/ui/input";
-+import { Label } from "@/components/ui/label";
-+import { ApiRequestError } from "@/lib/api";
-+import { useRates, useRemoveRate, useSetRate } from "./use-rates";
-+
-+function RateRow({
-+  base,
-+  currency,
-+  rate,
-+}: {
-+  base: string;
-+  currency: string;
-+  rate: string | null;
-+}) {
-+  const t = useTranslations("Money.rates");
-+  const locale = useLocale();
-+  const set = useSetRate();
-+  const remove = useRemoveRate();
-+  const [text, setText] = useState(rate ?? "");
-+  const [touched, setTouched] = useState(false);
-+
-+  const parsed = parseRate(text);
-+  const invalid = touched && text.trim() !== "" && parsed === null;
-+  const changed = parsed !== null && parsed !== rate;
-+  const id = `rate-${currency}`;
-+
-+  function save() {
-+    setTouched(true);
-+    if (!parsed) return;
-+    set.mutate(
-+      { currency, rate: parsed },
-+      {
-+        onSuccess: () => {
-+          setText(parsed);
-+          toast.success(t("saved", { currency }));
-+        },
-+        onError: (error) => {
-+          toast.error(
-+            error instanceof ApiRequestError && typeof error.body.message === "string"
-+              ? error.body.message
-+              : t("errorSave"),
-+          );
-+        },
-+      },
-+    );
-+  }
-+
-+  // Shows what 100 of the currency is worth, so a typo in the rate is easy to spot.
-+  const example = parsed
-+    ? formatMinor(
-+        convertMinor("10000", currency, base, rateToScaled(parsed)).toString(),
-+        base,
-+        locale,
-+      )
-+    : null;
-+
-+  return (
-+    <li className="grid gap-3 rounded-2xl border-2 border-border p-4">
-+      <Label htmlFor={id} className="text-base font-extrabold">
-+        <bdi dir="ltr">{currency}</bdi>
-+      </Label>
-+      <div className="flex flex-wrap items-center gap-2">
-+        <span className="tabular-nums" dir="ltr">
-+          1 {currency} =
-+        </span>
-+        <Input
-+          id={id}
-+          inputMode="decimal"
-+          dir="ltr"
-+          className="w-36"
-+          value={text}
-+          aria-invalid={invalid}
-+          aria-describedby={invalid ? `${id}-error` : undefined}
-+          onChange={(e) => setText(e.target.value)}
-+          onBlur={() => setTouched(true)}
-+          onKeyDown={(e) => e.key === "Enter" && save()}
-+        />
-+        <span dir="ltr">{base}</span>
-+        <Button onClick={save} disabled={!changed || set.isPending}>
-+          {t("save")}
-+        </Button>
-+        {rate !== null && (
-+          <Button
-+            variant="ghost"
-+            size="icon"
-+            aria-label={t("remove", { currency })}
-+            disabled={remove.isPending}
-+            onClick={() =>
-+              remove.mutate(currency, {
-+                onSuccess: () => {
-+                  setText("");
-+                  setTouched(false);
-+                  toast.success(t("removed", { currency }));
-+                },
-+                onError: () => toast.error(t("errorSave")),
-+              })
-+            }
-+          >
-+            <Trash2 aria-hidden />
-+          </Button>
-+        )}
-+      </div>
-+      {invalid && (
-+        <p id={`${id}-error`} role="alert" className="text-sm text-expense">
-+          {t("invalid")}
-+        </p>
-+      )}
-+      {example && (
-+        <p className="text-sm text-muted-foreground">
-+          {t("example", { from: formatMinor("10000", currency, locale), to: example })}
-+        </p>
-+      )}
-+    </li>
-+  );
-+}
-+
-+export function RatesView() {
-+  const t = useTranslations("Money.rates");
-+  const tc = useTranslations("Common");
-+  const { data, isPending, isError, refetch } = useRates();
-+
-+  if (isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
-+  if (isError) {
-+    return (
-+      <div className="flex flex-wrap items-center gap-3">
-+        <p role="alert" className="text-destructive">
-+          {t("errorLoad")}
-+        </p>
-+        <Button variant="outline" size="sm" onClick={() => refetch()}>
-+          {tc("retry")}
-+        </Button>
-+      </div>
-+    );
-+  }
-+
-+  const byCurrency = new Map(data.rates.map((r) => [r.currency, r.rate]));
-+  const currencies = [...new Set([...data.used, ...data.rates.map((r) => r.currency)])].sort();
-+
-+  return (
-+    <div className="mx-auto grid max-w-3xl gap-6">
-+      <p className="max-w-xl text-muted-foreground">{t("description", { currency: data.base })}</p>
-+
-+      <section className="grid gap-4 rounded-3xl border-2 border-border bg-card p-5">
-+        <div>
-+          <h2 className="text-xl">{t("title")}</h2>
-+          <p className="text-sm text-muted-foreground">{t("hint", { currency: data.base })}</p>
-+        </div>
-+        {currencies.length === 0 ? (
-+          <p className="text-muted-foreground">{t("empty", { currency: data.base })}</p>
-+        ) : (
-+          <ul className="grid gap-3">
-+            {currencies.map((currency) => (
-+              <RateRow
-+                key={`${currency}:${byCurrency.get(currency) ?? ""}`}
-+                base={data.base}
-+                currency={currency}
-+                rate={byCurrency.get(currency) ?? null}
-+              />
-+            ))}
-+          </ul>
-+        )}
-+        <p className="text-sm text-muted-foreground">{t("budgetsNote", { currency: data.base })}</p>
-+      </section>
-+    </div>
-+  );
-+}
-diff --git a/apps/web/src/features/money/rates/use-rates.ts b/apps/web/src/features/money/rates/use-rates.ts
-new file mode 100644
-index 0000000..4fc8e19
---- /dev/null
-+++ b/apps/web/src/features/money/rates/use-rates.ts
-@@ -0,0 +1,58 @@
-+"use client";
-+
-+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-+import {
-+  makeConverter,
-+  type Converter,
-+  type ExchangeRate,
-+  type RatesResponse,
-+  type SetRateInput,
-+} from "@lifeos/shared";
-+import { useMemo } from "react";
-+import { budgetsKey } from "@/features/money/budgets/use-budgets";
-+import { api } from "@/lib/api";
-+
-+export const ratesKey = ["money", "rates"] as const;
-+
-+export function useRates() {
-+  return useQuery({
-+    queryKey: ratesKey,
-+    queryFn: () => api<RatesResponse>("/money/rates"),
-+  });
-+}
-+
-+/** Converts into the main currency with the rates you set. Null while they load. */
-+export function useConverter(): Converter | null {
-+  const { data } = useRates();
-+  return useMemo(() => (data ? makeConverter(data.base, data.rates) : null), [data]);
-+}
-+
-+function useRefresh() {
-+  const qc = useQueryClient();
-+  // Budgets count other-currency spending at these rates.
-+  return () =>
-+    Promise.all([
-+      qc.invalidateQueries({ queryKey: ratesKey }),
-+      qc.invalidateQueries({ queryKey: budgetsKey }),
-+    ]);
-+}
-+
-+export function useSetRate() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ currency, ...input }: SetRateInput & { currency: string }) =>
-+      api<ExchangeRate>(`/money/rates/${currency}`, {
-+        method: "PUT",
-+        body: JSON.stringify(input),
-+      }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useRemoveRate() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (currency: string) => api<void>(`/money/rates/${currency}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-diff --git a/apps/web/src/features/money/reports/reports-view.tsx b/apps/web/src/features/money/reports/reports-view.tsx
-index db3bf17..fbc43c7 100644
---- a/apps/web/src/features/money/reports/reports-view.tsx
-+++ b/apps/web/src/features/money/reports/reports-view.tsx
-@@ -1,5 +1,6 @@
- "use client";
- 
-+import { mergeCategories, mergeMonthly } from "@lifeos/shared";
- import { useLocale, useTranslations } from "next-intl";
- import { useMemo, useState } from "react";
- import { Button } from "@/components/ui/button";
-@@ -15,6 +16,8 @@ import {
- } from "@/features/money/transactions/period";
- import { TransactionsSummaryCards } from "@/features/money/transactions/transactions-summary";
- import { useTransactionsSummary } from "@/features/money/transactions/use-transactions";
-+import { RatesNote } from "@/features/money/rates/rates-note";
-+import { useConverter } from "@/features/money/rates/use-rates";
- import { cn } from "@/lib/utils";
- import { TrendChart } from "./trend-chart";
- import { useCategoryReport, useMonthlyReport } from "./use-reports";
-@@ -57,20 +60,28 @@ export function ReportsView() {
-   const trend = useMonthlyReport(month, TREND_MONTHS);
-   const categoriesReport = useCategoryReport(kind, bounds.from, bounds.to);
-   const categoriesQuery = useCategories();
-+  const converter = useConverter();
-   const categoryById = useMemo(
-     () => new Map((categoriesQuery.data?.categories ?? []).map((c) => [c.id, c])),
-     [categoriesQuery.data],
-   );
- 
-+  const trendRows = useMemo(() => trend.data?.months ?? [], [trend.data]);
-   const trendCurrencies = useMemo(() => {
--    const rows = trend.data?.months ?? [];
-+    // With rates for every currency the trend is one chart in the main currency.
-+    const merged = converter ? mergeMonthly(trendRows, converter) : null;
-+    const rows = merged ?? trendRows;
-     return [...new Set(rows.map((r) => r.currency))].map((currency) => ({
-       currency,
-       rows: rows.filter((r) => r.currency === currency),
-     }));
--  }, [trend.data]);
-+  }, [trendRows, converter]);
- 
--  const items = categoriesReport.data?.items ?? [];
-+  const rawItems = useMemo(() => categoriesReport.data?.items ?? [], [categoriesReport.data]);
-+  const items = useMemo(
-+    () => (converter ? mergeCategories(rawItems, converter) : null) ?? rawItems,
-+    [rawItems, converter],
-+  );
-   const itemCurrencies = [...new Set(items.map((i) => i.currency))];
- 
-   return (
-@@ -133,6 +144,7 @@ export function ReportsView() {
-             {t(kind === "expense" ? "emptyExpenses" : "emptyIncome")}
-           </p>
-         )}
-+        <RatesNote currencies={rawItems.map((i) => i.currency)} converter={converter} />
-         <div className="grid gap-6">
-           {itemCurrencies.map((currency) => (
-             <div key={currency} className="grid gap-3">
-@@ -162,6 +174,7 @@ export function ReportsView() {
-         {trend.data && trendCurrencies.length === 0 && (
-           <p className="text-muted-foreground">{t("emptyTrend")}</p>
-         )}
-+        <RatesNote currencies={trendRows.map((r) => r.currency)} converter={converter} />
-         <div className="grid gap-8">
-           {trendCurrencies.map(({ currency, rows }) => (
-             <div key={currency} className="grid gap-3">
-diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 0a9eba7..476142b 100644
---- a/apps/web/src/features/shell/navigation.ts
-+++ b/apps/web/src/features/shell/navigation.ts
-@@ -1,6 +1,7 @@
- import {
-   ArrowLeftRight,
-   Blocks,
-+  Coins,
-   DatabaseBackup,
-   Landmark,
-   LayoutDashboard,
-@@ -26,6 +27,7 @@ export type NavKey =
-   | "budgets"
-   | "goals"
-   | "reports"
-+  | "rates"
-   | "backup"
-   | "tools";
- 
-@@ -48,6 +50,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
-     { key: "goals", href: "/money/goals", icon: Target, enabled: true },
-     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: true },
-+    { key: "rates", href: "/money/rates", icon: Coins, enabled: true },
-     { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
-   ],
- };
-diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 9834cd0..af6b4c0 100644
---- a/packages/shared/src/index.ts
-+++ b/packages/shared/src/index.ts
-@@ -13,3 +13,4 @@ export * from "./recurring";
- export * from "./goals";
- export * from "./reports";
- export * from "./backup";
-+export * from "./rates";
-diff --git a/packages/shared/src/rates.ts b/packages/shared/src/rates.ts
-new file mode 100644
-index 0000000..c5ed604
---- /dev/null
-+++ b/packages/shared/src/rates.ts
-@@ -0,0 +1,168 @@
-+import { z } from "zod";
-+import { currencySchema } from "./common";
-+import { currencyDigits } from "./money-units";
-+import type { MinorUnits } from "./money";
-+import type { MonthlyReport, CategoryReport } from "./reports";
-+
-+/** Rates are decimals with up to 9 places, stored as whole numbers scaled by 10^9. */
-+export const RATE_DECIMALS = 9;
-+export const RATE_SCALE = 10n ** BigInt(RATE_DECIMALS);
-+export const MAX_RATES_PER_USER = 50;
-+
-+/** "10.8" = 1 unit of the currency is worth 10.8 units of your main currency. Greater than zero. */
-+export const rateSchema = z
-+  .string()
-+  .regex(/^\d{1,9}(\.\d{1,9})?$/, "Use a number such as 10.8")
-+  .refine((v) => /[1-9]/.test(v), "The rate must be greater than zero");
-+export type Rate = z.infer<typeof rateSchema>;
-+
-+export const exchangeRateSchema = z.object({
-+  currency: currencySchema,
-+  rate: rateSchema,
-+  updatedAt: z.iso.datetime(),
-+});
-+export type ExchangeRate = z.infer<typeof exchangeRateSchema>;
-+
-+export const ratesResponseSchema = z.object({
-+  /** The user's main currency: every rate converts into it. */
-+  base: currencySchema,
-+  rates: z.array(exchangeRateSchema),
-+  /** Other currencies the user has accounts or goals in, so the page can ask for their rates. */
-+  used: z.array(currencySchema),
-+});
-+export type RatesResponse = z.infer<typeof ratesResponseSchema>;
-+
-+export const setRateSchema = z.strictObject({ rate: rateSchema });
-+export type SetRateInput = z.input<typeof setRateSchema>;
-+
-+/** Text typed by a user ("10,8", "٢٫٥") -> a valid rate string, or null. */
-+export function parseRate(input: string): Rate | null {
-+  const s = input
-+    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 0xf))
-+    .replace(/[٫,]/g, ".")
-+    .replace(/\s/g, "");
-+  const trimmed = s.replace(/^0+(?=\d)/, "");
-+  return rateSchema.safeParse(trimmed).success ? trimmed : null;
-+}
-+
-+export function rateToScaled(rate: Rate): bigint {
-+  const [int, frac = ""] = rate.split(".");
-+  return BigInt(`${int}${frac.padEnd(RATE_DECIMALS, "0")}`);
-+}
-+
-+export function scaledToRate(scaled: bigint): Rate {
-+  const s = scaled.toString().padStart(RATE_DECIMALS + 1, "0");
-+  const int = s.slice(0, -RATE_DECIMALS);
-+  const frac = s.slice(-RATE_DECIMALS).replace(/0+$/, "");
-+  return frac ? `${int}.${frac}` : int;
-+}
-+
-+function divRound(n: bigint, d: bigint): bigint {
-+  const q = n / d;
-+  const r = n % d;
-+  const twice = (r < 0n ? -r : r) * 2n;
-+  if (twice < d) return q;
-+  return n < 0n ? q - 1n : q + 1n; // half away from zero
-+}
-+
-+/**
-+ * Minor units of `from` -> minor units of `to`, rounded to the nearest minor unit.
-+ * `scaledRate` is units of `to` per 1 unit of `from`, times 10^9. Exact, no floats.
-+ */
-+export function convertMinor(
-+  amount: bigint | MinorUnits,
-+  from: string,
-+  to: string,
-+  scaledRate: bigint,
-+): bigint {
-+  const value = BigInt(amount);
-+  if (from === to) return value;
-+  const num = value * scaledRate * 10n ** BigInt(currencyDigits(to));
-+  const den = RATE_SCALE * 10n ** BigInt(currencyDigits(from));
-+  return divRound(num, den);
-+}
-+
-+export type Converter = {
-+  base: string;
-+  /** True for the main currency and for any currency with a rate. */
-+  can(currency: string): boolean;
-+  /** Null when there is no rate. */
-+  convert(amount: MinorUnits, currency: string): MinorUnits | null;
-+};
-+
-+export function makeConverter(
-+  base: string,
-+  rates: ReadonlyArray<{ currency: string; rate: Rate }>,
-+): Converter {
-+  const scaled = new Map(rates.map((r) => [r.currency, rateToScaled(r.rate)]));
-+  return {
-+    base,
-+    can: (currency) => currency === base || scaled.has(currency),
-+    convert(amount, currency) {
-+      if (currency === base) return amount;
-+      const rate = scaled.get(currency);
-+      return rate === undefined ? null : convertMinor(amount, currency, base, rate).toString();
-+    },
-+  };
-+}
-+
-+/** Adds amounts in different currencies in the main currency. `missing` lists those without a rate. */
-+export function totalInBase(
-+  items: ReadonlyArray<{ currency: string; amount: MinorUnits }>,
-+  converter: Converter,
-+): { total: MinorUnits; missing: string[] } {
-+  let total = 0n;
-+  const missing = new Set<string>();
-+  for (const { currency, amount } of items) {
-+    const converted = converter.convert(amount, currency);
-+    if (converted === null) missing.add(currency);
-+    else total += BigInt(converted);
-+  }
-+  return { total: total.toString(), missing: [...missing].sort() };
-+}
-+
-+/** One row per month in the main currency, or null if any currency has no rate. */
-+export function mergeMonthly(
-+  rows: MonthlyReport["months"],
-+  converter: Converter,
-+): MonthlyReport["months"] | null {
-+  if (rows.some((r) => !converter.can(r.currency))) return null;
-+  const byMonth = new Map<string, { income: bigint; expense: bigint }>();
-+  for (const r of rows) {
-+    const cur = byMonth.get(r.month) ?? { income: 0n, expense: 0n };
-+    cur.income += BigInt(converter.convert(r.income, r.currency)!);
-+    cur.expense += BigInt(converter.convert(r.expense, r.currency)!);
-+    byMonth.set(r.month, cur);
-+  }
-+  return [...byMonth]
-+    .sort(([a], [b]) => a.localeCompare(b))
-+    .map(([month, v]) => ({
-+      month,
-+      currency: converter.base,
-+      income: v.income.toString(),
-+      expense: v.expense.toString(),
-+      net: (v.income - v.expense).toString(),
-+    }));
-+}
-+
-+/** Category totals in the main currency, largest first, or null if any currency has no rate. */
-+export function mergeCategories(
-+  items: CategoryReport["items"],
-+  converter: Converter,
-+): CategoryReport["items"] | null {
-+  if (items.some((i) => !converter.can(i.currency))) return null;
-+  const byCategory = new Map<string | null, bigint>();
-+  for (const i of items) {
-+    byCategory.set(
-+      i.categoryId,
-+      (byCategory.get(i.categoryId) ?? 0n) + BigInt(converter.convert(i.total, i.currency)!),
-+    );
-+  }
-+  return [...byCategory]
-+    .sort(([, a], [, b]) => (a === b ? 0 : a < b ? 1 : -1))
-+    .map(([categoryId, total]) => ({
-+      categoryId,
-+      currency: converter.base,
-+      total: total.toString(),
-+    }));
-+}

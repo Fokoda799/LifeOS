@@ -262,4 +262,19 @@ describe('BudgetsService', () => {
       expect(budgets[0].spent).toBe('64000');
     });
   });
+
+  describe('history', () => {
+    it('shows limit and spending only for months a limit applied', async () => {
+      const { prisma, service } = setup();
+      prisma.budget.findMany.mockResolvedValue([
+        budgetRow({ startsOn: monthStart('2026-10') }),
+      ]);
+      prisma.transaction.groupBy.mockResolvedValue([
+        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 25_000n } },
+      ]);
+      const res = await service.history('u1', { month: '2026-11', months: 3 });
+      expect(res.months.map((m) => m.month)).toEqual(['2026-10', '2026-11']);
+      expect(res.months[0]).toMatchObject({ currency: 'MAD', spent: '25000' });
+    });
+  });
 });
