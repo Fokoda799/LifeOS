@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+# ─────────────────────────────────────────────
+# Configuration
+# ─────────────────────────────────────────────
+
+readonly GREEN='\033[0;32m'
+readonly RED='\033[0;31m'
+readonly BLUE='\033[0;34m'
+readonly YELLOW='\033[0;33m'
+readonly RESET='\033[0m'
+
+readonly CHECKS=(
+  "TypeScript typecheck|pnpm typecheck"
+  "ESLint|pnpm lint"
+  "API production build|pnpm --filter api build"
+  "Tests|pnpm test"
+)
+
+START_TIME=$SECONDS
+
+# ─────────────────────────────────────────────
+# Helpers
+# ─────────────────────────────────────────────
+
+print_header() {
+  echo
+  echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
+  echo -e "${BLUE}  $1${RESET}"
+  echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
+}
+
+run_check() {
+  local name="$1"
+  local command="$2"
+  local start=$SECONDS
+
+  echo
+  echo -e "${YELLOW}▶ $name${RESET}"
+  echo -e "  ${command}"
+  echo
+
+  if eval "$command"; then
+    local duration=$((SECONDS - start))
+    echo
+    echo -e "${GREEN}✔ $name passed (${duration}s)${RESET}"
+  else
+    local exit_code=$?
+    local duration=$((SECONDS - start))
+
+    echo
+    echo -e "${RED}✘ $name failed (${duration}s)${RESET}"
+    echo -e "${RED}Exit code: $exit_code${RESET}"
+    echo -e "${RED}Checks aborted.${RESET}"
+
+    exit "$exit_code"
+  fi
+}
+
+# ─────────────────────────────────────────────
+# Execution
+# ─────────────────────────────────────────────
+
+print_header "PROJECT QUALITY CHECKS"
+
+echo "Started at: $(date '+%Y-%m-%d %H:%M:%S')"
+
+for check in "${CHECKS[@]}"; do
+  IFS='|' read -r name command <<< "$check"
+  run_check "$name" "$command"
+done
+
+# ─────────────────────────────────────────────
+# Summary
+# ─────────────────────────────────────────────
+
+TOTAL_TIME=$((SECONDS - START_TIME))
+
+print_header "ALL CHECKS PASSED"
+
+echo -e "${GREEN}✔ TypeScript typecheck${RESET}"
+echo -e "${GREEN}✔ ESLint${RESET}"
+echo -e "${GREEN}✔ API build${RESET}"
+echo -e "${GREEN}✔ Tests${RESET}"
+
+echo
+echo -e "Total execution time: ${TOTAL_TIME}s"
+echo -e "${GREEN}Project is ready.${RESET}"
+echo
