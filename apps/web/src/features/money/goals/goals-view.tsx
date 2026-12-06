@@ -1,12 +1,15 @@
 "use client";
 
-import type { ContributionKind, Goal } from "@lifeos/shared";
+import { totalInBase, type ContributionKind, type Goal } from "@lifeos/shared";
 import { Plus, Target } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/features/auth/use-auth";
+import { RatesNote } from "@/features/money/rates/rates-note";
+import { useConverter } from "@/features/money/rates/use-rates";
+import { Amount } from "@/features/money/shared/amount";
 import { ContributionDialog } from "./contribution-dialog";
 import { DeleteGoalDialog } from "./delete-goal-dialog";
 import { GoalCard } from "./goal-card";
@@ -29,9 +32,25 @@ export function GoalsView() {
   const [history, setHistory] = useState<Goal | null>(null);
   const [deleting, setDeleting] = useState<Goal | null>(null);
 
+  const converter = useConverter();
   const goals = data?.goals ?? [];
   const active = goals.filter((g) => g.archivedAt === null);
   const archived = goals.filter((g) => g.archivedAt !== null);
+
+  const goalCurrencies = active.map((g) => g.currency);
+  const combined =
+    converter && new Set(goalCurrencies).size > 1 && goalCurrencies.every((c) => converter.can(c))
+      ? {
+          saved: totalInBase(
+            active.map((g) => ({ currency: g.currency, amount: g.saved })),
+            converter,
+          ).total,
+          target: totalInBase(
+            active.map((g) => ({ currency: g.currency, amount: g.targetAmount })),
+            converter,
+          ).total,
+        }
+      : null;
 
   function toggleArchive(goal: Goal) {
     const archiving = goal.archivedAt === null;
@@ -91,6 +110,24 @@ export function GoalsView() {
             <Plus aria-hidden />
             {t("add")}
           </Button>
+        </section>
+      )}
+
+      {active.length > 1 && converter && new Set(goalCurrencies).size > 1 && (
+        <section className="grid gap-1 rounded-3xl border-2 border-border bg-card p-5">
+          {combined && (
+            <p className="text-lg font-extrabold">
+              {t("combinedTotal", { currency: converter.base })}{" "}
+              <Amount minor={combined.saved} currency={converter.base} />
+              <span className="text-muted-foreground"> / </span>
+              <Amount
+                minor={combined.target}
+                currency={converter.base}
+                className="text-muted-foreground"
+              />
+            </p>
+          )}
+          <RatesNote currencies={goalCurrencies} converter={converter} />
         </section>
       )}
 

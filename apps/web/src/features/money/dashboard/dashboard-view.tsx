@@ -1,6 +1,6 @@
 "use client";
 
-import { sumByCurrency } from "@lifeos/shared";
+import { sumByCurrency, totalInBase } from "@lifeos/shared";
 import { ArrowRight, Wallet } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useMemo } from "react";
@@ -9,6 +9,8 @@ import { useAccounts } from "@/features/money/accounts/use-accounts";
 import { useBudgets } from "@/features/money/budgets/use-budgets";
 import { useCategories } from "@/features/money/categories/use-categories";
 import { useRunDueRecurring } from "@/features/money/recurring/use-recurring";
+import { RatesNote } from "@/features/money/rates/rates-note";
+import { useConverter } from "@/features/money/rates/use-rates";
 import { Amount } from "@/features/money/shared/amount";
 import {
   currentPeriod,
@@ -70,6 +72,7 @@ export function DashboardView() {
   const summary = useTransactionsSummary(filters);
   const spending = useSpendingBreakdown(filters);
   const budgets = useBudgets(month);
+  const converter = useConverter();
   const recent = useRecentTransactions(5);
 
   // Create recurring transactions that came due since the last visit.
@@ -87,6 +90,15 @@ export function DashboardView() {
     () => sumByCurrency(active.map((a) => ({ currency: a.currency, amount: a.balance }))),
     [active],
   );
+
+  // One total in the main currency when every currency has a rate; the breakdown stays below.
+  const combined =
+    converter && balances.length > 1 && balances.every((b) => converter.can(b.currency))
+      ? totalInBase(
+          balances.map((b) => ({ currency: b.currency, amount: b.total })),
+          converter,
+        ).total
+      : null;
 
   if (accountsQuery.isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
   if (accountsQuery.isError) {
@@ -125,16 +137,30 @@ export function DashboardView() {
       <section aria-label={t("balanceTitle")} className="grid gap-3">
         <div className="grid gap-4 rounded-3xl border-2 border-money bg-card p-6">
           <p className="text-sm font-bold text-muted-foreground">{t("balanceTitle")}</p>
-          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+          {combined !== null && converter ? (
+            <Amount
+              minor={combined}
+              currency={converter.base}
+              className="text-4xl font-extrabold"
+            />
+          ) : null}
+          <div
+            className={
+              combined !== null
+                ? "flex flex-wrap items-baseline gap-x-5 gap-y-1 text-muted-foreground"
+                : "flex flex-wrap items-baseline gap-x-6 gap-y-2"
+            }
+          >
             {balances.map((b) => (
               <Amount
                 key={b.currency}
                 minor={b.total}
                 currency={b.currency}
-                className="text-4xl font-extrabold"
+                className={combined !== null ? "text-base font-bold" : "text-4xl font-extrabold"}
               />
             ))}
           </div>
+          <RatesNote currencies={balances.map((b) => b.currency)} converter={converter} />
           <p className="text-sm text-muted-foreground">
             {t("acrossAccounts", { count: active.length })}
           </p>

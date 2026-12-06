@@ -12,6 +12,7 @@ import type {
   SetBudgetInput,
 } from '@lifeos/shared';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RatesService } from '../rates/rates.service';
 import {
   effectiveRows,
   monthTotals,
@@ -26,7 +27,10 @@ export const OVERALL = 'overall';
 
 @Injectable()
 export class BudgetsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly rates: RatesService,
+  ) {}
 
   /** The budgets in force in a month, with what was spent against each. */
   async list(userId: string, month: string): Promise<BudgetsResponse> {
@@ -188,7 +192,7 @@ export class BudgetsService {
       },
       _sum: { amount: true },
     });
-    return groups.map(
+    const rows: SpentRow[] = groups.map(
       (g: {
         categoryId: string | null;
         currency: string;
@@ -199,5 +203,20 @@ export class BudgetsService {
         sum: g._sum.amount ?? 0n,
       }),
     );
+    // Spending in other currencies also counts toward limits in the main currency, at your rates.
+    const converter = await this.rates.converter(userId);
+    const converted: SpentRow[] = [];
+    for (const r of rows) {
+      if (r.currency === converter.base) continue;
+      const sum = converter.convert(r.sum.toString(), r.currency);
+      if (sum !== null) {
+        converted.push({
+          categoryId: r.categoryId,
+          currency: converter.base,
+          sum: BigInt(sum),
+        });
+      }
+    }
+    return [...rows, ...converted];
   }
 }

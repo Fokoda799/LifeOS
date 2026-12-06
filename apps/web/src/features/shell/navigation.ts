@@ -1,6 +1,7 @@
 import {
   ArrowLeftRight,
   Blocks,
+  Coins,
   DatabaseBackup,
   Landmark,
   LayoutDashboard,
@@ -26,6 +27,7 @@ export type NavKey =
   | "budgets"
   | "goals"
   | "reports"
+  | "rates"
   | "backup"
   | "tools";
 
@@ -48,6 +50,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
     { key: "goals", href: "/money/goals", icon: Target, enabled: true },
     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: true },
+    { key: "rates", href: "/money/rates", icon: Coins, enabled: true },
     { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
   ],
 };

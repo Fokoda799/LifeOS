@@ -3,6 +3,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
+import { makeConverter } from '@lifeos/shared';
 import { BudgetsService } from './budgets.service';
 import { monthStart } from './budget-months';
 
@@ -34,7 +35,14 @@ function setup() {
     transaction: { groupBy: vi.fn().mockResolvedValue([]) },
   };
   prisma.$transaction = vi.fn().mockImplementation((fn) => fn(prisma));
-  return { prisma, service: new BudgetsService(prisma as never) };
+  const rates = {
+    converter: vi.fn().mockResolvedValue(makeConverter('MAD', [])),
+  };
+  return {
+    prisma,
+    rates,
+    service: new BudgetsService(prisma as never, rates as never),
+  };
 }
 
 describe('BudgetsService', () => {
@@ -233,6 +241,25 @@ describe('BudgetsService', () => {
     await service.removeAllForUser('u1');
     expect(prisma.budget.deleteMany.mock.calls[0][0].where).toEqual({
       userId: 'u1',
+    });
+  });
+  describe('spending in other currencies', () => {
+    it('counts converted spending toward a limit in the main currency', async () => {
+      const { prisma, rates, service } = setup();
+      rates.converter.mockResolvedValue(
+        makeConverter('MAD', [{ currency: 'EUR', rate: '10.8' }]),
+      );
+      prisma.budget.findMany.mockResolvedValue([
+        budgetRow({ categoryId: null, scopeKey: 'overall', amount: 500000n }),
+      ]);
+      prisma.transaction.groupBy.mockResolvedValue([
+        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 10000n } },
+        { categoryId: 'k1', currency: 'EUR', _sum: { amount: 5000n } },
+        { categoryId: 'k2', currency: 'USD', _sum: { amount: 9999n } },
+      ]);
+      const { budgets } = await service.list('u1', '2026-11');
+      // 100.00 MAD + 50.00 EUR * 10.8 = 640.00 MAD. USD has no rate, so it is left out.
+      expect(budgets[0].spent).toBe('64000');
     });
   });
 });

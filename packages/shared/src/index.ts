@@ -13,3 +13,4 @@ export * from "./recurring";
 export * from "./goals";
 export * from "./reports";
 export * from "./backup";
+export * from "./rates";
