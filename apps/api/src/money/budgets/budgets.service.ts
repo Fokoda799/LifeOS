@@ -22,7 +22,7 @@ import {
 } from './budget-calc';
 import { addMonths, monthStart } from './budget-months';
 
-const OVERALL = 'overall';
+export const OVERALL = 'overall';
 
 @Injectable()
 export class BudgetsService {

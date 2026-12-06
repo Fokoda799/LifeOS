@@ -153,7 +153,8 @@
     "goals": "Goals",
     "reports": "Reports",
     "tools": "Tools",
-    "recurring": "Recurring"
+    "recurring": "Recurring",
+    "backup": "Backup"
   },
   "Shell": {
     "mainDashboard": "Main dashboard",
@@ -660,6 +661,56 @@
       "tableMonth": "Month",
       "tableNet": "Net",
       "errorLoad": "Couldn't load this report."
+    },
+    "backup": {
+      "description": "Save everything you keep in Money to one file, or load a backup you saved before. A backup holds accounts, custom categories, transactions, budgets, recurring rules and goals.",
+      "exportTitle": "Download a backup",
+      "exportHint": "One JSON file with all your Money data. Keep it somewhere safe.",
+      "download": "Download backup",
+      "downloading": "Preparing…",
+      "downloaded": "{count, plural, one {Backup saved: # item.} other {Backup saved: # items.}}",
+      "downloadError": "Couldn't create the backup. Try again.",
+      "restoreTitle": "Restore from a backup",
+      "restoreHint": "Choose a file you downloaded from here. You'll see what's inside before anything changes.",
+      "chooseFile": "Choose backup file",
+      "chooseAnother": "Choose another file",
+      "fileError": {
+        "tooBig": "That file is too large (25 MB at most).",
+        "notBackup": "That isn't a LifeOS Money backup.",
+        "newer": "That backup comes from a newer version of LifeOS.",
+        "tooManyRows": "That backup has more than {max} items.",
+        "empty": "That backup has nothing in it."
+      },
+      "madeOn": "Made on {date}",
+      "modeTitle": "What should happen to your current data?",
+      "mode": {
+        "merge": "Add what's missing",
+        "replace": "Replace everything"
+      },
+      "modeHint": {
+        "merge": "Keeps what you have. Accounts, categories and goals are matched by name and transactions you already have are skipped, so restoring twice is safe.",
+        "replace": "Erases all your Money data first, then loads the backup. You end up with exactly what the file holds."
+      },
+      "confirmReplace": "I understand this erases my current accounts, transactions, budgets, recurring rules and goals.",
+      "merge": "Add to my data",
+      "replace": "Erase and restore",
+      "restoring": "Restoring…",
+      "cancel": "Cancel",
+      "restoreError": "Couldn't restore this backup. Nothing was changed.",
+      "doneTitle": "Restore finished",
+      "doneMerge": "The missing data was added. Nothing was deleted.",
+      "doneReplace": "Your data now matches the backup.",
+      "sectionResult": "{created} added · {skipped} already there · {failed} not restored",
+      "ignored": "Not restored (unknown to this version): {sections}.",
+      "restoreAnother": "Restore another file",
+      "section": {
+        "accounts": "Accounts",
+        "categories": "Categories",
+        "transactions": "Transactions",
+        "budgets": "Budgets",
+        "recurring": "Recurring",
+        "goals": "Goals"
+      }
     }
   }
 }

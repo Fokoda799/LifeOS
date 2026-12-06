@@ -153,7 +153,8 @@
     "goals": "Objectifs",
     "reports": "Rapports",
     "tools": "Outils",
-    "recurring": "Récurrentes"
+    "recurring": "Récurrentes",
+    "backup": "Sauvegarde"
   },
   "Shell": {
     "mainDashboard": "Tableau de bord principal",
@@ -660,6 +661,56 @@
       "tableMonth": "Mois",
       "tableNet": "Net",
       "errorLoad": "Impossible de charger ce rapport."
+    },
+    "backup": {
+      "description": "Enregistrez tout ce que vous gardez dans Argent dans un seul fichier, ou chargez une sauvegarde. Elle contient les comptes, les catégories personnalisées, les transactions, les budgets, les opérations récurrentes et les objectifs.",
+      "exportTitle": "Télécharger une sauvegarde",
+      "exportHint": "Un fichier JSON avec toutes vos données. Gardez-le en lieu sûr.",
+      "download": "Télécharger la sauvegarde",
+      "downloading": "Préparation…",
+      "downloaded": "{count, plural, one {Sauvegarde enregistrée : # élément.} other {Sauvegarde enregistrée : # éléments.}}",
+      "downloadError": "Impossible de créer la sauvegarde. Réessayez.",
+      "restoreTitle": "Restaurer une sauvegarde",
+      "restoreHint": "Choisissez un fichier téléchargé ici. Vous verrez son contenu avant tout changement.",
+      "chooseFile": "Choisir un fichier",
+      "chooseAnother": "Choisir un autre fichier",
+      "fileError": {
+        "tooBig": "Ce fichier est trop volumineux (25 Mo maximum).",
+        "notBackup": "Ce n'est pas une sauvegarde LifeOS Argent.",
+        "newer": "Cette sauvegarde vient d'une version plus récente de LifeOS.",
+        "tooManyRows": "Cette sauvegarde contient plus de {max} éléments.",
+        "empty": "Cette sauvegarde est vide."
+      },
+      "madeOn": "Créée le {date}",
+      "modeTitle": "Que faire de vos données actuelles ?",
+      "mode": {
+        "merge": "Ajouter ce qui manque",
+        "replace": "Tout remplacer"
+      },
+      "modeHint": {
+        "merge": "Garde l'existant. Comptes, catégories et objectifs sont associés par nom et les transactions déjà présentes sont ignorées : restaurer deux fois est sans risque.",
+        "replace": "Efface d'abord toutes vos données Argent, puis charge la sauvegarde. Vous obtenez exactement le contenu du fichier."
+      },
+      "confirmReplace": "Je comprends que cela efface mes comptes, transactions, budgets, opérations récurrentes et objectifs actuels.",
+      "merge": "Ajouter à mes données",
+      "replace": "Effacer et restaurer",
+      "restoring": "Restauration…",
+      "cancel": "Annuler",
+      "restoreError": "Impossible de restaurer cette sauvegarde. Rien n'a été modifié.",
+      "doneTitle": "Restauration terminée",
+      "doneMerge": "Les données manquantes ont été ajoutées. Rien n'a été supprimé.",
+      "doneReplace": "Vos données correspondent maintenant à la sauvegarde.",
+      "sectionResult": "{created} ajoutés · {skipped} déjà présents · {failed} non restaurés",
+      "ignored": "Non restaurés (inconnus de cette version) : {sections}.",
+      "restoreAnother": "Restaurer un autre fichier",
+      "section": {
+        "accounts": "Comptes",
+        "categories": "Catégories",
+        "transactions": "Transactions",
+        "budgets": "Budgets",
+        "recurring": "Récurrents",
+        "goals": "Objectifs"
+      }
     }
   }
 }

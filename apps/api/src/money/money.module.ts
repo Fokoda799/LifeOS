@@ -2,6 +2,15 @@ import { Module } from '@nestjs/common';
 import { UsersModule } from '../users/users.module';
 import { AccountsController } from './accounts/accounts.controller';
 import { AccountsService } from './accounts/accounts.service';
+import { BackupController } from './backup/backup.controller';
+import { BackupRegistry } from './backup/backup-registry';
+import { BackupService } from './backup/backup.service';
+import { AccountsSection } from './backup/sections/accounts.section';
+import { BudgetsSection } from './backup/sections/budgets.section';
+import { CategoriesSection } from './backup/sections/categories.section';
+import { GoalsSection } from './backup/sections/goals.section';
+import { RecurringSection } from './backup/sections/recurring.section';
+import { TransactionsSection } from './backup/sections/transactions.section';
 import { BudgetsController } from './budgets/budgets.controller';
 import { BudgetsService } from './budgets/budgets.service';
 import { GoalsController } from './goals/goals.controller';
@@ -27,6 +36,7 @@ import { TransactionsService } from './transactions/transactions.service';
     RecurringController,
     GoalsController,
     ReportsController,
+    BackupController,
   ],
   providers: [
     AccountsService,
@@ -38,6 +48,15 @@ import { TransactionsService } from './transactions/transactions.service';
     RecurringScheduler,
     GoalsService,
     ReportsService,
+    BackupRegistry,
+    BackupService,
+    // A new Money table = one more section here (and its file in backup/sections).
+    AccountsSection,
+    CategoriesSection,
+    GoalsSection,
+    BudgetsSection,
+    TransactionsSection,
+    RecurringSection,
   ],
 })
 export class MoneyModule {}
