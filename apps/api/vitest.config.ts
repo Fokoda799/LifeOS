@@ -8,5 +8,13 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.spec.ts'],
+    coverage: {
+      provider: 'v8',
+      // Money logic: services, calculations, mappers and backup sections. Controllers and the
+      // module only wire HTTP and DI, so they are left out.
+      include: ['src/money/**/*.ts'],
+      exclude: ['**/*.spec.ts', '**/*.controller.ts', '**/*.module.ts'],
+      thresholds: { statements: 90, lines: 90, functions: 90, branches: 85 },
+    },
   },
 });
