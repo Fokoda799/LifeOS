@@ -154,7 +154,8 @@
     "reports": "Rapports",
     "tools": "Outils",
     "recurring": "Récurrentes",
-    "backup": "Sauvegarde"
+    "backup": "Sauvegarde",
+    "rates": "Taux"
   },
   "Shell": {
     "mainDashboard": "Tableau de bord principal",
@@ -638,7 +639,8 @@
       "kindWithdrawal": "Retrait",
       "removeContribution": "Supprimer cette entrée",
       "deleteTitle": "Supprimer « {name} » ?",
-      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
+      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés.",
+      "combinedTotal": "Épargné en {currency} :"
     },
     "reports": {
       "description": "Voyez où va votre argent et comment il évolue d'un mois à l'autre.",
@@ -711,6 +713,24 @@
         "recurring": "Récurrents",
         "goals": "Objectifs"
       }
+    },
+    "rates": {
+      "title": "Taux de change",
+      "description": "Indiquez ce que valent les autres devises en {currency}, votre devise principale. LifeOS utilise ces taux pour regrouper vos totaux.",
+      "hint": "1 unité de la devise = combien de {currency}. Modifiez un taux quand vous voulez.",
+      "empty": "Vous n'utilisez que le {currency} pour l'instant. Ajoutez un compte ou un objectif dans une autre devise et il apparaîtra ici.",
+      "save": "Enregistrer",
+      "saved": "Taux {currency} enregistré.",
+      "removed": "Taux {currency} supprimé.",
+      "remove": "Supprimer le taux {currency}",
+      "invalid": "Saisissez un nombre supérieur à zéro, par exemple 10,8.",
+      "example": "{from} = {to}",
+      "errorSave": "Impossible d'enregistrer le taux. Réessayez.",
+      "errorLoad": "Impossible de charger vos taux de change.",
+      "editRates": "Modifier les taux",
+      "combinedNote": "Regroupé en {currency} avec vos taux de change.",
+      "missingNote": "Pas de taux de change pour {currencies} : les devises sont affichées séparément.",
+      "budgetsNote": "Les dépenses dans d'autres devises comptent dans vos budgets en {currency} à ces taux."
     }
   }
 }

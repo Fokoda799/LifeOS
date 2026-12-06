@@ -18,6 +18,9 @@ import { GoalsService } from './goals/goals.service';
 import { MoneyDataPurger } from './money-data-purger';
 import { CategoriesController } from './categories/categories.controller';
 import { CategoriesService } from './categories/categories.service';
+import { RatesController } from './rates/rates.controller';
+import { RatesService } from './rates/rates.service';
+import { RatesSection } from './backup/sections/rates.section';
 import { RecurringController } from './recurring/recurring.controller';
 import { RecurringScheduler } from './recurring/recurring.scheduler';
 import { RecurringService } from './recurring/recurring.service';
@@ -37,6 +40,7 @@ import { TransactionsService } from './transactions/transactions.service';
     GoalsController,
     ReportsController,
     BackupController,
+    RatesController,
   ],
   providers: [
     AccountsService,
@@ -48,9 +52,11 @@ import { TransactionsService } from './transactions/transactions.service';
     RecurringScheduler,
     GoalsService,
     ReportsService,
+    RatesService,
     BackupRegistry,
     BackupService,
     // A new Money table = one more section here (and its file in backup/sections).
+    RatesSection,
     AccountsSection,
     CategoriesSection,
     GoalsSection,

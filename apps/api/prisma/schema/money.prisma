@@ -205,3 +205,20 @@ model GoalContribution {
   @@index([userId])
   @@map("goal_contributions")
 }
+
+model ExchangeRate {
+  id        String   @id @default(cuid())
+  /// Plain id: tools never relate to User.
+  userId    String
+  /// The user's main currency when the rate was set. Rates for another base are ignored.
+  base      String
+  /// The other currency, ISO 4217.
+  currency  String
+  /// Units of `base` per 1 unit of `currency`, times 1e9 (10.8 is stored as 10800000000).
+  rate      BigInt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, base, currency])
+  @@map("exchange_rates")
+}

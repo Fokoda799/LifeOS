@@ -1,2274 +1,1610 @@
-diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
-index 8ddfeac..49c0e2f 100644
---- a/apps/api/src/main.ts
-+++ b/apps/api/src/main.ts
-@@ -1,4 +1,5 @@
- import { NestFactory } from '@nestjs/core';
-+import type { NestExpressApplication } from '@nestjs/platform-express';
- import { ConfigService } from '@nestjs/config';
- import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
- import cookieParser from 'cookie-parser';
-@@ -7,10 +8,12 @@ import { AllExceptionsFilter } from './common/all-exceptions.filter';
- import type { Env } from './config/env';
+diff --git a/apps/api/src/money/backup/dedupe.spec.ts b/apps/api/src/money/backup/dedupe.spec.ts
+index 84a49bf..cd83277 100644
+--- a/apps/api/src/money/backup/dedupe.spec.ts
++++ b/apps/api/src/money/backup/dedupe.spec.ts
+@@ -26,7 +26,9 @@ describe('duplicates', () => {
+       existing,
+     );
+     expect(duplicates).toHaveLength(1);
+-    expect(fresh.map((r) => (r as { id: number }).id)).toEqual([2, 3]);
++    expect(fresh.map((r) => (r as unknown as { id: number }).id)).toEqual([
++      2, 3,
++    ]);
+   });
  
- async function bootstrap() {
--  const app = await NestFactory.create(AppModule);
-+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
-   const config = app.get<ConfigService<Env, true>>(ConfigService);
-   const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
- 
-+  // Full backups are one JSON body (up to MAX_BACKUP_ROWS rows), well over the 100 kb default.
-+  app.useBodyParser('json', { limit: '25mb' });
-   app.use(cookieParser());
-   app.setGlobalPrefix('api/v1');
-   app.useGlobalFilters(new AllExceptionsFilter());
-diff --git a/apps/api/src/money/backup/backup-registry.ts b/apps/api/src/money/backup/backup-registry.ts
+   it('does not change the counts it is given', () => {
+diff --git a/apps/api/src/money/backup/sections/rates.section.ts b/apps/api/src/money/backup/sections/rates.section.ts
 new file mode 100644
-index 0000000..9ffc003
+index 0000000..f754bca
 --- /dev/null
-+++ b/apps/api/src/money/backup/backup-registry.ts
-@@ -0,0 +1,20 @@
++++ b/apps/api/src/money/backup/sections/rates.section.ts
+@@ -0,0 +1,69 @@
 +import { Injectable } from '@nestjs/common';
-+import type { BackupSection } from './backup-section';
++import {
++  currencySchema,
++  rateSchema,
++  rateToScaled,
++  scaledToRate,
++} from '@lifeos/shared';
++import { z } from 'zod';
++import { BackupRegistry } from '../backup-registry';
++import {
++  emptyResult,
++  parseRows,
++  type BackupSection,
++  type Db,
++  type RestoreContext,
++} from '../backup-section';
++import { RegisteredSection } from './section-base';
 +
-+/** Sections register themselves when the module starts (same pattern as ToolDataRegistry). */
++const rowSchema = z.object({
++  base: currencySchema,
++  currency: currencySchema,
++  rate: rateSchema,
++});
++
 +@Injectable()
-+export class BackupRegistry {
-+  private readonly byKey = new Map<string, BackupSection>();
++export class RatesSection extends RegisteredSection implements BackupSection {
++  readonly key = 'rates';
++  readonly order = 5;
 +
-+  register(section: BackupSection) {
-+    if (this.byKey.has(section.key)) {
-+      throw new Error(`Backup section "${section.key}" is registered twice`);
-+    }
-+    this.byKey.set(section.key, section);
++  constructor(registry: BackupRegistry) {
++    super(registry);
 +  }
 +
-+  /** In restore order. */
-+  sections(): BackupSection[] {
-+    return [...this.byKey.values()].sort((a, b) => a.order - b.order);
++  async export(userId: string, db: Db) {
++    const rows = await db.exchangeRate.findMany({
++      where: { userId },
++      orderBy: [{ base: 'asc' }, { currency: 'asc' }],
++    });
++    return rows.map((r: { base: string; currency: string; rate: bigint }) => ({
++      base: r.base,
++      currency: r.currency,
++      rate: scaledToRate(r.rate),
++    }));
++  }
++
++  async wipe(userId: string, db: Db) {
++    await db.exchangeRate.deleteMany({ where: { userId } });
++  }
++
++  /** A rate you already set is kept (merge). Replace starts from an empty table. */
++  async restore({ db, userId }: RestoreContext, rows: unknown[]) {
++    const result = emptyResult();
++    const valid = parseRows(rows, rowSchema, result).filter(
++      (r) => r.currency !== r.base,
++    );
++    const { count } = await db.exchangeRate.createMany({
++      data: valid.map((r) => ({
++        userId,
++        base: r.base,
++        currency: r.currency,
++        rate: rateToScaled(r.rate),
++      })),
++      skipDuplicates: true,
++    });
++    result.created = count;
++    result.skipped = valid.length - count;
++    return result;
 +  }
 +}
-diff --git a/apps/api/src/money/backup/backup-section.ts b/apps/api/src/money/backup/backup-section.ts
-new file mode 100644
-index 0000000..5ecd453
---- /dev/null
-+++ b/apps/api/src/money/backup/backup-section.ts
-@@ -0,0 +1,75 @@
-+import type { BackupSectionResult, RestoreMode } from '@lifeos/shared';
-+import type { Prisma } from '../../generated/prisma/client';
-+import type { ZodType } from 'zod';
-+
-+export type Db = Prisma.TransactionClient;
-+
-+export type RestoreContext = {
-+  db: Db;
-+  userId: string;
-+  mode: RestoreMode;
-+  /** section key -> id in the file -> id in the database. Later sections look up earlier ones. */
-+  ids: Map<string, Map<string, string>>;
-+};
-+
-+/**
-+ * One kind of data in a backup. To back up a new Money table: write a section, add it to
-+ * MoneyModule's providers and register it (see BackupRegistry). Nothing else changes.
-+ */
-+export interface BackupSection {
-+  /** The key in the file's `data`. Never rename it once released. */
-+  readonly key: string;
-+  /** Restore order: sections that others point to come first. Wipe runs in reverse. */
-+  readonly order: number;
-+  export(userId: string, db: Db): Promise<unknown[]>;
-+  wipe(userId: string, db: Db): Promise<void>;
-+  restore(ctx: RestoreContext, rows: unknown[]): Promise<BackupSectionResult>;
-+}
-+
-+export const MAX_PROBLEMS = 5;
-+
-+export function emptyResult(): BackupSectionResult {
-+  return { created: 0, skipped: 0, failed: 0, problems: [] };
-+}
-+
-+export function addProblem(r: BackupSectionResult, message: string) {
-+  r.failed += 1;
-+  if (r.problems.length < MAX_PROBLEMS) r.problems.push(message);
-+}
-+
-+/** Validates each row on its own; bad rows are reported, the rest go on. */
-+export function parseRows<T>(
-+  rows: unknown[],
-+  schema: ZodType<T>,
-+  result: BackupSectionResult,
-+): T[] {
-+  const ok: T[] = [];
-+  rows.forEach((row, i) => {
-+    const parsed = schema.safeParse(row);
-+    if (parsed.success) ok.push(parsed.data);
-+    else {
-+      const issue = parsed.error.issues[0];
-+      addProblem(
-+        result,
-+        `#${i + 1}: ${issue.path.join('.') || 'row'} ${issue.message}`,
+diff --git a/apps/api/src/money/budgets/budgets.service.spec.ts b/apps/api/src/money/budgets/budgets.service.spec.ts
+index a88c624..f586daf 100644
+--- a/apps/api/src/money/budgets/budgets.service.spec.ts
++++ b/apps/api/src/money/budgets/budgets.service.spec.ts
+@@ -3,6 +3,7 @@ import {
+   ConflictException,
+   NotFoundException,
+ } from '@nestjs/common';
++import { makeConverter } from '@lifeos/shared';
+ import { BudgetsService } from './budgets.service';
+ import { monthStart } from './budget-months';
+ 
+@@ -34,7 +35,14 @@ function setup() {
+     transaction: { groupBy: vi.fn().mockResolvedValue([]) },
+   };
+   prisma.$transaction = vi.fn().mockImplementation((fn) => fn(prisma));
+-  return { prisma, service: new BudgetsService(prisma as never) };
++  const rates = {
++    converter: vi.fn().mockResolvedValue(makeConverter('MAD', [])),
++  };
++  return {
++    prisma,
++    rates,
++    service: new BudgetsService(prisma as never, rates as never),
++  };
+ }
+ 
+ describe('BudgetsService', () => {
+@@ -235,4 +243,23 @@ describe('BudgetsService', () => {
+       userId: 'u1',
+     });
+   });
++  describe('spending in other currencies', () => {
++    it('counts converted spending toward a limit in the main currency', async () => {
++      const { prisma, rates, service } = setup();
++      rates.converter.mockResolvedValue(
++        makeConverter('MAD', [{ currency: 'EUR', rate: '10.8' }]),
 +      );
-+    }
++      prisma.budget.findMany.mockResolvedValue([
++        budgetRow({ categoryId: null, scopeKey: 'overall', amount: 500000n }),
++      ]);
++      prisma.transaction.groupBy.mockResolvedValue([
++        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 10000n } },
++        { categoryId: 'k1', currency: 'EUR', _sum: { amount: 5000n } },
++        { categoryId: 'k2', currency: 'USD', _sum: { amount: 9999n } },
++      ]);
++      const { budgets } = await service.list('u1', '2026-11');
++      // 100.00 MAD + 50.00 EUR * 10.8 = 640.00 MAD. USD has no rate, so it is left out.
++      expect(budgets[0].spent).toBe('64000');
++    });
 +  });
-+  return ok;
-+}
-+
-+export const chunk = <T>(items: T[], size: number): T[][] => {
-+  const out: T[][] = [];
-+  for (let i = 0; i < items.length; i += size)
-+    out.push(items.slice(i, i + size));
-+  return out;
-+};
-+
-+export const idMap = (ctx: RestoreContext, key: string) => {
-+  let m = ctx.ids.get(key);
-+  if (!m) {
-+    m = new Map();
-+    ctx.ids.set(key, m);
-+  }
-+  return m;
-+};
-diff --git a/apps/api/src/money/backup/backup.controller.ts b/apps/api/src/money/backup/backup.controller.ts
+ });
+diff --git a/apps/api/src/money/budgets/budgets.service.ts b/apps/api/src/money/budgets/budgets.service.ts
+index 4336935..a8baab2 100644
+--- a/apps/api/src/money/budgets/budgets.service.ts
++++ b/apps/api/src/money/budgets/budgets.service.ts
+@@ -12,6 +12,7 @@ import type {
+   SetBudgetInput,
+ } from '@lifeos/shared';
+ import { PrismaService } from '../../prisma/prisma.service';
++import { RatesService } from '../rates/rates.service';
+ import {
+   effectiveRows,
+   monthTotals,
+@@ -26,7 +27,10 @@ export const OVERALL = 'overall';
+ 
+ @Injectable()
+ export class BudgetsService {
+-  constructor(private readonly prisma: PrismaService) {}
++  constructor(
++    private readonly prisma: PrismaService,
++    private readonly rates: RatesService,
++  ) {}
+ 
+   /** The budgets in force in a month, with what was spent against each. */
+   async list(userId: string, month: string): Promise<BudgetsResponse> {
+@@ -188,7 +192,7 @@ export class BudgetsService {
+       },
+       _sum: { amount: true },
+     });
+-    return groups.map(
++    const rows: SpentRow[] = groups.map(
+       (g: {
+         categoryId: string | null;
+         currency: string;
+@@ -199,5 +203,20 @@ export class BudgetsService {
+         sum: g._sum.amount ?? 0n,
+       }),
+     );
++    // Spending in other currencies also counts toward limits in the main currency, at your rates.
++    const converter = await this.rates.converter(userId);
++    const converted: SpentRow[] = [];
++    for (const r of rows) {
++      if (r.currency === converter.base) continue;
++      const sum = converter.convert(r.sum.toString(), r.currency);
++      if (sum !== null) {
++        converted.push({
++          categoryId: r.categoryId,
++          currency: converter.base,
++          sum: BigInt(sum),
++        });
++      }
++    }
++    return [...rows, ...converted];
+   }
+ }
+diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
+index 3d34ef4..db0e9b2 100644
+--- a/apps/api/src/money/money-data-purger.spec.ts
++++ b/apps/api/src/money/money-data-purger.spec.ts
+@@ -18,12 +18,13 @@ describe('MoneyDataPurger', () => {
+       step('budgets') as never,
+       step('recurring') as never,
+       step('goals') as never,
++      step('rates') as never,
+     );
+     purger.onModuleInit();
+     expect(registry.register).toHaveBeenCalledWith(purger);
+ 
+     await purger.purge('u1');
+-    expect(order).toHaveLength(6);
++    expect(order).toHaveLength(7);
+     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
+     expect(order.indexOf('transactions')).toBeLessThan(
+       order.indexOf('accounts'),
+diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
+index 45d61bc..2c4b77f 100644
+--- a/apps/api/src/money/money-data-purger.ts
++++ b/apps/api/src/money/money-data-purger.ts
+@@ -7,6 +7,7 @@ import { AccountsService } from './accounts/accounts.service';
+ import { CategoriesService } from './categories/categories.service';
+ import { BudgetsService } from './budgets/budgets.service';
+ import { GoalsService } from './goals/goals.service';
++import { RatesService } from './rates/rates.service';
+ import { RecurringService } from './recurring/recurring.service';
+ import { TransactionsService } from './transactions/transactions.service';
+ 
+@@ -22,6 +23,7 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+     private readonly budgets: BudgetsService,
+     private readonly recurring: RecurringService,
+     private readonly goals: GoalsService,
++    private readonly rates: RatesService,
+   ) {}
+ 
+   onModuleInit() {
+@@ -37,5 +39,6 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+     await this.goals.removeAllForUser(userId);
+     await this.categories.removeAllForUser(userId);
+     await this.accounts.removeAllForUser(userId);
++    await this.rates.removeAllForUser(userId);
+   }
+ }
+diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
+index 8f637de..2b561f3 100644
+--- a/apps/api/src/money/money.module.ts
++++ b/apps/api/src/money/money.module.ts
+@@ -18,6 +18,9 @@ import { GoalsService } from './goals/goals.service';
+ import { MoneyDataPurger } from './money-data-purger';
+ import { CategoriesController } from './categories/categories.controller';
+ import { CategoriesService } from './categories/categories.service';
++import { RatesController } from './rates/rates.controller';
++import { RatesService } from './rates/rates.service';
++import { RatesSection } from './backup/sections/rates.section';
+ import { RecurringController } from './recurring/recurring.controller';
+ import { RecurringScheduler } from './recurring/recurring.scheduler';
+ import { RecurringService } from './recurring/recurring.service';
+@@ -37,6 +40,7 @@ import { TransactionsService } from './transactions/transactions.service';
+     GoalsController,
+     ReportsController,
+     BackupController,
++    RatesController,
+   ],
+   providers: [
+     AccountsService,
+@@ -48,9 +52,11 @@ import { TransactionsService } from './transactions/transactions.service';
+     RecurringScheduler,
+     GoalsService,
+     ReportsService,
++    RatesService,
+     BackupRegistry,
+     BackupService,
+     // A new Money table = one more section here (and its file in backup/sections).
++    RatesSection,
+     AccountsSection,
+     CategoriesSection,
+     GoalsSection,
+diff --git a/apps/api/src/money/rates/rates.controller.ts b/apps/api/src/money/rates/rates.controller.ts
 new file mode 100644
-index 0000000..b4a2a22
+index 0000000..b56c7c3
 --- /dev/null
-+++ b/apps/api/src/money/backup/backup.controller.ts
-@@ -0,0 +1,44 @@
-+import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
++++ b/apps/api/src/money/rates/rates.controller.ts
+@@ -0,0 +1,64 @@
++import {
++  Body,
++  Controller,
++  Delete,
++  Get,
++  HttpCode,
++  Param,
++  Put,
++} from '@nestjs/common';
 +import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 +import {
-+  backupFileSchema,
-+  restoreBackupSchema,
-+  restoreResultSchema,
-+  type RestoreBackupInput,
++  currencySchema,
++  exchangeRateSchema,
++  ratesResponseSchema,
++  setRateSchema,
++  type SetRateInput,
 +} from '@lifeos/shared';
 +import { CurrentUser } from '../../auth/current-user.decorator';
 +import { ApiErrors, ZodBody, ZodResponse } from '../../common/openapi';
 +import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 +import { RequireTool } from '../../users/tools/tool-access';
-+import { BackupService } from './backup.service';
++import { RatesService } from './rates.service';
++
++const currencyPipe = new ZodValidationPipe(currencySchema);
 +
 +@ApiTags('money')
 +@ApiBearerAuth()
 +@ApiCookieAuth('access_token')
 +@RequireTool('money')
-+@Controller('money/backup')
-+export class BackupController {
-+  constructor(private readonly backup: BackupService) {}
++@Controller('money/rates')
++export class RatesController {
++  constructor(private readonly rates: RatesService) {}
 +
-+  /** Everything the user stored in Money, as one file. */
++  /** Your main currency, the rates you set, and the other currencies you use. */
 +  @Get()
-+  @ZodResponse(200, backupFileSchema)
++  @ZodResponse(200, ratesResponseSchema)
 +  @ApiErrors(401, 403)
-+  export(@CurrentUser() user: { id: string }) {
-+    return this.backup.export(user.id);
++  list(@CurrentUser() user: { id: string }) {
++    return this.rates.list(user.id);
 +  }
 +
-+  /** Loads a backup file. `merge` adds what is missing; `replace` erases current data first. */
-+  @Post('restore')
-+  @HttpCode(200)
-+  @ZodBody(restoreBackupSchema)
-+  @ZodResponse(200, restoreResultSchema)
++  /** How much 1 unit of `currency` is worth in your main currency. */
++  @Put(':currency')
++  @ZodBody(setRateSchema)
++  @ZodResponse(200, exchangeRateSchema)
 +  @ApiErrors(400, 401, 403, 409)
-+  restore(
++  set(
 +    @CurrentUser() user: { id: string },
-+    @Body(new ZodValidationPipe(restoreBackupSchema))
-+    body: RestoreBackupInput,
++    @Param('currency', currencyPipe) currency: string,
++    @Body(new ZodValidationPipe(setRateSchema)) body: SetRateInput,
 +  ) {
-+    return this.backup.restore(user.id, body);
++    return this.rates.set(user.id, currency, body);
++  }
++
++  @Delete(':currency')
++  @HttpCode(204)
++  @ApiErrors(401, 403, 404)
++  async remove(
++    @CurrentUser() user: { id: string },
++    @Param('currency', currencyPipe) currency: string,
++  ) {
++    await this.rates.remove(user.id, currency);
 +  }
 +}
-diff --git a/apps/api/src/money/backup/backup.service.spec.ts b/apps/api/src/money/backup/backup.service.spec.ts
+diff --git a/apps/api/src/money/rates/rates.service.spec.ts b/apps/api/src/money/rates/rates.service.spec.ts
 new file mode 100644
-index 0000000..70b5f94
+index 0000000..8a80758
 --- /dev/null
-+++ b/apps/api/src/money/backup/backup.service.spec.ts
-@@ -0,0 +1,128 @@
-+import { describe, expect, it, vi } from 'vitest';
-+import { BACKUP_VERSION, type BackupFile } from '@lifeos/shared';
-+import { BackupRegistry } from './backup-registry';
-+import { BackupService } from './backup.service';
-+import type { BackupSection } from './backup-section';
++++ b/apps/api/src/money/rates/rates.service.spec.ts
+@@ -0,0 +1,109 @@
++import {
++  BadRequestException,
++  ConflictException,
++  NotFoundException,
++} from '@nestjs/common';
++import { RatesService } from './rates.service';
 +
-+const file = (
-+  data: Record<string, unknown[]>,
-+  version = BACKUP_VERSION,
-+): BackupFile => ({
-+  app: 'lifeos',
-+  tool: 'money',
-+  version,
-+  exportedAt: '2026-12-02T10:00:00.000Z',
-+  data,
-+});
-+
-+function setup() {
-+  const calls: string[] = [];
-+  const section = (key: string, order: number): BackupSection => ({
-+    key,
-+    order,
-+    export: vi.fn(async () => [{ from: key }]),
-+    wipe: vi.fn(async () => {
-+      calls.push(`wipe:${key}`);
-+    }),
-+    restore: vi.fn(async (_ctx, rows) => {
-+      calls.push(`restore:${key}`);
-+      return { created: rows.length, skipped: 0, failed: 0, problems: [] };
-+    }),
-+  });
-+  const registry = new BackupRegistry();
-+  const a = section('accounts', 10);
-+  const b = section('transactions', 50);
-+  registry.register(b); // registered out of order on purpose
-+  registry.register(a);
++function setup(currency = 'MAD') {
 +  const prisma = {
-+    $transaction: vi.fn(async (fn: (db: unknown) => unknown) => fn({})),
-+  };
-+  const service = new BackupService(prisma as never, registry);
-+  return { service, calls, a, b, registry, prisma };
-+}
-+
-+describe('BackupService', () => {
-+  it('exports every section into one file', async () => {
-+    const { service } = setup();
-+    const out = await service.export('u1');
-+    expect(out).toMatchObject({
-+      app: 'lifeos',
-+      tool: 'money',
-+      version: BACKUP_VERSION,
-+    });
-+    expect(Object.keys(out.data)).toEqual(['accounts', 'transactions']);
-+  });
-+
-+  it('restores in dependency order and reports each section', async () => {
-+    const { service, calls } = setup();
-+    const res = await service.restore('u1', {
-+      mode: 'merge',
-+      backup: file({ transactions: [{}, {}], accounts: [{}] }),
-+    });
-+    expect(calls).toEqual(['restore:accounts', 'restore:transactions']);
-+    expect(res.sections.transactions.created).toBe(2);
-+  });
-+
-+  it('replace wipes children first, then restores', async () => {
-+    const { service, calls } = setup();
-+    await service.restore('u1', {
-+      mode: 'replace',
-+      backup: file({ accounts: [{}] }),
-+    });
-+    expect(calls).toEqual([
-+      'wipe:transactions',
-+      'wipe:accounts',
-+      'restore:accounts',
-+      'restore:transactions',
-+    ]);
-+  });
-+
-+  it('treats missing sections as empty and reports unknown ones', async () => {
-+    const { service, b } = setup();
-+    const res = await service.restore('u1', {
-+      mode: 'merge',
-+      backup: file({ accounts: [{}], tasks: [{}] }),
-+    });
-+    expect(res.ignored).toEqual(['tasks']);
-+    expect(b.restore).toHaveBeenCalledWith(expect.anything(), []);
-+  });
-+
-+  it('refuses a backup with nothing to restore, so replace can never just wipe', async () => {
-+    const { service, calls } = setup();
-+    await expect(
-+      service.restore('u1', {
-+        mode: 'replace',
-+        backup: file({ accounts: [] }),
-+      }),
-+    ).rejects.toThrow(/no data/);
-+    expect(calls).toEqual([]);
-+  });
-+
-+  it('refuses a backup from a newer version', async () => {
-+    const { service } = setup();
-+    await expect(
-+      service.restore('u1', {
-+        mode: 'merge',
-+        backup: file({ accounts: [{}] }, BACKUP_VERSION + 1),
-+      }),
-+    ).rejects.toThrow(/newer version/);
-+  });
-+
-+  it('lets a failing section abort the whole transaction', async () => {
-+    const { service, b } = setup();
-+    (b.restore as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-+      new Error('boom'),
-+    );
-+    await expect(
-+      service.restore('u1', {
-+        mode: 'replace',
-+        backup: file({ accounts: [{}] }),
-+      }),
-+    ).rejects.toThrow('boom');
-+  });
-+
-+  it('refuses to register a key twice', () => {
-+    const { registry, a } = setup();
-+    expect(() => registry.register(a)).toThrow(/twice/);
-+  });
-+});
-diff --git a/apps/api/src/money/backup/backup.service.ts b/apps/api/src/money/backup/backup.service.ts
-new file mode 100644
-index 0000000..59e9e65
---- /dev/null
-+++ b/apps/api/src/money/backup/backup.service.ts
-@@ -0,0 +1,89 @@
-+import { BadRequestException, Injectable } from '@nestjs/common';
-+import {
-+  BACKUP_APP,
-+  BACKUP_VERSION,
-+  MAX_BACKUP_ROWS,
-+  type BackupFile,
-+  type BackupSectionResult,
-+  type RestoreBackupInput,
-+  type RestoreResult,
-+} from '@lifeos/shared';
-+import { PrismaService } from '../../prisma/prisma.service';
-+import { BackupRegistry } from './backup-registry';
-+import type { RestoreContext } from './backup-section';
-+
-+@Injectable()
-+export class BackupService {
-+  constructor(
-+    private readonly prisma: PrismaService,
-+    private readonly registry: BackupRegistry,
-+  ) {}
-+
-+  async export(userId: string): Promise<BackupFile> {
-+    const data: Record<string, unknown[]> = {};
-+    // One read-only transaction so every section sees the same moment.
-+    await this.prisma.$transaction(
-+      async (db) => {
-+        for (const section of this.registry.sections()) {
-+          data[section.key] = await section.export(userId, db);
-+        }
-+      },
-+      { timeout: 120_000 },
-+    );
-+    return {
-+      app: BACKUP_APP,
-+      tool: 'money',
-+      version: BACKUP_VERSION,
-+      exportedAt: new Date().toISOString(),
-+      data,
-+    };
-+  }
-+
-+  /** All or nothing: any error rolls the whole restore back, including a replace's wipe. */
-+  async restore(
-+    userId: string,
-+    input: RestoreBackupInput,
-+  ): Promise<RestoreResult> {
-+    const { mode, backup } = input;
-+    if (backup.version > BACKUP_VERSION) {
-+      throw new BadRequestException(
-+        'This backup was made by a newer version of LifeOS',
-+      );
-+    }
-+    const sections = this.registry.sections();
-+    const known = new Set(sections.map((s) => s.key));
-+    const ignored = Object.keys(backup.data).filter((k) => !known.has(k));
-+    const rowCount = sections.reduce(
-+      (n, s) => n + (backup.data[s.key]?.length ?? 0),
-+      0,
-+    );
-+    if (rowCount === 0) {
-+      throw new BadRequestException('This backup has no data to restore');
-+    }
-+    if (rowCount > MAX_BACKUP_ROWS) {
-+      throw new BadRequestException(
-+        `A backup can hold up to ${MAX_BACKUP_ROWS} rows`,
-+      );
-+    }
-+
-+    const results: Record<string, BackupSectionResult> = {};
-+    await this.prisma.$transaction(
-+      async (db) => {
-+        if (mode === 'replace') {
-+          for (const section of [...sections].reverse()) {
-+            await section.wipe(userId, db);
-+          }
-+        }
-+        const ctx: RestoreContext = { db, userId, mode, ids: new Map() };
-+        for (const section of sections) {
-+          results[section.key] = await section.restore(
-+            ctx,
-+            backup.data[section.key] ?? [],
-+          );
-+        }
-+      },
-+      { timeout: 120_000, maxWait: 10_000 },
-+    );
-+    return { mode, sections: results, ignored };
-+  }
-+}
-diff --git a/apps/api/src/money/backup/dedupe.spec.ts b/apps/api/src/money/backup/dedupe.spec.ts
-new file mode 100644
-index 0000000..84a49bf
---- /dev/null
-+++ b/apps/api/src/money/backup/dedupe.spec.ts
-@@ -0,0 +1,37 @@
-+import { countKeys, duplicateKey, takeDuplicates } from './dedupe';
-+
-+const row = (over = {}) => ({
-+  type: 'expense',
-+  accountId: 'a1',
-+  toAccountId: null as string | null,
-+  date: '2026-12-01',
-+  amount: '1000',
-+  note: 'Milk' as string | null,
-+  ...over,
-+});
-+
-+describe('duplicates', () => {
-+  it('treats a missing note and an empty one alike, and ignores outer spaces', () => {
-+    expect(duplicateKey(row({ note: null }))).toBe(
-+      duplicateKey(row({ note: '' })),
-+    );
-+    expect(duplicateKey(row({ note: ' Milk ' }))).toBe(duplicateKey(row()));
-+    expect(duplicateKey(row({ amount: '1001' }))).not.toBe(duplicateKey(row()));
-+  });
-+
-+  it('skips only as many lines as you already have', () => {
-+    const existing = countKeys([row()]);
-+    const { fresh, duplicates } = takeDuplicates(
-+      [row({ id: 1 }), row({ id: 2 }), row({ date: '2026-12-02', id: 3 })],
-+      existing,
-+    );
-+    expect(duplicates).toHaveLength(1);
-+    expect(fresh.map((r) => (r as { id: number }).id)).toEqual([2, 3]);
-+  });
-+
-+  it('does not change the counts it is given', () => {
-+    const existing = countKeys([row()]);
-+    takeDuplicates([row()], existing);
-+    expect(existing.get(duplicateKey(row()))).toBe(1);
-+  });
-+});
-diff --git a/apps/api/src/money/backup/dedupe.ts b/apps/api/src/money/backup/dedupe.ts
-new file mode 100644
-index 0000000..773497e
---- /dev/null
-+++ b/apps/api/src/money/backup/dedupe.ts
-@@ -0,0 +1,55 @@
-+/** What makes two transactions "the same" when re-importing a file. */
-+export type KeyedRow = {
-+  type: string;
-+  accountId: string;
-+  toAccountId: string | null;
-+  /** YYYY-MM-DD */
-+  date: string;
-+  /** Minor units as a string. */
-+  amount: string;
-+  note: string | null;
-+};
-+
-+export function duplicateKey(r: KeyedRow): string {
-+  return [
-+    r.type,
-+    r.accountId,
-+    r.toAccountId ?? '',
-+    r.date,
-+    r.amount,
-+    (r.note ?? '').trim(),
-+  ].join('|');
-+}
-+
-+export function countKeys(rows: KeyedRow[]): Map<string, number> {
-+  const counts = new Map<string, number>();
-+  for (const r of rows) {
-+    const key = duplicateKey(r);
-+    counts.set(key, (counts.get(key) ?? 0) + 1);
-+  }
-+  return counts;
-+}
-+
-+/**
-+ * Splits rows into new ones and ones you already have. Matching is by count: if the file has two
-+ * identical lines and you already have one, one is skipped and one is created.
-+ */
-+export function takeDuplicates<T extends KeyedRow>(
-+  rows: T[],
-+  existing: Map<string, number>,
-+): { fresh: T[]; duplicates: T[] } {
-+  const left = new Map(existing);
-+  const fresh: T[] = [];
-+  const duplicates: T[] = [];
-+  for (const r of rows) {
-+    const key = duplicateKey(r);
-+    const n = left.get(key) ?? 0;
-+    if (n > 0) {
-+      left.set(key, n - 1);
-+      duplicates.push(r);
-+    } else {
-+      fresh.push(r);
-+    }
-+  }
-+  return { fresh, duplicates };
-+}
-diff --git a/apps/api/src/money/backup/sections.spec.ts b/apps/api/src/money/backup/sections.spec.ts
-new file mode 100644
-index 0000000..09ed9e6
---- /dev/null
-+++ b/apps/api/src/money/backup/sections.spec.ts
-@@ -0,0 +1,179 @@
-+import { describe, expect, it, vi } from 'vitest';
-+import type { RestoreContext } from './backup-section';
-+import { AccountsSection } from './sections/accounts.section';
-+import { BudgetsSection } from './sections/budgets.section';
-+import { BackupRegistry } from './backup-registry';
-+import { TransactionsSection } from './sections/transactions.section';
-+
-+const ctx = (
-+  db: unknown,
-+  mode: 'merge' | 'replace' = 'merge',
-+): RestoreContext => ({
-+  db: db as never,
-+  userId: 'u1',
-+  mode,
-+  ids: new Map(),
-+});
-+const reg = () => new BackupRegistry();
-+
-+describe('AccountsSection', () => {
-+  it('matches by name and currency and creates the rest', async () => {
-+    const db = {
-+      account: {
-+        findMany: vi.fn(async () => [
-+          { id: 'db1', name: 'Cash', currency: 'MAD' },
-+        ]),
-+        create: vi.fn(async () => ({ id: 'db2' })),
-+      },
-+    };
-+    const c = ctx(db);
-+    const res = await new AccountsSection(reg()).restore(c, [
-+      {
-+        id: 'a',
-+        name: 'cash',
-+        type: 'cash',
-+        currency: 'MAD',
-+        openingBalance: '0',
-+      },
-+      {
-+        id: 'b',
-+        name: 'Bank',
-+        type: 'bank',
-+        currency: 'MAD',
-+        openingBalance: '5000',
-+      },
-+      {
-+        id: 'c',
-+        name: 'Cash',
-+        type: 'cash',
-+        currency: 'EUR',
-+        openingBalance: '0',
-+      },
-+      { id: 'd', name: '', type: 'cash', currency: 'MAD', openingBalance: '0' },
-+    ]);
-+    expect(res).toMatchObject({ created: 2, skipped: 1, failed: 1 });
-+    expect(c.ids.get('accounts')!.get('a')).toBe('db1');
-+    expect(c.ids.get('accounts')!.get('b')).toBe('db2');
-+    expect(db.account.create).toHaveBeenCalledTimes(2);
-+  });
-+});
-+
-+describe('TransactionsSection', () => {
-+  const accounts = new Map([
-+    ['a1', 'x1'],
-+    ['a2', 'x2'],
-+  ]);
-+  const categories = new Map([['c1', 'y1']]);
-+  const withIds = (db: unknown, mode: 'merge' | 'replace' = 'merge') => {
-+    const c = ctx(db, mode);
-+    c.ids.set('accounts', accounts);
-+    c.ids.set('categories', categories);
-+    return c;
-+  };
-+  const row = (over: object = {}) => ({
-+    type: 'expense',
-+    amount: '1500',
-+    currency: 'MAD',
-+    accountId: 'a1',
-+    toAccountId: null,
-+    categoryId: 'c1',
-+    date: '2026-11-03',
-+    note: 'Lunch',
-+    ...over,
-+  });
-+
-+  it('creates new rows with remapped ids and skips ones you already have', async () => {
-+    const db = {
-+      transaction: {
-+        findMany: vi.fn(async () => [
-+          {
-+            type: 'expense',
-+            accountId: 'x1',
-+            toAccountId: null,
-+            date: new Date('2026-11-03T00:00:00Z'),
-+            amount: 1500n,
-+            note: 'Lunch',
-+          },
-+        ]),
-+        createMany: vi.fn(async () => ({ count: 1 })),
-+      },
-+    };
-+    const res = await new TransactionsSection(reg()).restore(withIds(db), [
-+      row(),
-+      row({ amount: '900', note: null }),
-+    ]);
-+    expect(res).toMatchObject({ created: 1, skipped: 1, failed: 0 });
-+    const data = (
-+      db.transaction.createMany.mock.calls[0] as never as [
-+        { data: Record<string, unknown>[] },
-+      ]
-+    )[0].data;
-+    expect(data[0]).toMatchObject({
-+      userId: 'u1',
-+      accountId: 'x1',
-+      categoryId: 'y1',
-+      amount: 900n,
-+    });
-+  });
-+
-+  it('does not look for duplicates when replacing', async () => {
-+    const db = {
-+      transaction: {
-+        findMany: vi.fn(),
-+        createMany: vi.fn(async () => ({ count: 1 })),
-+      },
-+    };
-+    await new TransactionsSection(reg()).restore(withIds(db, 'replace'), [
-+      row(),
-+    ]);
-+    expect(db.transaction.findMany).not.toHaveBeenCalled();
-+  });
-+
-+  it('reports rows whose account or category is missing, and bad transfers', async () => {
-+    const db = {
-+      transaction: {
-+        findMany: vi.fn(async () => []),
-+        createMany: vi.fn(async () => ({ count: 0 })),
-+      },
-+    };
-+    const res = await new TransactionsSection(reg()).restore(withIds(db), [
-+      row({ accountId: 'nope' }),
-+      row({ categoryId: 'nope' }),
-+      row({ type: 'transfer', toAccountId: 'a1', categoryId: null }),
-+      row({ amount: '0' }),
-+      row({ type: 'transfer', toAccountId: 'a2', categoryId: null }),
-+    ]);
-+    expect(res).toMatchObject({ created: 1, failed: 4 });
-+    expect(res.problems.length).toBeGreaterThan(0);
-+  });
-+});
-+
-+describe('BudgetsSection', () => {
-+  it('maps categories, keeps existing limits and reports orphans', async () => {
-+    const db = { budget: { createMany: vi.fn(async () => ({ count: 1 })) } };
-+    const c = ctx(db);
-+    c.ids.set('categories', new Map([['c1', 'y1']]));
-+    const res = await new BudgetsSection(reg()).restore(c, [
-+      {
-+        categoryId: 'c1',
-+        currency: 'MAD',
-+        amount: '200000',
-+        startsOn: '2026-11',
-+      },
-+      {
-+        categoryId: null,
-+        currency: 'MAD',
-+        amount: '900000',
-+        startsOn: '2026-11',
-+      },
-+      { categoryId: 'gone', currency: 'MAD', amount: '1', startsOn: '2026-11' },
-+    ]);
-+    expect(res).toMatchObject({ created: 1, skipped: 1, failed: 1 });
-+    const data = (
-+      db.budget.createMany.mock.calls[0] as never as [
-+        { data: { scopeKey: string }[] },
-+      ]
-+    )[0].data;
-+    expect(data.map((d) => d.scopeKey)).toEqual(['y1', 'overall']);
-+  });
-+});
-diff --git a/apps/api/src/money/backup/sections/accounts.section.ts b/apps/api/src/money/backup/sections/accounts.section.ts
-new file mode 100644
-index 0000000..58bd8fd
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/accounts.section.ts
-@@ -0,0 +1,92 @@
-+import { Injectable } from '@nestjs/common';
-+import {
-+  accountTypeSchema,
-+  currencySchema,
-+  minorUnitsSchema,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  emptyResult,
-+  idMap,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { RegisteredSection } from './section-base';
-+
-+const rowSchema = z.object({
-+  id: z.string().min(1),
-+  name: z.string().trim().min(1).max(60),
-+  type: accountTypeSchema,
-+  currency: currencySchema,
-+  openingBalance: minorUnitsSchema,
-+  archivedAt: z.iso.datetime().nullable().default(null),
-+});
-+
-+const key = (name: string, currency: string) =>
-+  `${name.toLowerCase()}|${currency}`;
-+
-+@Injectable()
-+export class AccountsSection
-+  extends RegisteredSection
-+  implements BackupSection
-+{
-+  readonly key = 'accounts';
-+  readonly order = 10;
-+
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
-+  }
-+
-+  async export(userId: string, db: Db) {
-+    const rows = await db.account.findMany({
-+      where: { userId },
-+      orderBy: { createdAt: 'asc' },
-+    });
-+    return rows.map((r) => ({
-+      id: r.id,
-+      name: r.name,
-+      type: r.type,
-+      currency: r.currency,
-+      openingBalance: r.openingBalance.toString(),
-+      archivedAt: r.archivedAt?.toISOString() ?? null,
-+    }));
-+  }
-+
-+  async wipe(userId: string, db: Db) {
-+    await db.account.deleteMany({ where: { userId } });
-+  }
-+
-+  /** Matched by name and currency, so merging never creates a second "Cash (MAD)". */
-+  async restore(ctx: RestoreContext, rows: unknown[]) {
-+    const { db, userId } = ctx;
-+    const result = emptyResult();
-+    const map = idMap(ctx, this.key);
-+    const existing = await db.account.findMany({ where: { userId } });
-+    const byKey = new Map(existing.map((a) => [key(a.name, a.currency), a.id]));
-+    for (const row of parseRows(rows, rowSchema, result)) {
-+      const have = byKey.get(key(row.name, row.currency));
-+      if (have) {
-+        map.set(row.id, have);
-+        result.skipped += 1;
-+        continue;
-+      }
-+      const created = await db.account.create({
-+        data: {
-+          userId,
-+          name: row.name,
-+          type: row.type,
-+          currency: row.currency,
-+          openingBalance: BigInt(row.openingBalance),
-+          archivedAt: row.archivedAt ? new Date(row.archivedAt) : null,
-+        },
-+      });
-+      map.set(row.id, created.id);
-+      byKey.set(key(row.name, row.currency), created.id);
-+      result.created += 1;
-+    }
-+    return result;
-+  }
-+}
-diff --git a/apps/api/src/money/backup/sections/budgets.section.ts b/apps/api/src/money/backup/sections/budgets.section.ts
-new file mode 100644
-index 0000000..223853c
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/budgets.section.ts
-@@ -0,0 +1,94 @@
-+import { Injectable } from '@nestjs/common';
-+import {
-+  currencySchema,
-+  monthSchema,
-+  positiveMinorUnitsSchema,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { OVERALL } from '../../budgets/budgets.service';
-+import { monthStart, toMonth } from '../../budgets/budget-months';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  addProblem,
-+  chunk,
-+  emptyResult,
-+  idMap,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { RegisteredSection } from './section-base';
-+
-+const rowSchema = z.object({
-+  categoryId: z.string().nullable(),
-+  currency: currencySchema,
-+  amount: positiveMinorUnitsSchema,
-+  startsOn: monthSchema,
-+});
-+
-+@Injectable()
-+export class BudgetsSection extends RegisteredSection implements BackupSection {
-+  readonly key = 'budgets';
-+  readonly order = 40;
-+
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
-+  }
-+
-+  async export(userId: string, db: Db) {
-+    const rows = await db.budget.findMany({
-+      where: { userId },
-+      orderBy: { startsOn: 'asc' },
-+    });
-+    return rows.map((r) => ({
-+      categoryId: r.categoryId,
-+      currency: r.currency,
-+      amount: r.amount.toString(),
-+      startsOn: toMonth(r.startsOn),
-+    }));
-+  }
-+
-+  async wipe(userId: string, db: Db) {
-+    await db.budget.deleteMany({ where: { userId } });
-+  }
-+
-+  /** A limit you already set for the same scope, currency and month is kept. */
-+  async restore(ctx: RestoreContext, rows: unknown[]) {
-+    const { db, userId } = ctx;
-+    const result = emptyResult();
-+    const categories = idMap(ctx, 'categories');
-+    const data: {
-+      userId: string;
-+      scopeKey: string;
-+      categoryId: string | null;
-+      currency: string;
-+      amount: bigint;
-+      startsOn: Date;
-+    }[] = [];
-+    for (const row of parseRows(rows, rowSchema, result)) {
-+      const categoryId = row.categoryId ? categories.get(row.categoryId) : null;
-+      if (row.categoryId && !categoryId) {
-+        addProblem(result, `${row.startsOn}: its category is not in the file`);
-+        continue;
-+      }
-+      data.push({
-+        userId,
-+        scopeKey: categoryId ?? OVERALL,
-+        categoryId: categoryId ?? null,
-+        currency: row.currency,
-+        amount: BigInt(row.amount),
-+        startsOn: monthStart(row.startsOn),
-+      });
-+    }
-+    for (const part of chunk(data, 2000)) {
-+      const { count } = await db.budget.createMany({
-+        data: part,
-+        skipDuplicates: true,
-+      });
-+      result.created += count;
-+      result.skipped += part.length - count;
-+    }
-+    return result;
-+  }
-+}
-diff --git a/apps/api/src/money/backup/sections/categories.section.ts b/apps/api/src/money/backup/sections/categories.section.ts
-new file mode 100644
-index 0000000..479f637
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/categories.section.ts
-@@ -0,0 +1,147 @@
-+import { ConflictException, Injectable } from '@nestjs/common';
-+import {
-+  DEFAULT_CATEGORIES,
-+  MAX_CATEGORIES_PER_USER,
-+  categoryColorSchema,
-+  categoryIconSchema,
-+  categoryKindSchema,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  addProblem,
-+  emptyResult,
-+  idMap,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { RegisteredSection } from './section-base';
-+
-+const rowSchema = z.object({
-+  id: z.string().min(1),
-+  kind: categoryKindSchema,
-+  systemKey: z.string().nullable().default(null),
-+  name: z.string().trim().min(1).max(60).nullable().default(null),
-+  icon: categoryIconSchema,
-+  color: categoryColorSchema,
-+  archivedAt: z.iso.datetime().nullable().default(null),
-+});
-+
-+const customKey = (kind: string, name: string) =>
-+  `${kind}|${name.toLowerCase()}`;
-+
-+@Injectable()
-+export class CategoriesSection
-+  extends RegisteredSection
-+  implements BackupSection
-+{
-+  readonly key = 'categories';
-+  readonly order = 20;
-+
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
-+  }
-+
-+  async export(userId: string, db: Db) {
-+    const rows = await db.category.findMany({
-+      where: { userId },
-+      orderBy: { createdAt: 'asc' },
-+    });
-+    return rows.map((r) => ({
-+      id: r.id,
-+      kind: r.kind,
-+      systemKey: r.systemKey,
-+      name: r.name,
-+      icon: r.icon,
-+      color: r.color,
-+      archivedAt: r.archivedAt?.toISOString() ?? null,
-+    }));
-+  }
-+
-+  async wipe(userId: string, db: Db) {
-+    await db.category.deleteMany({ where: { userId } });
-+  }
-+
-+  /**
-+   * Defaults map onto the user's own copy (created if missing). Custom ones match by kind and
-+   * name. In replace mode the file also decides which defaults are archived.
-+   */
-+  async restore(ctx: RestoreContext, rows: unknown[]) {
-+    const { db, userId } = ctx;
-+    const result = emptyResult();
-+    const map = idMap(ctx, this.key);
-+
-+    await db.category.createMany({
-+      data: DEFAULT_CATEGORIES.map((c) => ({
-+        userId,
-+        kind: c.kind,
-+        systemKey: c.key,
-+        icon: c.icon,
-+        color: c.color,
-+      })),
-+      skipDuplicates: true,
-+    });
-+    const existing = await db.category.findMany({ where: { userId } });
-+    const bySystem = new Map(
-+      existing.filter((c) => c.systemKey).map((c) => [c.systemKey!, c.id]),
-+    );
-+    const byCustom = new Map(
-+      existing
-+        .filter((c) => !c.systemKey && c.name)
-+        .map((c) => [customKey(c.kind, c.name!), c.id]),
-+    );
-+    let total = existing.length;
-+
-+    for (const row of parseRows(rows, rowSchema, result)) {
-+      if (row.systemKey) {
-+        const have = bySystem.get(row.systemKey);
-+        if (!have) {
-+          addProblem(result, `${row.systemKey}: unknown default category`);
-+          continue;
-+        }
-+        map.set(row.id, have);
-+        if (ctx.mode === 'replace') {
-+          await db.category.updateMany({
-+            where: { id: have, userId },
-+            data: {
-+              archivedAt: row.archivedAt ? new Date(row.archivedAt) : null,
-+            },
-+          });
-+        }
-+        result.skipped += 1;
-+        continue;
-+      }
-+      if (!row.name) {
-+        addProblem(result, `${row.id}: a custom category needs a name`);
-+        continue;
-+      }
-+      const k = customKey(row.kind, row.name);
-+      const have = byCustom.get(k);
-+      if (have) {
-+        map.set(row.id, have);
-+        result.skipped += 1;
-+        continue;
-+      }
-+      if (total >= MAX_CATEGORIES_PER_USER) {
-+        throw new ConflictException('This would pass the category limit');
-+      }
-+      const created = await db.category.create({
-+        data: {
-+          userId,
-+          kind: row.kind,
-+          name: row.name,
-+          icon: row.icon,
-+          color: row.color,
-+          archivedAt: row.archivedAt ? new Date(row.archivedAt) : null,
-+        },
-+      });
-+      total += 1;
-+      map.set(row.id, created.id);
-+      byCustom.set(k, created.id);
-+      result.created += 1;
-+    }
-+    return result;
-+  }
-+}
-diff --git a/apps/api/src/money/backup/sections/goals.section.ts b/apps/api/src/money/backup/sections/goals.section.ts
-new file mode 100644
-index 0000000..7805ff2
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/goals.section.ts
-@@ -0,0 +1,142 @@
-+import { ConflictException, Injectable } from '@nestjs/common';
-+import {
-+  MAX_GOALS_PER_USER,
-+  categoryColorSchema,
-+  categoryIconSchema,
-+  contributionKindSchema,
-+  currencySchema,
-+  positiveMinorUnitsSchema,
-+  transactionDateSchema,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  chunk,
-+  emptyResult,
-+  idMap,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { toDbDate } from '../../transactions/transactions.mapper';
-+import { RegisteredSection } from './section-base';
-+
-+const contributionSchema = z.object({
-+  kind: contributionKindSchema,
-+  amount: positiveMinorUnitsSchema,
-+  date: transactionDateSchema,
-+  note: z.string().max(200).nullable().default(null),
-+});
-+
-+const rowSchema = z.object({
-+  id: z.string().min(1),
-+  name: z.string().trim().min(1).max(60),
-+  icon: categoryIconSchema,
-+  color: categoryColorSchema,
-+  currency: currencySchema,
-+  targetAmount: positiveMinorUnitsSchema,
-+  deadline: transactionDateSchema.nullable().default(null),
-+  archivedAt: z.iso.datetime().nullable().default(null),
-+  contributions: z.array(z.unknown()).default([]),
-+});
-+
-+const key = (name: string, currency: string) =>
-+  `${name.toLowerCase()}|${currency}`;
-+
-+/** Goals carry their deposits and withdrawals inside each row. */
-+@Injectable()
-+export class GoalsSection extends RegisteredSection implements BackupSection {
-+  readonly key = 'goals';
-+  readonly order = 30;
-+
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
-+  }
-+
-+  async export(userId: string, db: Db) {
-+    const [goals, contributions] = await Promise.all([
-+      db.goal.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
-+      db.goalContribution.findMany({
-+        where: { userId },
-+        orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
-+      }),
-+    ]);
-+    return goals.map((g) => ({
-+      id: g.id,
-+      name: g.name,
-+      icon: g.icon,
-+      color: g.color,
-+      currency: g.currency,
-+      targetAmount: g.targetAmount.toString(),
-+      deadline: g.deadline?.toISOString().slice(0, 10) ?? null,
-+      archivedAt: g.archivedAt?.toISOString() ?? null,
-+      contributions: contributions
-+        .filter((c) => c.goalId === g.id)
-+        .map((c) => ({
-+          kind: c.kind,
-+          amount: c.amount.toString(),
-+          date: c.date.toISOString().slice(0, 10),
-+          note: c.note,
-+        })),
-+    }));
-+  }
-+
-+  async wipe(userId: string, db: Db) {
-+    await db.goalContribution.deleteMany({ where: { userId } });
-+    await db.goal.deleteMany({ where: { userId } });
-+  }
-+
-+  /** Matched by name and currency. A goal you already have keeps its own history. */
-+  async restore(ctx: RestoreContext, rows: unknown[]) {
-+    const { db, userId } = ctx;
-+    const result = emptyResult();
-+    const map = idMap(ctx, this.key);
-+    const existing = await db.goal.findMany({ where: { userId } });
-+    const byKey = new Map(existing.map((g) => [key(g.name, g.currency), g.id]));
-+    let total = existing.length;
-+
-+    for (const row of parseRows(rows, rowSchema, result)) {
-+      const have = byKey.get(key(row.name, row.currency));
-+      if (have) {
-+        map.set(row.id, have);
-+        result.skipped += 1;
-+        continue;
-+      }
-+      if (total >= MAX_GOALS_PER_USER) {
-+        throw new ConflictException('This would pass the goal limit');
-+      }
-+      const goal = await db.goal.create({
-+        data: {
-+          userId,
-+          name: row.name,
-+          icon: row.icon,
-+          color: row.color,
-+          currency: row.currency,
-+          targetAmount: BigInt(row.targetAmount),
-+          deadline: row.deadline ? toDbDate(row.deadline) : null,
-+          archivedAt: row.archivedAt ? new Date(row.archivedAt) : null,
-+        },
-+      });
-+      total += 1;
-+      map.set(row.id, goal.id);
-+      byKey.set(key(row.name, row.currency), goal.id);
-+      result.created += 1;
-+
-+      const items = parseRows(row.contributions, contributionSchema, result);
-+      for (const part of chunk(items, 2000)) {
-+        await db.goalContribution.createMany({
-+          data: part.map((c) => ({
-+            userId,
-+            goalId: goal.id,
-+            kind: c.kind,
-+            amount: BigInt(c.amount),
-+            date: toDbDate(c.date),
-+            note: c.note,
-+          })),
-+        });
-+      }
-+    }
-+    return result;
-+  }
-+}
-diff --git a/apps/api/src/money/backup/sections/recurring.section.ts b/apps/api/src/money/backup/sections/recurring.section.ts
-new file mode 100644
-index 0000000..d22c04b
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/recurring.section.ts
-@@ -0,0 +1,184 @@
-+import { Injectable } from '@nestjs/common';
-+import {
-+  MAX_RECURRENCE_INTERVAL,
-+  currencySchema,
-+  positiveMinorUnitsSchema,
-+  recurrenceFrequencySchema,
-+  transactionDateSchema,
-+  transactionTypeSchema,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { toDbDate } from '../../transactions/transactions.mapper';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  addProblem,
-+  chunk,
-+  emptyResult,
-+  idMap,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { RegisteredSection } from './section-base';
-+
-+const rowSchema = z.object({
-+  type: transactionTypeSchema,
-+  amount: positiveMinorUnitsSchema,
-+  currency: currencySchema,
-+  accountId: z.string().min(1),
-+  toAccountId: z.string().nullable().default(null),
-+  categoryId: z.string().nullable().default(null),
-+  note: z.string().max(200).nullable().default(null),
-+  frequency: recurrenceFrequencySchema,
-+  interval: z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL),
-+  startsOn: transactionDateSchema,
-+  endsOn: transactionDateSchema.nullable().default(null),
-+  runCount: z.number().int().min(0),
-+  nextRunOn: transactionDateSchema.nullable().default(null),
-+  paused: z.boolean().default(false),
-+});
-+
-+const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : '');
-+
-+const sameRule = (r: {
-+  type: string;
-+  accountId: string;
-+  toAccountId: string | null;
-+  categoryId: string | null;
-+  amount: string;
-+  frequency: string;
-+  interval: number;
-+  startsOn: string;
-+  note: string | null;
-+}) =>
-+  [
-+    r.type,
-+    r.accountId,
-+    r.toAccountId ?? '',
-+    r.categoryId ?? '',
-+    r.amount,
-+    r.frequency,
-+    r.interval,
-+    r.startsOn,
-+    (r.note ?? '').trim(),
-+  ].join('|');
-+
-+@Injectable()
-+export class RecurringSection
-+  extends RegisteredSection
-+  implements BackupSection
-+{
-+  readonly key = 'recurring';
-+  readonly order = 60;
-+
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
-+  }
-+
-+  async export(userId: string, db: Db) {
-+    const rows = await db.recurringTransaction.findMany({
-+      where: { userId },
-+      orderBy: { createdAt: 'asc' },
-+    });
-+    return rows.map((r) => ({
-+      type: r.type,
-+      amount: r.amount.toString(),
-+      currency: r.currency,
-+      accountId: r.accountId,
-+      toAccountId: r.toAccountId,
-+      categoryId: r.categoryId,
-+      note: r.note,
-+      frequency: r.frequency,
-+      interval: r.interval,
-+      startsOn: day(r.startsOn),
-+      endsOn: r.endsOn ? day(r.endsOn) : null,
-+      runCount: r.runCount,
-+      nextRunOn: r.nextRunOn ? day(r.nextRunOn) : null,
-+      paused: r.paused,
-+    }));
-+  }
-+
-+  async wipe(userId: string, db: Db) {
-+    await db.recurringTransaction.deleteMany({ where: { userId } });
-+  }
-+
-+  /**
-+   * Schedule state (runCount, nextRunOn) is kept as exported, so the occurrences already in
-+   * the restored transactions are not generated a second time.
-+   */
-+  async restore(ctx: RestoreContext, rows: unknown[]) {
-+    const { db, userId } = ctx;
-+    const result = emptyResult();
-+    const accounts = idMap(ctx, 'accounts');
-+    const categories = idMap(ctx, 'categories');
-+
-+    const have = new Set(
-+      (await db.recurringTransaction.findMany({ where: { userId } })).map((r) =>
-+        sameRule({
-+          ...r,
-+          amount: r.amount.toString(),
-+          startsOn: day(r.startsOn),
++    exchangeRate: {
++      findMany: vi.fn().mockResolvedValue([]),
++      findUnique: vi.fn().mockResolvedValue(null),
++      count: vi.fn().mockResolvedValue(0),
++      upsert: vi.fn().mockImplementation(({ create }) =>
++        Promise.resolve({
++          ...create,
++          updatedAt: new Date('2026-12-06T10:00:00Z'),
 +        }),
 +      ),
++      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++    },
++    account: { findMany: vi.fn().mockResolvedValue([]) },
++    goal: { findMany: vi.fn().mockResolvedValue([]) },
++  };
++  const users = { findById: vi.fn().mockResolvedValue({ currency }) };
++  return { prisma, service: new RatesService(prisma as never, users as never) };
++}
++
++describe('RatesService', () => {
++  it('lists rates for the current main currency and the other currencies in use', async () => {
++    const { prisma, service } = setup();
++    prisma.exchangeRate.findMany.mockResolvedValue([
++      {
++        currency: 'EUR',
++        rate: 10_800_000_000n,
++        updatedAt: new Date('2026-12-01T00:00:00Z'),
++      },
++    ]);
++    prisma.account.findMany.mockResolvedValue([
++      { currency: 'MAD' },
++      { currency: 'EUR' },
++      { currency: 'USD' },
++    ]);
++    prisma.goal.findMany.mockResolvedValue([{ currency: 'USD' }]);
++    const res = await service.list('u1');
++    expect(res.base).toBe('MAD');
++    expect(res.rates).toEqual([
++      { currency: 'EUR', rate: '10.8', updatedAt: '2026-12-01T00:00:00.000Z' },
++    ]);
++    expect(res.used).toEqual(['EUR', 'USD']);
++    expect(prisma.exchangeRate.findMany.mock.calls[0][0].where).toEqual({
++      userId: 'u1',
++      base: 'MAD',
++    });
++  });
++
++  it('stores the rate scaled, never as a float', async () => {
++    const { prisma, service } = setup();
++    const res = await service.set('u1', 'EUR', { rate: '10.8' });
++    expect(prisma.exchangeRate.upsert.mock.calls[0][0].create).toMatchObject({
++      userId: 'u1',
++      base: 'MAD',
++      currency: 'EUR',
++      rate: 10_800_000_000n,
++    });
++    expect(res.rate).toBe('10.8');
++  });
++
++  it('refuses a rate for the main currency itself', async () => {
++    const { service } = setup('EUR');
++    await expect(
++      service.set('u1', 'EUR', { rate: '1' }),
++    ).rejects.toBeInstanceOf(BadRequestException);
++  });
++
++  it('caps the number of rates but still lets existing ones be updated', async () => {
++    const { prisma, service } = setup();
++    prisma.exchangeRate.count.mockResolvedValue(50);
++    await expect(
++      service.set('u1', 'EUR', { rate: '10' }),
++    ).rejects.toBeInstanceOf(ConflictException);
++    prisma.exchangeRate.findUnique.mockResolvedValue({ id: 'r1' });
++    await expect(
++      service.set('u1', 'EUR', { rate: '10' }),
++    ).resolves.toBeDefined();
++  });
++
++  it('removes only the current main currency rate and 404s when there is none', async () => {
++    const { prisma, service } = setup();
++    await service.remove('u1', 'EUR');
++    expect(prisma.exchangeRate.deleteMany).toHaveBeenCalledWith({
++      where: { userId: 'u1', base: 'MAD', currency: 'EUR' },
++    });
++    prisma.exchangeRate.deleteMany.mockResolvedValue({ count: 0 });
++    await expect(service.remove('u1', 'EUR')).rejects.toBeInstanceOf(
++      NotFoundException,
 +    );
++  });
 +
-+    const data: Record<string, unknown>[] = [];
-+    for (const row of parseRows(rows, rowSchema, result)) {
-+      const accountId = accounts.get(row.accountId);
-+      const toAccountId =
-+        row.type === 'transfer' && row.toAccountId
-+          ? accounts.get(row.toAccountId)
-+          : null;
-+      const categoryId =
-+        row.type !== 'transfer' && row.categoryId
-+          ? categories.get(row.categoryId)
-+          : null;
-+      const ok =
-+        accountId &&
-+        (row.type === 'transfer'
-+          ? toAccountId && toAccountId !== accountId
-+          : categoryId);
-+      if (!ok) {
-+        addProblem(
-+          result,
-+          `${row.startsOn}: its accounts or category are missing`,
-+        );
-+        continue;
-+      }
-+      const key = sameRule({
-+        ...row,
-+        accountId,
-+        toAccountId: toAccountId ?? null,
-+        categoryId: categoryId ?? null,
-+      });
-+      if (have.has(key)) {
-+        result.skipped += 1;
-+        continue;
-+      }
-+      have.add(key);
-+      data.push({
-+        userId,
-+        type: row.type,
-+        amount: BigInt(row.amount),
-+        currency: row.currency,
-+        accountId,
-+        toAccountId: toAccountId ?? null,
-+        categoryId: categoryId ?? null,
-+        note: row.note?.trim() || null,
-+        frequency: row.frequency,
-+        interval: row.interval,
-+        startsOn: toDbDate(row.startsOn),
-+        endsOn: row.endsOn ? toDbDate(row.endsOn) : null,
-+        runCount: row.runCount,
-+        nextRunOn: row.nextRunOn ? toDbDate(row.nextRunOn) : null,
-+        paused: row.paused,
-+      });
-+    }
-+    for (const part of chunk(data, 2000)) {
-+      await db.recurringTransaction.createMany({ data: part as never });
-+      result.created += part.length;
-+    }
-+    return result;
-+  }
-+}
-diff --git a/apps/api/src/money/backup/sections/section-base.ts b/apps/api/src/money/backup/sections/section-base.ts
-new file mode 100644
-index 0000000..34924bd
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/section-base.ts
-@@ -0,0 +1,10 @@
-+import { OnModuleInit } from '@nestjs/common';
-+import { BackupRegistry } from '../backup-registry';
-+import type { BackupSection } from '../backup-section';
-+
-+export abstract class RegisteredSection implements OnModuleInit {
-+  constructor(protected readonly registry: BackupRegistry) {}
-+  onModuleInit() {
-+    this.registry.register(this as unknown as BackupSection);
-+  }
-+}
-diff --git a/apps/api/src/money/backup/sections/transactions.section.ts b/apps/api/src/money/backup/sections/transactions.section.ts
-new file mode 100644
-index 0000000..55dbd5b
---- /dev/null
-+++ b/apps/api/src/money/backup/sections/transactions.section.ts
-@@ -0,0 +1,159 @@
-+import { Injectable } from '@nestjs/common';
-+import {
-+  currencySchema,
-+  positiveMinorUnitsSchema,
-+  transactionDateSchema,
-+  transactionTypeSchema,
-+} from '@lifeos/shared';
-+import { z } from 'zod';
-+import { toDbDate } from '../../transactions/transactions.mapper';
-+import { BackupRegistry } from '../backup-registry';
-+import {
-+  addProblem,
-+  chunk,
-+  emptyResult,
-+  idMap,
-+  parseRows,
-+  type BackupSection,
-+  type Db,
-+  type RestoreContext,
-+} from '../backup-section';
-+import { countKeys, takeDuplicates, type KeyedRow } from '../dedupe';
-+import { RegisteredSection } from './section-base';
-+
-+const rowSchema = z.object({
-+  type: transactionTypeSchema,
-+  amount: positiveMinorUnitsSchema,
-+  currency: currencySchema,
-+  accountId: z.string().min(1),
-+  toAccountId: z.string().nullable().default(null),
-+  categoryId: z.string().nullable().default(null),
-+  date: transactionDateSchema,
-+  note: z.string().max(200).nullable().default(null),
++  it('builds a converter from the stored rates', async () => {
++    const { prisma, service } = setup();
++    prisma.exchangeRate.findMany.mockResolvedValue([
++      { currency: 'EUR', rate: 10_800_000_000n, updatedAt: new Date() },
++    ]);
++    const conv = await service.converter('u1');
++    expect(conv.convert('100', 'EUR')).toBe('1080');
++    expect(conv.convert('100', 'USD')).toBeNull();
++  });
 +});
-+
-+type Mapped = KeyedRow & {
-+  currency: string;
-+  categoryId: string | null;
-+};
+diff --git a/apps/api/src/money/rates/rates.service.ts b/apps/api/src/money/rates/rates.service.ts
+new file mode 100644
+index 0000000..4a46924
+--- /dev/null
++++ b/apps/api/src/money/rates/rates.service.ts
+@@ -0,0 +1,121 @@
++import {
++  BadRequestException,
++  ConflictException,
++  Injectable,
++  NotFoundException,
++} from '@nestjs/common';
++import {
++  MAX_RATES_PER_USER,
++  makeConverter,
++  rateToScaled,
++  scaledToRate,
++  type Converter,
++  type RatesResponse,
++  type SetRateInput,
++  type ExchangeRate,
++} from '@lifeos/shared';
++import { PrismaService } from '../../prisma/prisma.service';
++import { UsersService } from '../../users/users.service';
 +
 +@Injectable()
-+export class TransactionsSection
-+  extends RegisteredSection
-+  implements BackupSection
-+{
-+  readonly key = 'transactions';
-+  readonly order = 50;
++export class RatesService {
++  constructor(
++    private readonly prisma: PrismaService,
++    private readonly users: UsersService,
++  ) {}
 +
-+  constructor(registry: BackupRegistry) {
-+    super(registry);
++  /** The user's main currency: every rate converts into it. */
++  async baseCurrency(userId: string): Promise<string> {
++    return (await this.users.findById(userId))?.currency ?? 'MAD';
 +  }
 +
-+  async export(userId: string, db: Db) {
-+    const rows = await db.transaction.findMany({
-+      where: { userId },
-+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
-+    });
-+    return rows.map((r) => ({
-+      type: r.type,
-+      amount: r.amount.toString(),
-+      currency: r.currency,
-+      accountId: r.accountId,
-+      toAccountId: r.toAccountId,
-+      categoryId: r.categoryId,
-+      date: r.date.toISOString().slice(0, 10),
-+      note: r.note,
-+    }));
++  async list(userId: string): Promise<RatesResponse> {
++    const base = await this.baseCurrency(userId);
++    const [rows, accounts, goals] = await Promise.all([
++      this.rows(userId, base),
++      this.prisma.account.findMany({
++        where: { userId },
++        distinct: ['currency'],
++        select: { currency: true },
++      }),
++      this.prisma.goal.findMany({
++        where: { userId },
++        distinct: ['currency'],
++        select: { currency: true },
++      }),
++    ]);
++    const used = [
++      ...new Set(
++        [...accounts, ...goals]
++          .map((r: { currency: string }) => r.currency)
++          .filter((c) => c !== base),
++      ),
++    ].sort();
++    return { base, rates: rows.map(toDto), used };
 +  }
 +
-+  async wipe(userId: string, db: Db) {
-+    await db.transaction.deleteMany({ where: { userId } });
-+  }
-+
-+  /** Same account, date, type, amount and note as one you have: skipped, counted one by one. */
-+  async restore(ctx: RestoreContext, rows: unknown[]) {
-+    const { db, userId } = ctx;
-+    const result = emptyResult();
-+    const accounts = idMap(ctx, 'accounts');
-+    const categories = idMap(ctx, 'categories');
-+
-+    const mapped: Mapped[] = [];
-+    for (const row of parseRows(rows, rowSchema, result)) {
-+      const accountId = accounts.get(row.accountId);
-+      if (!accountId) {
-+        addProblem(result, `${row.date}: its account is not in the file`);
-+        continue;
-+      }
-+      if (row.type === 'transfer') {
-+        const toAccountId = row.toAccountId && accounts.get(row.toAccountId);
-+        if (!toAccountId || toAccountId === accountId) {
-+          addProblem(result, `${row.date}: a transfer needs two accounts`);
-+          continue;
-+        }
-+        mapped.push({ ...row, accountId, toAccountId, categoryId: null });
-+        continue;
-+      }
-+      const categoryId = row.categoryId && categories.get(row.categoryId);
-+      if (!categoryId) {
-+        addProblem(result, `${row.date}: its category is not in the file`);
-+        continue;
-+      }
-+      mapped.push({ ...row, accountId, toAccountId: null, categoryId });
-+    }
-+
-+    let fresh = mapped;
-+    if (ctx.mode === 'merge' && mapped.length > 0) {
-+      const days = mapped.map((m) => m.date).sort();
-+      const have = await db.transaction.findMany({
-+        where: {
-+          userId,
-+          date: {
-+            gte: toDbDate(days[0]),
-+            lte: toDbDate(days[days.length - 1]),
-+          },
-+        },
-+        select: {
-+          type: true,
-+          accountId: true,
-+          toAccountId: true,
-+          date: true,
-+          amount: true,
-+          note: true,
-+        },
-+      });
-+      const split = takeDuplicates(
-+        mapped,
-+        countKeys(
-+          have.map((h) => ({
-+            type: h.type,
-+            accountId: h.accountId,
-+            toAccountId: h.toAccountId,
-+            date: h.date.toISOString().slice(0, 10),
-+            amount: h.amount.toString(),
-+            note: h.note,
-+          })),
-+        ),
++  async set(
++    userId: string,
++    currency: string,
++    input: SetRateInput,
++  ): Promise<ExchangeRate> {
++    const base = await this.baseCurrency(userId);
++    if (currency === base) {
++      throw new BadRequestException(
++        'Your main currency always has a rate of 1',
 +      );
-+      fresh = split.fresh;
-+      result.skipped += split.duplicates.length;
 +    }
++    const where = { userId_base_currency: { userId, base, currency } };
++    const existing = await this.prisma.exchangeRate.findUnique({ where });
++    if (!existing) {
++      const count = await this.prisma.exchangeRate.count({ where: { userId } });
++      if (count >= MAX_RATES_PER_USER) {
++        throw new ConflictException('You have reached the exchange rate limit');
++      }
++    }
++    const rate = rateToScaled(input.rate);
++    const row = await this.prisma.exchangeRate.upsert({
++      where,
++      update: { rate },
++      create: { userId, base, currency, rate },
++    });
++    return toDto(row);
++  }
 +
-+    for (const part of chunk(fresh, 2000)) {
-+      await db.transaction.createMany({
-+        data: part.map((t) => ({
-+          userId,
-+          type: t.type,
-+          amount: BigInt(t.amount),
-+          currency: t.currency,
-+          accountId: t.accountId,
-+          toAccountId: t.toAccountId,
-+          categoryId: t.categoryId,
-+          date: toDbDate(t.date),
-+          note: t.note?.trim() || null,
-+        })),
-+      });
-+      result.created += part.length;
-+    }
-+    return result;
++  async remove(userId: string, currency: string): Promise<void> {
++    const base = await this.baseCurrency(userId);
++    const { count } = await this.prisma.exchangeRate.deleteMany({
++      where: { userId, base, currency },
++    });
++    if (count === 0) throw new NotFoundException('Exchange rate not found');
++  }
++
++  /** For server-side totals (budgets). Currencies without a rate can't be converted. */
++  async converter(userId: string): Promise<Converter> {
++    const base = await this.baseCurrency(userId);
++    const rows = await this.rows(userId, base);
++    return makeConverter(base, rows.map(toDto));
++  }
++
++  /** Used by the data-deletion job. */
++  async removeAllForUser(userId: string): Promise<void> {
++    await this.prisma.exchangeRate.deleteMany({ where: { userId } });
++  }
++
++  private rows(userId: string, base: string) {
++    return this.prisma.exchangeRate.findMany({
++      where: { userId, base },
++      orderBy: { currency: 'asc' },
++    }) as Promise<RateRow[]>;
 +  }
 +}
-diff --git a/apps/api/src/money/budgets/budgets.service.ts b/apps/api/src/money/budgets/budgets.service.ts
-index fb07bdb..4336935 100644
---- a/apps/api/src/money/budgets/budgets.service.ts
-+++ b/apps/api/src/money/budgets/budgets.service.ts
-@@ -22,7 +22,7 @@ import {
- } from './budget-calc';
- import { addMonths, monthStart } from './budget-months';
- 
--const OVERALL = 'overall';
-+export const OVERALL = 'overall';
- 
- @Injectable()
- export class BudgetsService {
-diff --git a/apps/api/src/money/money.module.ts b/apps/api/src/money/money.module.ts
-index 9f29ac5..8f637de 100644
---- a/apps/api/src/money/money.module.ts
-+++ b/apps/api/src/money/money.module.ts
-@@ -2,6 +2,15 @@ import { Module } from '@nestjs/common';
- import { UsersModule } from '../users/users.module';
- import { AccountsController } from './accounts/accounts.controller';
- import { AccountsService } from './accounts/accounts.service';
-+import { BackupController } from './backup/backup.controller';
-+import { BackupRegistry } from './backup/backup-registry';
-+import { BackupService } from './backup/backup.service';
-+import { AccountsSection } from './backup/sections/accounts.section';
-+import { BudgetsSection } from './backup/sections/budgets.section';
-+import { CategoriesSection } from './backup/sections/categories.section';
-+import { GoalsSection } from './backup/sections/goals.section';
-+import { RecurringSection } from './backup/sections/recurring.section';
-+import { TransactionsSection } from './backup/sections/transactions.section';
- import { BudgetsController } from './budgets/budgets.controller';
- import { BudgetsService } from './budgets/budgets.service';
- import { GoalsController } from './goals/goals.controller';
-@@ -27,6 +36,7 @@ import { TransactionsService } from './transactions/transactions.service';
-     RecurringController,
-     GoalsController,
-     ReportsController,
-+    BackupController,
-   ],
-   providers: [
-     AccountsService,
-@@ -38,6 +48,15 @@ import { TransactionsService } from './transactions/transactions.service';
-     RecurringScheduler,
-     GoalsService,
-     ReportsService,
-+    BackupRegistry,
-+    BackupService,
-+    // A new Money table = one more section here (and its file in backup/sections).
-+    AccountsSection,
-+    CategoriesSection,
-+    GoalsSection,
-+    BudgetsSection,
-+    TransactionsSection,
-+    RecurringSection,
-   ],
- })
- export class MoneyModule {}
++
++type RateRow = { currency: string; rate: bigint; updatedAt: Date };
++
++function toDto(row: RateRow): ExchangeRate {
++  return {
++    currency: row.currency,
++    rate: scaledToRate(row.rate),
++    updatedAt: row.updatedAt.toISOString(),
++  };
++}
+diff --git a/apps/api/src/money/rates/rates.spec.ts b/apps/api/src/money/rates/rates.spec.ts
+new file mode 100644
+index 0000000..9f5fc37
+--- /dev/null
++++ b/apps/api/src/money/rates/rates.spec.ts
+@@ -0,0 +1,143 @@
++import { describe, expect, it } from 'vitest';
++import {
++  convertMinor,
++  makeConverter,
++  mergeCategories,
++  mergeMonthly,
++  parseRate,
++  rateToScaled,
++  scaledToRate,
++  totalInBase,
++} from '@lifeos/shared';
++
++const eur = rateToScaled('10.8');
++
++describe('rate text', () => {
++  it('parses typed rates', () => {
++    expect(parseRate('10.8')).toBe('10.8');
++    expect(parseRate('10,8')).toBe('10.8');
++    expect(parseRate(' ٢٫٥ ')).toBe('2.5');
++    expect(parseRate('0.000064')).toBe('0.000064');
++    expect(parseRate('007')).toBe('7');
++  });
++  it('rejects invalid ones', () => {
++    for (const bad of [
++      '',
++      '0',
++      '0.0',
++      '-1',
++      'abc',
++      '1.2.3',
++      '1.1234567891',
++      '1e5',
++    ])
++      expect(parseRate(bad)).toBeNull();
++  });
++  it('round-trips the scaled form', () => {
++    expect(rateToScaled('10.8')).toBe(10_800_000_000n);
++    expect(scaledToRate(10_800_000_000n)).toBe('10.8');
++    expect(scaledToRate(rateToScaled('0.000064'))).toBe('0.000064');
++    expect(scaledToRate(rateToScaled('3'))).toBe('3');
++  });
++});
++
++describe('convertMinor', () => {
++  it('converts minor units exactly', () => {
++    // 100.00 EUR at 10.8 = 1080.00 MAD
++    expect(convertMinor('10000', 'EUR', 'MAD', eur)).toBe(108000n);
++    // 1.00 EUR = 10.80 MAD
++    expect(convertMinor(100n, 'EUR', 'MAD', eur)).toBe(1080n);
++  });
++  it('rounds half away from zero and handles negatives', () => {
++    // 0.01 EUR at 10.85 = 0.1085 MAD = 0.11 -> 11 minor units
++    expect(convertMinor(1n, 'EUR', 'MAD', rateToScaled('10.85'))).toBe(11n);
++    expect(convertMinor(-1n, 'EUR', 'MAD', rateToScaled('10.85'))).toBe(-11n);
++    expect(convertMinor(1n, 'EUR', 'MAD', rateToScaled('10.4'))).toBe(10n);
++  });
++  it('respects currencies with different minor units', () => {
++    // 1000 JPY (0 digits) at 0.07 MAD = 70.00 MAD -> 7000
++    expect(convertMinor(1000n, 'JPY', 'MAD', rateToScaled('0.07'))).toBe(7000n);
++    // 10.00 MAD at 0.1 KWD (3 digits) = 1.000 KWD -> 1000
++    expect(convertMinor(1000n, 'MAD', 'KWD', rateToScaled('0.1'))).toBe(1000n);
++  });
++  it('leaves the same currency alone', () => {
++    expect(convertMinor('123', 'MAD', 'MAD', 1n)).toBe(123n);
++  });
++});
++
++describe('converter helpers', () => {
++  const conv = makeConverter('MAD', [{ currency: 'EUR', rate: '10.8' }]);
++  it('totals across currencies and reports missing rates', () => {
++    expect(
++      totalInBase(
++        [
++          { currency: 'MAD', amount: '5000' },
++          { currency: 'EUR', amount: '10000' },
++          { currency: 'USD', amount: '100' },
++        ],
++        conv,
++      ),
++    ).toEqual({ total: '113000', missing: ['USD'] });
++  });
++  it('merges a monthly report into the main currency', () => {
++    const rows = [
++      {
++        month: '2026-10',
++        currency: 'MAD',
++        income: '100000',
++        expense: '40000',
++        net: '60000',
++      },
++      {
++        month: '2026-10',
++        currency: 'EUR',
++        income: '1000',
++        expense: '500',
++        net: '500',
++      },
++      {
++        month: '2026-11',
++        currency: 'EUR',
++        income: '0',
++        expense: '100',
++        net: '-100',
++      },
++    ];
++    expect(mergeMonthly(rows, conv)).toEqual([
++      {
++        month: '2026-10',
++        currency: 'MAD',
++        income: '110800',
++        expense: '45400',
++        net: '65400',
++      },
++      {
++        month: '2026-11',
++        currency: 'MAD',
++        income: '0',
++        expense: '1080',
++        net: '-1080',
++      },
++    ]);
++    expect(
++      mergeMonthly([...rows, { ...rows[0], currency: 'USD' }], conv),
++    ).toBeNull();
++  });
++  it('merges categories largest first', () => {
++    const items = [
++      { categoryId: 'a', currency: 'MAD', total: '1000' },
++      { categoryId: 'b', currency: 'EUR', total: '500' },
++      { categoryId: 'a', currency: 'EUR', total: '100' },
++    ];
++    expect(mergeCategories(items, conv)).toEqual([
++      { categoryId: 'b', currency: 'MAD', total: '5400' },
++      { categoryId: 'a', currency: 'MAD', total: '2080' },
++    ]);
++    expect(
++      mergeCategories(
++        [{ categoryId: null, currency: 'USD', total: '1' }],
++        conv,
++      ),
++    ).toBeNull();
++  });
++});
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 85b9345..649e59d 100644
+index 649e59d..25b0445 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -153,7 +153,8 @@
-     "goals": "الأهداف",
+@@ -154,7 +154,8 @@
      "reports": "التقارير",
      "tools": "الأدوات",
--    "recurring": "المتكررة"
-+    "recurring": "المتكررة",
-+    "backup": "نسخة احتياطية"
+     "recurring": "المتكررة",
+-    "backup": "نسخة احتياطية"
++    "backup": "نسخة احتياطية",
++    "rates": "الأسعار"
    },
    "Shell": {
      "mainDashboard": "لوحة التحكم الرئيسية",
-@@ -660,6 +661,56 @@
-       "tableMonth": "الشهر",
-       "tableNet": "الصافي",
-       "errorLoad": "تعذّر تحميل هذا التقرير."
+@@ -638,7 +639,8 @@
+       "kindWithdrawal": "سحب",
+       "removeContribution": "إزالة هذا السجل",
+       "deleteTitle": "حذف «{name}»؟",
+-      "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك."
++      "deleteDescription": "يُحذف الهدف وسجلّه نهائياً. لا تتأثر حساباتك ومعاملاتك.",
++      "combinedTotal": "المدّخر بـ{currency}:"
+     },
+     "reports": {
+       "description": "اطّلع على وجهة أموالك وكيف تتغير من شهر إلى آخر.",
+@@ -711,6 +713,24 @@
+         "recurring": "المتكررة",
+         "goals": "الأهداف"
+       }
 +    },
-+    "backup": {
-+      "description": "احفظ كل ما تحتفظ به في المال في ملف واحد، أو حمّل نسخة احتياطية سابقة. تشمل الحسابات والفئات المخصصة والمعاملات والميزانيات والمعاملات المتكررة والأهداف.",
-+      "exportTitle": "تنزيل نسخة احتياطية",
-+      "exportHint": "ملف JSON واحد يضم كل بياناتك. احتفظ به في مكان آمن.",
-+      "download": "تنزيل النسخة الاحتياطية",
-+      "downloading": "جارٍ التحضير…",
-+      "downloaded": "{count, plural, zero {حُفظت النسخة: لا عناصر.} one {حُفظت النسخة: عنصر واحد.} two {حُفظت النسخة: عنصران.} few {حُفظت النسخة: # عناصر.} many {حُفظت النسخة: # عنصراً.} other {حُفظت النسخة: # عنصر.}}",
-+      "downloadError": "تعذّر إنشاء النسخة الاحتياطية. حاول مرة أخرى.",
-+      "restoreTitle": "الاستعادة من نسخة احتياطية",
-+      "restoreHint": "اختر ملفاً نزّلته من هنا. سترى محتواه قبل أي تغيير.",
-+      "chooseFile": "اختر ملف النسخة",
-+      "chooseAnother": "اختر ملفاً آخر",
-+      "fileError": {
-+        "tooBig": "هذا الملف كبير جداً (الحد 25 ميغابايت).",
-+        "notBackup": "هذا ليس نسخة احتياطية من LifeOS المال.",
-+        "newer": "هذه النسخة من إصدار أحدث من LifeOS.",
-+        "tooManyRows": "تحتوي هذه النسخة على أكثر من {max} عنصر.",
-+        "empty": "هذه النسخة فارغة."
-+      },
-+      "madeOn": "أُنشئت في {date}",
-+      "modeTitle": "ماذا يحدث لبياناتك الحالية؟",
-+      "mode": {
-+        "merge": "أضف ما هو ناقص",
-+        "replace": "استبدل كل شيء"
-+      },
-+      "modeHint": {
-+        "merge": "تبقى بياناتك كما هي. تُطابق الحسابات والفئات والأهداف بالاسم وتُتخطى المعاملات الموجودة، فتكون الاستعادة مرتين آمنة.",
-+        "replace": "تُمحى كل بيانات المال أولاً ثم تُحمَّل النسخة. تحصل على ما في الملف تماماً."
-+      },
-+      "confirmReplace": "أفهم أن هذا سيمحو حساباتي ومعاملاتي وميزانياتي ومعاملاتي المتكررة وأهدافي الحالية.",
-+      "merge": "أضف إلى بياناتي",
-+      "replace": "امحُ ثم استعد",
-+      "restoring": "جارٍ الاستعادة…",
-+      "cancel": "إلغاء",
-+      "restoreError": "تعذّرت استعادة هذه النسخة. لم يتغير شيء.",
-+      "doneTitle": "اكتملت الاستعادة",
-+      "doneMerge": "أُضيفت البيانات الناقصة. لم يُحذف شيء.",
-+      "doneReplace": "بياناتك الآن مطابقة للنسخة.",
-+      "sectionResult": "{created} أُضيفت · {skipped} موجودة مسبقاً · {failed} لم تُستعد",
-+      "ignored": "لم تُستعد (غير معروفة لهذا الإصدار): {sections}.",
-+      "restoreAnother": "استعادة ملف آخر",
-+      "section": {
-+        "accounts": "الحسابات",
-+        "categories": "الفئات",
-+        "transactions": "المعاملات",
-+        "budgets": "الميزانيات",
-+        "recurring": "المتكررة",
-+        "goals": "الأهداف"
-+      }
++    "rates": {
++      "title": "أسعار الصرف",
++      "description": "حدّد قيمة العملات الأخرى بـ{currency}، عملتك الأساسية. يستخدم LifeOS هذه الأسعار لجمع إجمالياتك.",
++      "hint": "وحدة واحدة من العملة = كم {currency}. عدّل السعر متى شئت.",
++      "empty": "أنت تستخدم {currency} فقط حتى الآن. أضف حساباً أو هدفاً بعملة أخرى وسيظهر هنا.",
++      "save": "حفظ",
++      "saved": "حُفظ سعر {currency}.",
++      "removed": "حُذف سعر {currency}.",
++      "remove": "حذف سعر {currency}",
++      "invalid": "أدخل رقماً أكبر من الصفر، مثل 10.8.",
++      "example": "{from} = {to}",
++      "errorSave": "تعذّر حفظ السعر. حاول مرة أخرى.",
++      "errorLoad": "تعذّر تحميل أسعار الصرف.",
++      "editRates": "تعديل الأسعار",
++      "combinedNote": "مجمّعة بـ{currency} حسب أسعار الصرف لديك.",
++      "missingNote": "لا يوجد سعر صرف لـ{currencies}، لذا تُعرض العملات منفصلة.",
++      "budgetsNote": "يُحتسب الإنفاق بعملات أخرى ضمن ميزانياتك بـ{currency} حسب هذه الأسعار."
      }
    }
  }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 07529d4..9d1ceee 100644
+index 9d1ceee..2798af9 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -153,7 +153,8 @@
-     "goals": "Goals",
+@@ -154,7 +154,8 @@
      "reports": "Reports",
      "tools": "Tools",
--    "recurring": "Recurring"
-+    "recurring": "Recurring",
-+    "backup": "Backup"
+     "recurring": "Recurring",
+-    "backup": "Backup"
++    "backup": "Backup",
++    "rates": "Rates"
    },
    "Shell": {
      "mainDashboard": "Main dashboard",
-@@ -660,6 +661,56 @@
-       "tableMonth": "Month",
-       "tableNet": "Net",
-       "errorLoad": "Couldn't load this report."
+@@ -638,7 +639,8 @@
+       "kindWithdrawal": "Withdrawal",
+       "removeContribution": "Remove this entry",
+       "deleteTitle": "Delete “{name}”?",
+-      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
++      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected.",
++      "combinedTotal": "Saved in {currency}:"
+     },
+     "reports": {
+       "description": "See where your money goes and how it changes from month to month.",
+@@ -711,6 +713,24 @@
+         "recurring": "Recurring",
+         "goals": "Goals"
+       }
 +    },
-+    "backup": {
-+      "description": "Save everything you keep in Money to one file, or load a backup you saved before. A backup holds accounts, custom categories, transactions, budgets, recurring rules and goals.",
-+      "exportTitle": "Download a backup",
-+      "exportHint": "One JSON file with all your Money data. Keep it somewhere safe.",
-+      "download": "Download backup",
-+      "downloading": "Preparing…",
-+      "downloaded": "{count, plural, one {Backup saved: # item.} other {Backup saved: # items.}}",
-+      "downloadError": "Couldn't create the backup. Try again.",
-+      "restoreTitle": "Restore from a backup",
-+      "restoreHint": "Choose a file you downloaded from here. You'll see what's inside before anything changes.",
-+      "chooseFile": "Choose backup file",
-+      "chooseAnother": "Choose another file",
-+      "fileError": {
-+        "tooBig": "That file is too large (25 MB at most).",
-+        "notBackup": "That isn't a LifeOS Money backup.",
-+        "newer": "That backup comes from a newer version of LifeOS.",
-+        "tooManyRows": "That backup has more than {max} items.",
-+        "empty": "That backup has nothing in it."
-+      },
-+      "madeOn": "Made on {date}",
-+      "modeTitle": "What should happen to your current data?",
-+      "mode": {
-+        "merge": "Add what's missing",
-+        "replace": "Replace everything"
-+      },
-+      "modeHint": {
-+        "merge": "Keeps what you have. Accounts, categories and goals are matched by name and transactions you already have are skipped, so restoring twice is safe.",
-+        "replace": "Erases all your Money data first, then loads the backup. You end up with exactly what the file holds."
-+      },
-+      "confirmReplace": "I understand this erases my current accounts, transactions, budgets, recurring rules and goals.",
-+      "merge": "Add to my data",
-+      "replace": "Erase and restore",
-+      "restoring": "Restoring…",
-+      "cancel": "Cancel",
-+      "restoreError": "Couldn't restore this backup. Nothing was changed.",
-+      "doneTitle": "Restore finished",
-+      "doneMerge": "The missing data was added. Nothing was deleted.",
-+      "doneReplace": "Your data now matches the backup.",
-+      "sectionResult": "{created} added · {skipped} already there · {failed} not restored",
-+      "ignored": "Not restored (unknown to this version): {sections}.",
-+      "restoreAnother": "Restore another file",
-+      "section": {
-+        "accounts": "Accounts",
-+        "categories": "Categories",
-+        "transactions": "Transactions",
-+        "budgets": "Budgets",
-+        "recurring": "Recurring",
-+        "goals": "Goals"
-+      }
++    "rates": {
++      "title": "Exchange rates",
++      "description": "Set what other currencies are worth in {currency}, your main currency. LifeOS uses these rates to combine your totals.",
++      "hint": "1 unit of the currency = how many {currency}. Update a rate whenever you like.",
++      "empty": "You only use {currency} so far. Add an account or goal in another currency and it will show up here.",
++      "save": "Save",
++      "saved": "{currency} rate saved.",
++      "removed": "{currency} rate removed.",
++      "remove": "Remove the {currency} rate",
++      "invalid": "Enter a number greater than zero, such as 10.8.",
++      "example": "{from} = {to}",
++      "errorSave": "Couldn't save the rate. Try again.",
++      "errorLoad": "Couldn't load your exchange rates.",
++      "editRates": "Edit rates",
++      "combinedNote": "Combined in {currency} at your exchange rates.",
++      "missingNote": "No exchange rate for {currencies}, so currencies are shown separately.",
++      "budgetsNote": "Spending in other currencies counts toward your {currency} budgets at these rates."
      }
    }
  }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index f43cfec..d598e67 100644
+index d598e67..abedde1 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -153,7 +153,8 @@
-     "goals": "Objectifs",
+@@ -154,7 +154,8 @@
      "reports": "Rapports",
      "tools": "Outils",
--    "recurring": "Récurrentes"
-+    "recurring": "Récurrentes",
-+    "backup": "Sauvegarde"
+     "recurring": "Récurrentes",
+-    "backup": "Sauvegarde"
++    "backup": "Sauvegarde",
++    "rates": "Taux"
    },
    "Shell": {
      "mainDashboard": "Tableau de bord principal",
-@@ -660,6 +661,56 @@
-       "tableMonth": "Mois",
-       "tableNet": "Net",
-       "errorLoad": "Impossible de charger ce rapport."
+@@ -638,7 +639,8 @@
+       "kindWithdrawal": "Retrait",
+       "removeContribution": "Supprimer cette entrée",
+       "deleteTitle": "Supprimer « {name} » ?",
+-      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés."
++      "deleteDescription": "L'objectif et son historique sont supprimés définitivement. Vos comptes et transactions ne sont pas touchés.",
++      "combinedTotal": "Épargné en {currency} :"
+     },
+     "reports": {
+       "description": "Voyez où va votre argent et comment il évolue d'un mois à l'autre.",
+@@ -711,6 +713,24 @@
+         "recurring": "Récurrents",
+         "goals": "Objectifs"
+       }
 +    },
-+    "backup": {
-+      "description": "Enregistrez tout ce que vous gardez dans Argent dans un seul fichier, ou chargez une sauvegarde. Elle contient les comptes, les catégories personnalisées, les transactions, les budgets, les opérations récurrentes et les objectifs.",
-+      "exportTitle": "Télécharger une sauvegarde",
-+      "exportHint": "Un fichier JSON avec toutes vos données. Gardez-le en lieu sûr.",
-+      "download": "Télécharger la sauvegarde",
-+      "downloading": "Préparation…",
-+      "downloaded": "{count, plural, one {Sauvegarde enregistrée : # élément.} other {Sauvegarde enregistrée : # éléments.}}",
-+      "downloadError": "Impossible de créer la sauvegarde. Réessayez.",
-+      "restoreTitle": "Restaurer une sauvegarde",
-+      "restoreHint": "Choisissez un fichier téléchargé ici. Vous verrez son contenu avant tout changement.",
-+      "chooseFile": "Choisir un fichier",
-+      "chooseAnother": "Choisir un autre fichier",
-+      "fileError": {
-+        "tooBig": "Ce fichier est trop volumineux (25 Mo maximum).",
-+        "notBackup": "Ce n'est pas une sauvegarde LifeOS Argent.",
-+        "newer": "Cette sauvegarde vient d'une version plus récente de LifeOS.",
-+        "tooManyRows": "Cette sauvegarde contient plus de {max} éléments.",
-+        "empty": "Cette sauvegarde est vide."
-+      },
-+      "madeOn": "Créée le {date}",
-+      "modeTitle": "Que faire de vos données actuelles ?",
-+      "mode": {
-+        "merge": "Ajouter ce qui manque",
-+        "replace": "Tout remplacer"
-+      },
-+      "modeHint": {
-+        "merge": "Garde l'existant. Comptes, catégories et objectifs sont associés par nom et les transactions déjà présentes sont ignorées : restaurer deux fois est sans risque.",
-+        "replace": "Efface d'abord toutes vos données Argent, puis charge la sauvegarde. Vous obtenez exactement le contenu du fichier."
-+      },
-+      "confirmReplace": "Je comprends que cela efface mes comptes, transactions, budgets, opérations récurrentes et objectifs actuels.",
-+      "merge": "Ajouter à mes données",
-+      "replace": "Effacer et restaurer",
-+      "restoring": "Restauration…",
-+      "cancel": "Annuler",
-+      "restoreError": "Impossible de restaurer cette sauvegarde. Rien n'a été modifié.",
-+      "doneTitle": "Restauration terminée",
-+      "doneMerge": "Les données manquantes ont été ajoutées. Rien n'a été supprimé.",
-+      "doneReplace": "Vos données correspondent maintenant à la sauvegarde.",
-+      "sectionResult": "{created} ajoutés · {skipped} déjà présents · {failed} non restaurés",
-+      "ignored": "Non restaurés (inconnus de cette version) : {sections}.",
-+      "restoreAnother": "Restaurer un autre fichier",
-+      "section": {
-+        "accounts": "Comptes",
-+        "categories": "Catégories",
-+        "transactions": "Transactions",
-+        "budgets": "Budgets",
-+        "recurring": "Récurrents",
-+        "goals": "Objectifs"
-+      }
++    "rates": {
++      "title": "Taux de change",
++      "description": "Indiquez ce que valent les autres devises en {currency}, votre devise principale. LifeOS utilise ces taux pour regrouper vos totaux.",
++      "hint": "1 unité de la devise = combien de {currency}. Modifiez un taux quand vous voulez.",
++      "empty": "Vous n'utilisez que le {currency} pour l'instant. Ajoutez un compte ou un objectif dans une autre devise et il apparaîtra ici.",
++      "save": "Enregistrer",
++      "saved": "Taux {currency} enregistré.",
++      "removed": "Taux {currency} supprimé.",
++      "remove": "Supprimer le taux {currency}",
++      "invalid": "Saisissez un nombre supérieur à zéro, par exemple 10,8.",
++      "example": "{from} = {to}",
++      "errorSave": "Impossible d'enregistrer le taux. Réessayez.",
++      "errorLoad": "Impossible de charger vos taux de change.",
++      "editRates": "Modifier les taux",
++      "combinedNote": "Regroupé en {currency} avec vos taux de change.",
++      "missingNote": "Pas de taux de change pour {currencies} : les devises sont affichées séparément.",
++      "budgetsNote": "Les dépenses dans d'autres devises comptent dans vos budgets en {currency} à ces taux."
      }
    }
  }
-diff --git a/apps/web/src/app/[locale]/(app)/money/backup/page.tsx b/apps/web/src/app/[locale]/(app)/money/backup/page.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/money/rates/page.tsx b/apps/web/src/app/[locale]/(app)/money/rates/page.tsx
 new file mode 100644
-index 0000000..4528b42
+index 0000000..cdcf697
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/money/backup/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/money/rates/page.tsx
 @@ -0,0 +1,5 @@
-+import { BackupView } from "@/features/money/backup/backup-view";
++import { RatesView } from "@/features/money/rates/rates-view";
 +
-+export default function BackupPage() {
-+  return <BackupView />;
++export default function RatesPage() {
++  return <RatesView />;
 +}
-diff --git a/apps/web/src/features/money/backup/backup-view.tsx b/apps/web/src/features/money/backup/backup-view.tsx
+diff --git a/apps/web/src/features/money/dashboard/dashboard-view.tsx b/apps/web/src/features/money/dashboard/dashboard-view.tsx
+index 0002778..bbe86d8 100644
+--- a/apps/web/src/features/money/dashboard/dashboard-view.tsx
++++ b/apps/web/src/features/money/dashboard/dashboard-view.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { sumByCurrency } from "@lifeos/shared";
++import { sumByCurrency, totalInBase } from "@lifeos/shared";
+ import { ArrowRight, Wallet } from "lucide-react";
+ import { useLocale, useTranslations } from "next-intl";
+ import { useEffect, useMemo } from "react";
+@@ -9,6 +9,8 @@ import { useAccounts } from "@/features/money/accounts/use-accounts";
+ import { useBudgets } from "@/features/money/budgets/use-budgets";
+ import { useCategories } from "@/features/money/categories/use-categories";
+ import { useRunDueRecurring } from "@/features/money/recurring/use-recurring";
++import { RatesNote } from "@/features/money/rates/rates-note";
++import { useConverter } from "@/features/money/rates/use-rates";
+ import { Amount } from "@/features/money/shared/amount";
+ import {
+   currentPeriod,
+@@ -70,6 +72,7 @@ export function DashboardView() {
+   const summary = useTransactionsSummary(filters);
+   const spending = useSpendingBreakdown(filters);
+   const budgets = useBudgets(month);
++  const converter = useConverter();
+   const recent = useRecentTransactions(5);
+ 
+   // Create recurring transactions that came due since the last visit.
+@@ -88,6 +91,15 @@ export function DashboardView() {
+     [active],
+   );
+ 
++  // One total in the main currency when every currency has a rate; the breakdown stays below.
++  const combined =
++    converter && balances.length > 1 && balances.every((b) => converter.can(b.currency))
++      ? totalInBase(
++          balances.map((b) => ({ currency: b.currency, amount: b.total })),
++          converter,
++        ).total
++      : null;
++
+   if (accountsQuery.isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
+   if (accountsQuery.isError) {
+     return (
+@@ -125,16 +137,30 @@ export function DashboardView() {
+       <section aria-label={t("balanceTitle")} className="grid gap-3">
+         <div className="grid gap-4 rounded-3xl border-2 border-money bg-card p-6">
+           <p className="text-sm font-bold text-muted-foreground">{t("balanceTitle")}</p>
+-          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
++          {combined !== null && converter ? (
++            <Amount
++              minor={combined}
++              currency={converter.base}
++              className="text-4xl font-extrabold"
++            />
++          ) : null}
++          <div
++            className={
++              combined !== null
++                ? "flex flex-wrap items-baseline gap-x-5 gap-y-1 text-muted-foreground"
++                : "flex flex-wrap items-baseline gap-x-6 gap-y-2"
++            }
++          >
+             {balances.map((b) => (
+               <Amount
+                 key={b.currency}
+                 minor={b.total}
+                 currency={b.currency}
+-                className="text-4xl font-extrabold"
++                className={combined !== null ? "text-base font-bold" : "text-4xl font-extrabold"}
+               />
+             ))}
+           </div>
++          <RatesNote currencies={balances.map((b) => b.currency)} converter={converter} />
+           <p className="text-sm text-muted-foreground">
+             {t("acrossAccounts", { count: active.length })}
+           </p>
+diff --git a/apps/web/src/features/money/goals/goals-view.tsx b/apps/web/src/features/money/goals/goals-view.tsx
+index a8fe204..ad3b32f 100644
+--- a/apps/web/src/features/money/goals/goals-view.tsx
++++ b/apps/web/src/features/money/goals/goals-view.tsx
+@@ -1,12 +1,15 @@
+ "use client";
+ 
+-import type { ContributionKind, Goal } from "@lifeos/shared";
++import { totalInBase, type ContributionKind, type Goal } from "@lifeos/shared";
+ import { Plus, Target } from "lucide-react";
+ import { useTranslations } from "next-intl";
+ import { useState } from "react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { useMe } from "@/features/auth/use-auth";
++import { RatesNote } from "@/features/money/rates/rates-note";
++import { useConverter } from "@/features/money/rates/use-rates";
++import { Amount } from "@/features/money/shared/amount";
+ import { ContributionDialog } from "./contribution-dialog";
+ import { DeleteGoalDialog } from "./delete-goal-dialog";
+ import { GoalCard } from "./goal-card";
+@@ -29,10 +32,26 @@ export function GoalsView() {
+   const [history, setHistory] = useState<Goal | null>(null);
+   const [deleting, setDeleting] = useState<Goal | null>(null);
+ 
++  const converter = useConverter();
+   const goals = data?.goals ?? [];
+   const active = goals.filter((g) => g.archivedAt === null);
+   const archived = goals.filter((g) => g.archivedAt !== null);
+ 
++  const goalCurrencies = active.map((g) => g.currency);
++  const combined =
++    converter && new Set(goalCurrencies).size > 1 && goalCurrencies.every((c) => converter.can(c))
++      ? {
++          saved: totalInBase(
++            active.map((g) => ({ currency: g.currency, amount: g.saved })),
++            converter,
++          ).total,
++          target: totalInBase(
++            active.map((g) => ({ currency: g.currency, amount: g.targetAmount })),
++            converter,
++          ).total,
++        }
++      : null;
++
+   function toggleArchive(goal: Goal) {
+     const archiving = goal.archivedAt === null;
+     update.mutate(
+@@ -94,6 +113,24 @@ export function GoalsView() {
+         </section>
+       )}
+ 
++      {active.length > 1 && converter && new Set(goalCurrencies).size > 1 && (
++        <section className="grid gap-1 rounded-3xl border-2 border-border bg-card p-5">
++          {combined && (
++            <p className="text-lg font-extrabold">
++              {t("combinedTotal", { currency: converter.base })}{" "}
++              <Amount minor={combined.saved} currency={converter.base} />
++              <span className="text-muted-foreground"> / </span>
++              <Amount
++                minor={combined.target}
++                currency={converter.base}
++                className="text-muted-foreground"
++              />
++            </p>
++          )}
++          <RatesNote currencies={goalCurrencies} converter={converter} />
++        </section>
++      )}
++
+       {active.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{active.map(card)}</div>}
+ 
+       {archived.length > 0 && (
+diff --git a/apps/web/src/features/money/rates/rates-note.tsx b/apps/web/src/features/money/rates/rates-note.tsx
 new file mode 100644
-index 0000000..a837991
+index 0000000..6967b80
 --- /dev/null
-+++ b/apps/web/src/features/money/backup/backup-view.tsx
-@@ -0,0 +1,276 @@
++++ b/apps/web/src/features/money/rates/rates-note.tsx
+@@ -0,0 +1,35 @@
 +"use client";
 +
-+import {
-+  MAX_BACKUP_ROWS,
-+  backupFileSchema,
-+  type BackupFile,
-+  type RestoreMode,
-+  type RestoreResult,
-+} from "@lifeos/shared";
-+import { CircleCheck, Download, FileUp, TriangleAlert } from "lucide-react";
++import type { Converter } from "@lifeos/shared";
 +import { useTranslations } from "next-intl";
-+import { useRef, useState } from "react";
++import { Link } from "@/i18n/navigation";
++
++/**
++ * Shown under a total that spans currencies: says whether it was combined in the main currency
++ * or which currencies still need a rate. Renders nothing when there is one currency.
++ */
++export function RatesNote({
++  currencies,
++  converter,
++}: {
++  currencies: readonly string[];
++  converter: Converter | null;
++}) {
++  const t = useTranslations("Money.rates");
++  const distinct = [...new Set(currencies)];
++  if (!converter || distinct.length <= 1) return null;
++  const missing = distinct.filter((c) => !converter.can(c));
++  return (
++    <p className="text-sm text-muted-foreground">
++      {missing.length === 0
++        ? t("combinedNote", { currency: converter.base })
++        : t("missingNote", { currencies: missing.join(", ") })}{" "}
++      <Link
++        href="/money/rates"
++        className="font-bold text-primary underline-offset-4 hover:underline"
++      >
++        {t("editRates")}
++      </Link>
++    </p>
++  );
++}
+diff --git a/apps/web/src/features/money/rates/rates-view.tsx b/apps/web/src/features/money/rates/rates-view.tsx
+new file mode 100644
+index 0000000..5235981
+--- /dev/null
++++ b/apps/web/src/features/money/rates/rates-view.tsx
+@@ -0,0 +1,174 @@
++"use client";
++
++import { convertMinor, formatMinor, parseRate, rateToScaled } from "@lifeos/shared";
++import { Trash2 } from "lucide-react";
++import { useLocale, useTranslations } from "next-intl";
++import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
-+import { localDay } from "@/features/money/transactions/transaction-helpers";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
 +import { ApiRequestError } from "@/lib/api";
-+import { cn } from "@/lib/utils";
-+import { useDownloadBackup, useRestoreBackup } from "./use-backup";
++import { useRates, useRemoveRate, useSetRate } from "./use-rates";
 +
-+const MAX_FILE_BYTES = 25 * 1024 * 1024;
-+const SECTIONS = [
-+  "accounts",
-+  "categories",
-+  "transactions",
-+  "budgets",
-+  "recurring",
-+  "goals",
-+] as const;
-+type SectionKey = (typeof SECTIONS)[number];
-+const isKnown = (key: string): key is SectionKey => (SECTIONS as readonly string[]).includes(key);
-+
-+type Loaded = { name: string; backup: BackupFile };
-+type FileError = "tooBig" | "notBackup" | "newer" | "tooManyRows" | "empty";
-+
-+function Section({
-+  title,
-+  description,
-+  children,
++function RateRow({
++  base,
++  currency,
++  rate,
 +}: {
-+  title: string;
-+  description?: string;
-+  children: React.ReactNode;
++  base: string;
++  currency: string;
++  rate: string | null;
 +}) {
++  const t = useTranslations("Money.rates");
++  const locale = useLocale();
++  const set = useSetRate();
++  const remove = useRemoveRate();
++  const [text, setText] = useState(rate ?? "");
++  const [touched, setTouched] = useState(false);
++
++  const parsed = parseRate(text);
++  const invalid = touched && text.trim() !== "" && parsed === null;
++  const changed = parsed !== null && parsed !== rate;
++  const id = `rate-${currency}`;
++
++  function save() {
++    setTouched(true);
++    if (!parsed) return;
++    set.mutate(
++      { currency, rate: parsed },
++      {
++        onSuccess: () => {
++          setText(parsed);
++          toast.success(t("saved", { currency }));
++        },
++        onError: (error) => {
++          toast.error(
++            error instanceof ApiRequestError && typeof error.body.message === "string"
++              ? error.body.message
++              : t("errorSave"),
++          );
++        },
++      },
++    );
++  }
++
++  // Shows what 100 of the currency is worth, so a typo in the rate is easy to spot.
++  const example = parsed
++    ? formatMinor(
++        convertMinor("10000", currency, base, rateToScaled(parsed)).toString(),
++        base,
++        locale,
++      )
++    : null;
++
 +  return (
-+    <section className="grid gap-4 rounded-3xl border-2 border-border bg-card p-5">
-+      <div>
-+        <h2 className="text-xl">{title}</h2>
-+        {description && <p className="text-sm text-muted-foreground">{description}</p>}
++    <li className="grid gap-3 rounded-2xl border-2 border-border p-4">
++      <Label htmlFor={id} className="text-base font-extrabold">
++        <bdi dir="ltr">{currency}</bdi>
++      </Label>
++      <div className="flex flex-wrap items-center gap-2">
++        <span className="tabular-nums" dir="ltr">
++          1 {currency} =
++        </span>
++        <Input
++          id={id}
++          inputMode="decimal"
++          dir="ltr"
++          className="w-36"
++          value={text}
++          aria-invalid={invalid}
++          aria-describedby={invalid ? `${id}-error` : undefined}
++          onChange={(e) => setText(e.target.value)}
++          onBlur={() => setTouched(true)}
++          onKeyDown={(e) => e.key === "Enter" && save()}
++        />
++        <span dir="ltr">{base}</span>
++        <Button onClick={save} disabled={!changed || set.isPending}>
++          {t("save")}
++        </Button>
++        {rate !== null && (
++          <Button
++            variant="ghost"
++            size="icon"
++            aria-label={t("remove", { currency })}
++            disabled={remove.isPending}
++            onClick={() =>
++              remove.mutate(currency, {
++                onSuccess: () => {
++                  setText("");
++                  setTouched(false);
++                  toast.success(t("removed", { currency }));
++                },
++                onError: () => toast.error(t("errorSave")),
++              })
++            }
++          >
++            <Trash2 aria-hidden />
++          </Button>
++        )}
 +      </div>
-+      {children}
-+    </section>
++      {invalid && (
++        <p id={`${id}-error`} role="alert" className="text-sm text-expense">
++          {t("invalid")}
++        </p>
++      )}
++      {example && (
++        <p className="text-sm text-muted-foreground">
++          {t("example", { from: formatMinor("10000", currency, locale), to: example })}
++        </p>
++      )}
++    </li>
 +  );
 +}
 +
-+export function BackupView() {
-+  const t = useTranslations("Money.backup");
-+  const download = useDownloadBackup();
-+  const restore = useRestoreBackup();
-+  const fileInput = useRef<HTMLInputElement>(null);
++export function RatesView() {
++  const t = useTranslations("Money.rates");
++  const tc = useTranslations("Common");
++  const { data, isPending, isError, refetch } = useRates();
 +
-+  const [loaded, setLoaded] = useState<Loaded | null>(null);
-+  const [fileError, setFileError] = useState<FileError | null>(null);
-+  const [mode, setMode] = useState<RestoreMode>("merge");
-+  const [confirmed, setConfirmed] = useState(false);
-+  const [result, setResult] = useState<RestoreResult | null>(null);
-+
-+  const sectionLabel = (key: string) => (isKnown(key) ? t(`section.${key}`) : key);
-+
-+  function reset() {
-+    setLoaded(null);
-+    setFileError(null);
-+    setMode("merge");
-+    setConfirmed(false);
-+    setResult(null);
-+    if (fileInput.current) fileInput.current.value = "";
-+  }
-+
-+  async function pick(file: File | undefined) {
-+    setLoaded(null);
-+    setFileError(null);
-+    setConfirmed(false);
-+    if (!file) return;
-+    if (file.size > MAX_FILE_BYTES) return setFileError("tooBig");
-+    let parsed: ReturnType<typeof backupFileSchema.safeParse>;
-+    try {
-+      parsed = backupFileSchema.safeParse(JSON.parse(await file.text()));
-+    } catch {
-+      return setFileError("notBackup");
-+    }
-+    if (!parsed.success) return setFileError("notBackup");
-+    const rows = Object.values(parsed.data.data).reduce((n, r) => n + r.length, 0);
-+    if (rows === 0) return setFileError("empty");
-+    if (rows > MAX_BACKUP_ROWS) return setFileError("tooManyRows");
-+    setLoaded({ name: file.name, backup: parsed.data });
-+  }
-+
-+  async function runDownload() {
-+    try {
-+      const backup = await download.mutateAsync(`lifeos-money-backup-${localDay()}.json`);
-+      const rows = Object.values(backup.data).reduce((n, r) => n + r.length, 0);
-+      toast.success(t("downloaded", { count: rows }));
-+    } catch {
-+      toast.error(t("downloadError"));
-+    }
-+  }
-+
-+  async function runRestore() {
-+    if (!loaded) return;
-+    try {
-+      setResult(await restore.mutateAsync({ mode, backup: loaded.backup }));
-+    } catch (error) {
-+      const message =
-+        error instanceof ApiRequestError && typeof error.body.message === "string"
-+          ? error.body.message
-+          : null;
-+      toast.error(message ?? t("restoreError"));
-+    }
-+  }
-+
-+  if (result) {
-+    const failed = Object.values(result.sections).reduce((n, s) => n + s.failed, 0);
++  if (isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
++  if (isError) {
 +    return (
-+      <div className="mx-auto grid max-w-3xl gap-6">
-+        <Section title={t("doneTitle")}>
-+          <p className="flex items-center gap-2 text-muted-foreground">
-+            {failed === 0 ? (
-+              <CircleCheck className="size-5 text-income" aria-hidden />
-+            ) : (
-+              <TriangleAlert className="size-5 text-warning" aria-hidden />
-+            )}
-+            {t(result.mode === "replace" ? "doneReplace" : "doneMerge")}
-+          </p>
-+          <ul className="grid gap-3">
-+            {Object.entries(result.sections).map(([key, s]) => (
-+              <li key={key} className="rounded-2xl border-2 border-border p-3">
-+                <p className="font-semibold">{sectionLabel(key)}</p>
-+                <p className="text-sm text-muted-foreground">
-+                  {t("sectionResult", { created: s.created, skipped: s.skipped, failed: s.failed })}
-+                </p>
-+                {s.problems.length > 0 && (
-+                  <ul className="mt-2 list-disc ps-5 text-sm text-warning">
-+                    {s.problems.map((p) => (
-+                      <li key={p}>{p}</li>
-+                    ))}
-+                  </ul>
-+                )}
-+              </li>
-+            ))}
-+          </ul>
-+          {result.ignored.length > 0 && (
-+            <p className="text-sm text-muted-foreground">
-+              {t("ignored", { sections: result.ignored.join(", ") })}
-+            </p>
-+          )}
-+          <Button className="justify-self-start" onClick={reset}>
-+            {t("restoreAnother")}
-+          </Button>
-+        </Section>
++      <div className="flex flex-wrap items-center gap-3">
++        <p role="alert" className="text-destructive">
++          {t("errorLoad")}
++        </p>
++        <Button variant="outline" size="sm" onClick={() => refetch()}>
++          {tc("retry")}
++        </Button>
 +      </div>
 +    );
 +  }
 +
-+  const canRestore = loaded !== null && (mode === "merge" || confirmed) && !restore.isPending;
++  const byCurrency = new Map(data.rates.map((r) => [r.currency, r.rate]));
++  const currencies = [...new Set([...data.used, ...data.rates.map((r) => r.currency)])].sort();
 +
 +  return (
 +    <div className="mx-auto grid max-w-3xl gap-6">
-+      <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++      <p className="max-w-xl text-muted-foreground">{t("description", { currency: data.base })}</p>
 +
-+      <Section title={t("exportTitle")} description={t("exportHint")}>
-+        <Button className="justify-self-start" onClick={runDownload} disabled={download.isPending}>
-+          <Download aria-hidden />
-+          {download.isPending ? t("downloading") : t("download")}
-+        </Button>
-+      </Section>
-+
-+      <Section title={t("restoreTitle")} description={t("restoreHint")}>
-+        <div className="grid gap-2">
-+          <input
-+            ref={fileInput}
-+            type="file"
-+            accept="application/json,.json"
-+            className="sr-only"
-+            id="backup-file"
-+            onChange={(e) => void pick(e.target.files?.[0])}
-+          />
-+          <Button
-+            variant="outline"
-+            className="justify-self-start"
-+            onClick={() => fileInput.current?.click()}
-+          >
-+            <FileUp aria-hidden />
-+            {loaded ? t("chooseAnother") : t("chooseFile")}
-+          </Button>
-+          {fileError && (
-+            <p role="alert" className="text-sm text-expense">
-+              {t(`fileError.${fileError}`, { max: MAX_BACKUP_ROWS })}
-+            </p>
-+          )}
++      <section className="grid gap-4 rounded-3xl border-2 border-border bg-card p-5">
++        <div>
++          <h2 className="text-xl">{t("title")}</h2>
++          <p className="text-sm text-muted-foreground">{t("hint", { currency: data.base })}</p>
 +        </div>
-+
-+        {loaded && (
-+          <>
-+            <div className="rounded-2xl border-2 border-border p-3">
-+              <p className="font-semibold">{loaded.name}</p>
-+              <p className="text-sm text-muted-foreground">
-+                {t("madeOn", { date: loaded.backup.exportedAt.slice(0, 10) })}
-+              </p>
-+              <ul className="mt-2 flex flex-wrap gap-2">
-+                {Object.entries(loaded.backup.data).map(([key, rows]) => (
-+                  <li key={key} className="rounded-full bg-muted px-3 py-1 text-sm tabular-nums">
-+                    {sectionLabel(key)} · {rows.length}
-+                  </li>
-+                ))}
-+              </ul>
-+            </div>
-+
-+            <fieldset className="grid gap-2">
-+              <legend className="mb-1 font-semibold">{t("modeTitle")}</legend>
-+              {(["merge", "replace"] as const).map((m) => (
-+                <label
-+                  key={m}
-+                  className={cn(
-+                    "flex cursor-pointer items-start gap-3 rounded-2xl border-2 p-3",
-+                    mode === m ? "border-primary" : "border-border",
-+                  )}
-+                >
-+                  <input
-+                    type="radio"
-+                    name="restore-mode"
-+                    className="mt-1"
-+                    checked={mode === m}
-+                    onChange={() => {
-+                      setMode(m);
-+                      setConfirmed(false);
-+                    }}
-+                  />
-+                  <span>
-+                    <span className="block font-semibold">{t(`mode.${m}`)}</span>
-+                    <span className="block text-sm text-muted-foreground">
-+                      {t(`modeHint.${m}`)}
-+                    </span>
-+                  </span>
-+                </label>
-+              ))}
-+            </fieldset>
-+
-+            {mode === "replace" && (
-+              <label className="flex items-start gap-3 rounded-2xl border-2 border-expense p-3">
-+                <input
-+                  type="checkbox"
-+                  className="mt-1"
-+                  checked={confirmed}
-+                  onChange={(e) => setConfirmed(e.target.checked)}
-+                />
-+                <span className="text-sm">{t("confirmReplace")}</span>
-+              </label>
-+            )}
-+
-+            <div className="flex flex-wrap gap-2">
-+              <Button
-+                variant={mode === "replace" ? "destructive" : "default"}
-+                onClick={runRestore}
-+                disabled={!canRestore}
-+              >
-+                {restore.isPending ? t("restoring") : t(mode === "replace" ? "replace" : "merge")}
-+              </Button>
-+              <Button variant="ghost" onClick={reset} disabled={restore.isPending}>
-+                {t("cancel")}
-+              </Button>
-+            </div>
-+          </>
++        {currencies.length === 0 ? (
++          <p className="text-muted-foreground">{t("empty", { currency: data.base })}</p>
++        ) : (
++          <ul className="grid gap-3">
++            {currencies.map((currency) => (
++              <RateRow
++                key={`${currency}:${byCurrency.get(currency) ?? ""}`}
++                base={data.base}
++                currency={currency}
++                rate={byCurrency.get(currency) ?? null}
++              />
++            ))}
++          </ul>
 +        )}
-+      </Section>
++        <p className="text-sm text-muted-foreground">{t("budgetsNote", { currency: data.base })}</p>
++      </section>
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/money/backup/use-backup.ts b/apps/web/src/features/money/backup/use-backup.ts
+diff --git a/apps/web/src/features/money/rates/use-rates.ts b/apps/web/src/features/money/rates/use-rates.ts
 new file mode 100644
-index 0000000..127ca66
+index 0000000..4fc8e19
 --- /dev/null
-+++ b/apps/web/src/features/money/backup/use-backup.ts
-@@ -0,0 +1,37 @@
++++ b/apps/web/src/features/money/rates/use-rates.ts
+@@ -0,0 +1,58 @@
 +"use client";
 +
-+import { useMutation, useQueryClient } from "@tanstack/react-query";
-+import type { BackupFile, RestoreBackupInput, RestoreResult } from "@lifeos/shared";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import {
++  makeConverter,
++  type Converter,
++  type ExchangeRate,
++  type RatesResponse,
++  type SetRateInput,
++} from "@lifeos/shared";
++import { useMemo } from "react";
++import { budgetsKey } from "@/features/money/budgets/use-budgets";
 +import { api } from "@/lib/api";
 +
-+/** Fetches the backup and saves it as a .json file. Resolves with the file so the page can count rows. */
-+export function useDownloadBackup() {
-+  return useMutation({
-+    mutationFn: async (fileName: string) => {
-+      const backup = await api<BackupFile>("/money/backup");
-+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-+      const url = URL.createObjectURL(blob);
-+      const a = document.createElement("a");
-+      a.href = url;
-+      a.download = fileName;
-+      document.body.append(a);
-+      a.click();
-+      a.remove();
-+      URL.revokeObjectURL(url);
-+      return backup;
-+    },
++export const ratesKey = ["money", "rates"] as const;
++
++export function useRates() {
++  return useQuery({
++    queryKey: ratesKey,
++    queryFn: () => api<RatesResponse>("/money/rates"),
 +  });
 +}
 +
-+export function useRestoreBackup() {
++/** Converts into the main currency with the rates you set. Null while they load. */
++export function useConverter(): Converter | null {
++  const { data } = useRates();
++  return useMemo(() => (data ? makeConverter(data.base, data.rates) : null), [data]);
++}
++
++function useRefresh() {
 +  const qc = useQueryClient();
++  // Budgets count other-currency spending at these rates.
++  return () =>
++    Promise.all([
++      qc.invalidateQueries({ queryKey: ratesKey }),
++      qc.invalidateQueries({ queryKey: budgetsKey }),
++    ]);
++}
++
++export function useSetRate() {
++  const onSuccess = useRefresh();
 +  return useMutation({
-+    mutationFn: (input: RestoreBackupInput) =>
-+      api<RestoreResult>("/money/backup/restore", {
-+        method: "POST",
++    mutationFn: ({ currency, ...input }: SetRateInput & { currency: string }) =>
++      api<ExchangeRate>(`/money/rates/${currency}`, {
++        method: "PUT",
 +        body: JSON.stringify(input),
 +      }),
-+    // A restore can touch every Money list, so refresh them all.
-+    onSuccess: () => qc.invalidateQueries(),
++    onSuccess,
 +  });
 +}
++
++export function useRemoveRate() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (currency: string) => api<void>(`/money/rates/${currency}`, { method: "DELETE" }),
++    onSuccess,
++  });
++}
+diff --git a/apps/web/src/features/money/reports/reports-view.tsx b/apps/web/src/features/money/reports/reports-view.tsx
+index db3bf17..fbc43c7 100644
+--- a/apps/web/src/features/money/reports/reports-view.tsx
++++ b/apps/web/src/features/money/reports/reports-view.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { mergeCategories, mergeMonthly } from "@lifeos/shared";
+ import { useLocale, useTranslations } from "next-intl";
+ import { useMemo, useState } from "react";
+ import { Button } from "@/components/ui/button";
+@@ -15,6 +16,8 @@ import {
+ } from "@/features/money/transactions/period";
+ import { TransactionsSummaryCards } from "@/features/money/transactions/transactions-summary";
+ import { useTransactionsSummary } from "@/features/money/transactions/use-transactions";
++import { RatesNote } from "@/features/money/rates/rates-note";
++import { useConverter } from "@/features/money/rates/use-rates";
+ import { cn } from "@/lib/utils";
+ import { TrendChart } from "./trend-chart";
+ import { useCategoryReport, useMonthlyReport } from "./use-reports";
+@@ -57,20 +60,28 @@ export function ReportsView() {
+   const trend = useMonthlyReport(month, TREND_MONTHS);
+   const categoriesReport = useCategoryReport(kind, bounds.from, bounds.to);
+   const categoriesQuery = useCategories();
++  const converter = useConverter();
+   const categoryById = useMemo(
+     () => new Map((categoriesQuery.data?.categories ?? []).map((c) => [c.id, c])),
+     [categoriesQuery.data],
+   );
+ 
++  const trendRows = useMemo(() => trend.data?.months ?? [], [trend.data]);
+   const trendCurrencies = useMemo(() => {
+-    const rows = trend.data?.months ?? [];
++    // With rates for every currency the trend is one chart in the main currency.
++    const merged = converter ? mergeMonthly(trendRows, converter) : null;
++    const rows = merged ?? trendRows;
+     return [...new Set(rows.map((r) => r.currency))].map((currency) => ({
+       currency,
+       rows: rows.filter((r) => r.currency === currency),
+     }));
+-  }, [trend.data]);
++  }, [trendRows, converter]);
+ 
+-  const items = categoriesReport.data?.items ?? [];
++  const rawItems = useMemo(() => categoriesReport.data?.items ?? [], [categoriesReport.data]);
++  const items = useMemo(
++    () => (converter ? mergeCategories(rawItems, converter) : null) ?? rawItems,
++    [rawItems, converter],
++  );
+   const itemCurrencies = [...new Set(items.map((i) => i.currency))];
+ 
+   return (
+@@ -133,6 +144,7 @@ export function ReportsView() {
+             {t(kind === "expense" ? "emptyExpenses" : "emptyIncome")}
+           </p>
+         )}
++        <RatesNote currencies={rawItems.map((i) => i.currency)} converter={converter} />
+         <div className="grid gap-6">
+           {itemCurrencies.map((currency) => (
+             <div key={currency} className="grid gap-3">
+@@ -162,6 +174,7 @@ export function ReportsView() {
+         {trend.data && trendCurrencies.length === 0 && (
+           <p className="text-muted-foreground">{t("emptyTrend")}</p>
+         )}
++        <RatesNote currencies={trendRows.map((r) => r.currency)} converter={converter} />
+         <div className="grid gap-8">
+           {trendCurrencies.map(({ currency, rows }) => (
+             <div key={currency} className="grid gap-3">
 diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 4a47dde..0a9eba7 100644
+index 0a9eba7..476142b 100644
 --- a/apps/web/src/features/shell/navigation.ts
 +++ b/apps/web/src/features/shell/navigation.ts
 @@ -1,6 +1,7 @@
  import {
    ArrowLeftRight,
    Blocks,
-+  DatabaseBackup,
++  Coins,
+   DatabaseBackup,
    Landmark,
    LayoutDashboard,
-   PiggyBank,
-@@ -25,6 +26,7 @@ export type NavKey =
+@@ -26,6 +27,7 @@ export type NavKey =
    | "budgets"
    | "goals"
    | "reports"
-+  | "backup"
++  | "rates"
+   | "backup"
    | "tools";
  
- export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
-@@ -46,6 +48,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
+@@ -48,6 +50,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
      { key: "budgets", href: "/money/budgets", icon: PiggyBank, enabled: true },
      { key: "goals", href: "/money/goals", icon: Target, enabled: true },
      { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: true },
-+    { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
++    { key: "rates", href: "/money/rates", icon: Coins, enabled: true },
+     { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
    ],
  };
- 
-diff --git a/packages/shared/src/backup.ts b/packages/shared/src/backup.ts
-new file mode 100644
-index 0000000..5355fb3
---- /dev/null
-+++ b/packages/shared/src/backup.ts
-@@ -0,0 +1,56 @@
-+import { z } from "zod";
-+
-+/** Written into every backup file so a restore can recognise it. */
-+export const BACKUP_APP = "lifeos";
-+/** Bump when a section's rows change in a way an older reader would misread. */
-+export const BACKUP_VERSION = 1;
-+/** The largest backup (rows, all sections together) one restore accepts. */
-+export const MAX_BACKUP_ROWS = 200_000;
-+
-+/**
-+ * One file with everything the tool stores. Each key of `data` is a section (accounts,
-+ * categories, …) and holds its rows. A restore ignores sections it doesn't know and treats
-+ * missing ones as empty, so files stay readable as sections are added.
-+ */
-+export const backupFileSchema = z.object({
-+  app: z.literal(BACKUP_APP),
-+  tool: z.literal("money"),
-+  version: z.number().int().min(1),
-+  exportedAt: z.iso.datetime(),
-+  data: z.record(z.string(), z.array(z.unknown())),
-+});
-+export type BackupFile = z.infer<typeof backupFileSchema>;
-+
-+export const RESTORE_MODES = ["merge", "replace"] as const;
-+export const restoreModeSchema = z.enum(RESTORE_MODES);
-+export type RestoreMode = z.infer<typeof restoreModeSchema>;
-+
-+/**
-+ * merge: adds what is missing. Accounts and categories are matched by name, so nothing is
-+ * duplicated and nothing is deleted.
-+ * replace: erases the tool's current data first, then loads the file. All or nothing.
-+ */
-+export const restoreBackupSchema = z.strictObject({
-+  mode: restoreModeSchema,
-+  backup: backupFileSchema,
-+});
-+export type RestoreBackupInput = z.input<typeof restoreBackupSchema>;
-+
-+export const backupSectionResultSchema = z.object({
-+  created: z.number().int().min(0),
-+  /** Already there (merge), so left as it was. */
-+  skipped: z.number().int().min(0),
-+  /** Rows that could not be restored. */
-+  failed: z.number().int().min(0),
-+  /** The first few reasons, for display. */
-+  problems: z.array(z.string()),
-+});
-+export type BackupSectionResult = z.infer<typeof backupSectionResultSchema>;
-+
-+export const restoreResultSchema = z.object({
-+  mode: restoreModeSchema,
-+  sections: z.record(z.string(), backupSectionResultSchema),
-+  /** Sections in the file that this version doesn't know. */
-+  ignored: z.array(z.string()),
-+});
-+export type RestoreResult = z.infer<typeof restoreResultSchema>;
 diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 3d111bc..9834cd0 100644
+index 9834cd0..af6b4c0 100644
 --- a/packages/shared/src/index.ts
 +++ b/packages/shared/src/index.ts
-@@ -12,3 +12,4 @@ export * from "./budgets";
- export * from "./recurring";
+@@ -13,3 +13,4 @@ export * from "./recurring";
  export * from "./goals";
  export * from "./reports";
-+export * from "./backup";
+ export * from "./backup";
++export * from "./rates";
+diff --git a/packages/shared/src/rates.ts b/packages/shared/src/rates.ts
+new file mode 100644
+index 0000000..c5ed604
+--- /dev/null
++++ b/packages/shared/src/rates.ts
+@@ -0,0 +1,168 @@
++import { z } from "zod";
++import { currencySchema } from "./common";
++import { currencyDigits } from "./money-units";
++import type { MinorUnits } from "./money";
++import type { MonthlyReport, CategoryReport } from "./reports";
++
++/** Rates are decimals with up to 9 places, stored as whole numbers scaled by 10^9. */
++export const RATE_DECIMALS = 9;
++export const RATE_SCALE = 10n ** BigInt(RATE_DECIMALS);
++export const MAX_RATES_PER_USER = 50;
++
++/** "10.8" = 1 unit of the currency is worth 10.8 units of your main currency. Greater than zero. */
++export const rateSchema = z
++  .string()
++  .regex(/^\d{1,9}(\.\d{1,9})?$/, "Use a number such as 10.8")
++  .refine((v) => /[1-9]/.test(v), "The rate must be greater than zero");
++export type Rate = z.infer<typeof rateSchema>;
++
++export const exchangeRateSchema = z.object({
++  currency: currencySchema,
++  rate: rateSchema,
++  updatedAt: z.iso.datetime(),
++});
++export type ExchangeRate = z.infer<typeof exchangeRateSchema>;
++
++export const ratesResponseSchema = z.object({
++  /** The user's main currency: every rate converts into it. */
++  base: currencySchema,
++  rates: z.array(exchangeRateSchema),
++  /** Other currencies the user has accounts or goals in, so the page can ask for their rates. */
++  used: z.array(currencySchema),
++});
++export type RatesResponse = z.infer<typeof ratesResponseSchema>;
++
++export const setRateSchema = z.strictObject({ rate: rateSchema });
++export type SetRateInput = z.input<typeof setRateSchema>;
++
++/** Text typed by a user ("10,8", "٢٫٥") -> a valid rate string, or null. */
++export function parseRate(input: string): Rate | null {
++  const s = input
++    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 0xf))
++    .replace(/[٫,]/g, ".")
++    .replace(/\s/g, "");
++  const trimmed = s.replace(/^0+(?=\d)/, "");
++  return rateSchema.safeParse(trimmed).success ? trimmed : null;
++}
++
++export function rateToScaled(rate: Rate): bigint {
++  const [int, frac = ""] = rate.split(".");
++  return BigInt(`${int}${frac.padEnd(RATE_DECIMALS, "0")}`);
++}
++
++export function scaledToRate(scaled: bigint): Rate {
++  const s = scaled.toString().padStart(RATE_DECIMALS + 1, "0");
++  const int = s.slice(0, -RATE_DECIMALS);
++  const frac = s.slice(-RATE_DECIMALS).replace(/0+$/, "");
++  return frac ? `${int}.${frac}` : int;
++}
++
++function divRound(n: bigint, d: bigint): bigint {
++  const q = n / d;
++  const r = n % d;
++  const twice = (r < 0n ? -r : r) * 2n;
++  if (twice < d) return q;
++  return n < 0n ? q - 1n : q + 1n; // half away from zero
++}
++
++/**
++ * Minor units of `from` -> minor units of `to`, rounded to the nearest minor unit.
++ * `scaledRate` is units of `to` per 1 unit of `from`, times 10^9. Exact, no floats.
++ */
++export function convertMinor(
++  amount: bigint | MinorUnits,
++  from: string,
++  to: string,
++  scaledRate: bigint,
++): bigint {
++  const value = BigInt(amount);
++  if (from === to) return value;
++  const num = value * scaledRate * 10n ** BigInt(currencyDigits(to));
++  const den = RATE_SCALE * 10n ** BigInt(currencyDigits(from));
++  return divRound(num, den);
++}
++
++export type Converter = {
++  base: string;
++  /** True for the main currency and for any currency with a rate. */
++  can(currency: string): boolean;
++  /** Null when there is no rate. */
++  convert(amount: MinorUnits, currency: string): MinorUnits | null;
++};
++
++export function makeConverter(
++  base: string,
++  rates: ReadonlyArray<{ currency: string; rate: Rate }>,
++): Converter {
++  const scaled = new Map(rates.map((r) => [r.currency, rateToScaled(r.rate)]));
++  return {
++    base,
++    can: (currency) => currency === base || scaled.has(currency),
++    convert(amount, currency) {
++      if (currency === base) return amount;
++      const rate = scaled.get(currency);
++      return rate === undefined ? null : convertMinor(amount, currency, base, rate).toString();
++    },
++  };
++}
++
++/** Adds amounts in different currencies in the main currency. `missing` lists those without a rate. */
++export function totalInBase(
++  items: ReadonlyArray<{ currency: string; amount: MinorUnits }>,
++  converter: Converter,
++): { total: MinorUnits; missing: string[] } {
++  let total = 0n;
++  const missing = new Set<string>();
++  for (const { currency, amount } of items) {
++    const converted = converter.convert(amount, currency);
++    if (converted === null) missing.add(currency);
++    else total += BigInt(converted);
++  }
++  return { total: total.toString(), missing: [...missing].sort() };
++}
++
++/** One row per month in the main currency, or null if any currency has no rate. */
++export function mergeMonthly(
++  rows: MonthlyReport["months"],
++  converter: Converter,
++): MonthlyReport["months"] | null {
++  if (rows.some((r) => !converter.can(r.currency))) return null;
++  const byMonth = new Map<string, { income: bigint; expense: bigint }>();
++  for (const r of rows) {
++    const cur = byMonth.get(r.month) ?? { income: 0n, expense: 0n };
++    cur.income += BigInt(converter.convert(r.income, r.currency)!);
++    cur.expense += BigInt(converter.convert(r.expense, r.currency)!);
++    byMonth.set(r.month, cur);
++  }
++  return [...byMonth]
++    .sort(([a], [b]) => a.localeCompare(b))
++    .map(([month, v]) => ({
++      month,
++      currency: converter.base,
++      income: v.income.toString(),
++      expense: v.expense.toString(),
++      net: (v.income - v.expense).toString(),
++    }));
++}
++
++/** Category totals in the main currency, largest first, or null if any currency has no rate. */
++export function mergeCategories(
++  items: CategoryReport["items"],
++  converter: Converter,
++): CategoryReport["items"] | null {
++  if (items.some((i) => !converter.can(i.currency))) return null;
++  const byCategory = new Map<string | null, bigint>();
++  for (const i of items) {
++    byCategory.set(
++      i.categoryId,
++      (byCategory.get(i.categoryId) ?? 0n) + BigInt(converter.convert(i.total, i.currency)!),
++    );
++  }
++  return [...byCategory]
++    .sort(([, a], [, b]) => (a === b ? 0 : a < b ? 1 : -1))
++    .map(([categoryId, total]) => ({
++      categoryId,
++      currency: converter.base,
++      total: total.toString(),
++    }));
++}

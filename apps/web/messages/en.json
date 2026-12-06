@@ -154,7 +154,8 @@
     "reports": "Reports",
     "tools": "Tools",
     "recurring": "Recurring",
-    "backup": "Backup"
+    "backup": "Backup",
+    "rates": "Rates"
   },
   "Shell": {
     "mainDashboard": "Main dashboard",
@@ -638,7 +639,8 @@
       "kindWithdrawal": "Withdrawal",
       "removeContribution": "Remove this entry",
       "deleteTitle": "Delete “{name}”?",
-      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected."
+      "deleteDescription": "The goal and its history are deleted for good. Your accounts and transactions aren't affected.",
+      "combinedTotal": "Saved in {currency}:"
     },
     "reports": {
       "description": "See where your money goes and how it changes from month to month.",
@@ -711,6 +713,24 @@
         "recurring": "Recurring",
         "goals": "Goals"
       }
+    },
+    "rates": {
+      "title": "Exchange rates",
+      "description": "Set what other currencies are worth in {currency}, your main currency. LifeOS uses these rates to combine your totals.",
+      "hint": "1 unit of the currency = how many {currency}. Update a rate whenever you like.",
+      "empty": "You only use {currency} so far. Add an account or goal in another currency and it will show up here.",
+      "save": "Save",
+      "saved": "{currency} rate saved.",
+      "removed": "{currency} rate removed.",
+      "remove": "Remove the {currency} rate",
+      "invalid": "Enter a number greater than zero, such as 10.8.",
+      "example": "{from} = {to}",
+      "errorSave": "Couldn't save the rate. Try again.",
+      "errorLoad": "Couldn't load your exchange rates.",
+      "editRates": "Edit rates",
+      "combinedNote": "Combined in {currency} at your exchange rates.",
+      "missingNote": "No exchange rate for {currencies}, so currencies are shown separately.",
+      "budgetsNote": "Spending in other currencies counts toward your {currency} budgets at these rates."
     }
   }
 }
