@@ -5,21 +5,29 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
+import { applySecurity } from './common/security';
 import type { Env } from './config/env';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    // Parsers and their size limits are set in applySecurity.
+    bodyParser: false,
+  });
   const config = app.get<ConfigService<Env, true>>(ConfigService);
   const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
 
-  // Full backups are one JSON body (up to MAX_BACKUP_ROWS rows), well over the 100 kb default.
-  app.useBodyParser('json', { limit: '25mb' });
+  applySecurity(app, {
+    isProd,
+    trustProxy: config.get('TRUST_PROXY', { infer: true }),
+  });
   app.use(cookieParser());
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new AllExceptionsFilter());
   app.enableCors({
+    // One exact origin, never a wildcard: the web app sends cookies.
     origin: config.get('WEB_ORIGIN', { infer: true }),
     credentials: true,
+    maxAge: 600,
   });
 
   // API docs: development only for now.

@@ -9,9 +9,12 @@ import { UsersModule } from './users/users.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { MoneyModule } from './money/money.module.js';
 import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottleModule } from './common/throttle.module.js';
 
 @Module({
   imports: [
+    // Before AuthModule on purpose: see ThrottleModule.
+    ThrottleModule,
     AuthModule,
     ConfigModule.forRoot({
       isGlobal: true,
