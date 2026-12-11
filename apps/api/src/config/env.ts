@@ -6,6 +6,12 @@ export const envSchema = z.object({
     .default('development'),
   PORT: z.coerce.number().default(4000),
   WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
+  // Set to true behind a reverse proxy (Vercel, nginx, a load balancer) so rate limiting sees
+  // the real client IP. Leave false when the API is reached directly.
+  TRUST_PROXY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   DATABASE_URL: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),

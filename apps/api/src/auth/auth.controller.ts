@@ -7,6 +7,8 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { strictLimit } from '../common/throttle.module';
 import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
@@ -101,6 +103,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(10))
   @Post('login')
   @HttpCode(200)
   @ApiOperation({ summary: 'Sign in with email and password' })
@@ -117,6 +120,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(60))
   @Post('refresh')
   @HttpCode(200)
   @ApiOperation({
@@ -165,6 +169,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(5))
   @Post('register/start')
   @HttpCode(202)
   @ApiOperation({
@@ -182,6 +187,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(10))
   @Post('register/verify')
   @HttpCode(200)
   @ApiOperation({
@@ -199,6 +205,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(10))
   @Post('register/complete')
   @ClientHeader()
   @ZodBody(registerCompleteSchema)
@@ -218,6 +225,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(5))
   @Post('password/forgot')
   @HttpCode(202)
   @ApiOperation({ summary: 'Email a password reset code (always answers 202)' })
@@ -233,6 +241,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(10))
   @Post('password/verify')
   @HttpCode(200)
   @ApiOperation({
@@ -254,6 +263,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(strictLimit(10))
   @Post('password/reset')
   @HttpCode(204)
   @ApiOperation({ summary: 'Set a new password and sign out every session' })

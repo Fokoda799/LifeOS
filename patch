@@ -1,731 +1,460 @@
-diff --git a/apps/api/src/money/backup/sections-more.spec.ts b/apps/api/src/money/backup/sections-more.spec.ts
+diff --git a/.env.example b/.env.example
+index 1f17b38..52960da 100644
+--- a/.env.example
++++ b/.env.example
+@@ -8,6 +8,8 @@ DATABASE_URL=postgresql://lifeos:lifeos_dev_password@localhost:5431/lifeos?schem
+ NODE_ENV=development
+ PORT=4000
+ WEB_ORIGIN=http://localhost:3000
++# Set to true behind a reverse proxy so rate limiting sees the real client IP
++TRUST_PROXY=false
+ 
+ # Auth (generate real values with: openssl rand -base64 48)
+ JWT_ACCESS_SECRET=change-me-access-secret-at-least-32-chars
+diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
+index 913c37e..779f5e3 100644
+--- a/apps/api/src/app.module.ts
++++ b/apps/api/src/app.module.ts
+@@ -9,9 +9,12 @@ import { UsersModule } from './users/users.module.js';
+ import { AuthModule } from './auth/auth.module.js';
+ import { MoneyModule } from './money/money.module.js';
+ import { ScheduleModule } from '@nestjs/schedule';
++import { ThrottleModule } from './common/throttle.module.js';
+ 
+ @Module({
+   imports: [
++    // Before AuthModule on purpose: see ThrottleModule.
++    ThrottleModule,
+     AuthModule,
+     ConfigModule.forRoot({
+       isGlobal: true,
+diff --git a/apps/api/src/auth/auth.controller.ts b/apps/api/src/auth/auth.controller.ts
+index f17e209..0606dd0 100644
+--- a/apps/api/src/auth/auth.controller.ts
++++ b/apps/api/src/auth/auth.controller.ts
+@@ -7,6 +7,8 @@ import {
+   Req,
+   Res,
+ } from '@nestjs/common';
++import { Throttle } from '@nestjs/throttler';
++import { strictLimit } from '../common/throttle.module';
+ import { ConfigService } from '@nestjs/config';
+ import {
+   ApiBearerAuth,
+@@ -101,6 +103,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(10))
+   @Post('login')
+   @HttpCode(200)
+   @ApiOperation({ summary: 'Sign in with email and password' })
+@@ -117,6 +120,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(60))
+   @Post('refresh')
+   @HttpCode(200)
+   @ApiOperation({
+@@ -165,6 +169,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(5))
+   @Post('register/start')
+   @HttpCode(202)
+   @ApiOperation({
+@@ -182,6 +187,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(10))
+   @Post('register/verify')
+   @HttpCode(200)
+   @ApiOperation({
+@@ -199,6 +205,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(10))
+   @Post('register/complete')
+   @ClientHeader()
+   @ZodBody(registerCompleteSchema)
+@@ -218,6 +225,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(5))
+   @Post('password/forgot')
+   @HttpCode(202)
+   @ApiOperation({ summary: 'Email a password reset code (always answers 202)' })
+@@ -233,6 +241,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(10))
+   @Post('password/verify')
+   @HttpCode(200)
+   @ApiOperation({
+@@ -254,6 +263,7 @@ export class AuthController {
+   }
+ 
+   @Public()
++  @Throttle(strictLimit(10))
+   @Post('password/reset')
+   @HttpCode(204)
+   @ApiOperation({ summary: 'Set a new password and sign out every session' })
+diff --git a/apps/api/src/common/security.spec.ts b/apps/api/src/common/security.spec.ts
 new file mode 100644
-index 0000000..bc1240c
+index 0000000..fb11e84
 --- /dev/null
-+++ b/apps/api/src/money/backup/sections-more.spec.ts
-@@ -0,0 +1,564 @@
-+import { ConflictException } from '@nestjs/common';
-+import { describe, expect, it, vi } from 'vitest';
-+import { BackupRegistry } from './backup-registry';
-+import type { RestoreContext } from './backup-section';
-+import { AccountsSection } from './sections/accounts.section';
-+import { BudgetsSection } from './sections/budgets.section';
-+import { CategoriesSection } from './sections/categories.section';
-+import { GoalsSection } from './sections/goals.section';
-+import { RatesSection } from './sections/rates.section';
-+import { RecurringSection } from './sections/recurring.section';
-+import { TransactionsSection } from './sections/transactions.section';
-+
-+const reg = () => new BackupRegistry();
-+const ctx = (
-+  db: unknown,
-+  mode: 'merge' | 'replace' = 'merge',
-+): RestoreContext => ({
-+  db: db as never,
-+  userId: 'u1',
-+  mode,
-+  ids: new Map(),
-+});
-+const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
-+
-+describe('sections register themselves once', () => {
-+  it('adds each section to the registry on module init, in restore order', () => {
-+    const registry = reg();
-+    for (const S of [
-+      TransactionsSection,
-+      CategoriesSection,
-+      AccountsSection,
-+      RatesSection,
-+    ]) {
-+      new S(registry).onModuleInit();
-+    }
-+    expect(registry.sections().map((s) => s.key)).toEqual([
-+      'rates',
-+      'accounts',
-+      'categories',
-+      'transactions',
-+    ]);
-+  });
-+});
-+
-+describe('CategoriesSection', () => {
-+  const existing = (extra: object[] = []) => [
-+    { id: 'd1', kind: 'expense', systemKey: 'groceries', name: null },
-+    ...extra,
-+  ];
-+  const dbWith = (rows: object[], total = rows.length) => ({
-+    category: {
-+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
-+      findMany: vi.fn().mockResolvedValue(rows),
-+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      create: vi.fn().mockResolvedValue({ id: 'new1' }),
-+      total,
-+    },
-+  });
-+  const def = {
-+    id: 'f1',
-+    kind: 'expense',
-+    systemKey: 'groceries',
-+    name: null,
-+    icon: 'cart',
-+    color: 'teal',
-+    archivedAt: null,
-+  };
-+  const custom = (over: object = {}) => ({
-+    id: 'f2',
-+    kind: 'expense',
-+    systemKey: null,
-+    name: 'Pets',
-+    icon: 'pet',
-+    color: 'pink',
-+    archivedAt: null,
-+    ...over,
-+  });
-+
-+  it('maps defaults to your own copy and matches custom ones by kind and name', async () => {
-+    const db = dbWith(
-+      existing([{ id: 'c9', kind: 'expense', systemKey: null, name: 'pets' }]),
-+    );
-+    const c = ctx(db);
-+    const res = await new CategoriesSection(reg()).restore(c, [
-+      def,
-+      custom(),
-+      custom({ id: 'f3', name: 'Gifts' }),
-+    ]);
-+    expect(res).toMatchObject({ created: 1, skipped: 2, failed: 0 });
-+    const map = c.ids.get('categories')!;
-+    expect([map.get('f1'), map.get('f2'), map.get('f3')]).toEqual([
-+      'd1',
-+      'c9',
-+      'new1',
-+    ]);
-+    expect(db.category.updateMany).not.toHaveBeenCalled();
-+  });
-+
-+  it('takes archived state of defaults from the file only when replacing', async () => {
-+    const db = dbWith(existing());
-+    await new CategoriesSection(reg()).restore(ctx(db, 'replace'), [
-+      { ...def, archivedAt: '2026-11-01T00:00:00.000Z' },
-+    ]);
-+    expect(db.category.updateMany.mock.calls[0][0]).toMatchObject({
-+      where: { id: 'd1', userId: 'u1' },
-+      data: { archivedAt: new Date('2026-11-01T00:00:00.000Z') },
-+    });
-+  });
-+
-+  it('reports unknown defaults and unnamed custom categories', async () => {
-+    const db = dbWith(existing());
-+    const res = await new CategoriesSection(reg()).restore(ctx(db), [
-+      { ...def, id: 'x', systemKey: 'from_the_future' },
-+      custom({ name: null }),
-+    ]);
-+    expect(res).toMatchObject({ created: 0, failed: 2 });
-+  });
-+
-+  it('stops, and so rolls back, when the category limit would be passed', async () => {
-+    const full = Array.from({ length: 100 }, (_, i) => ({
-+      id: `c${i}`,
-+      kind: 'income',
-+      systemKey: null,
-+      name: `n${i}`,
-+    }));
-+    await expect(
-+      new CategoriesSection(reg()).restore(ctx(dbWith(full)), [custom()]),
-+    ).rejects.toBeInstanceOf(ConflictException);
-+  });
-+
-+  it('exports and wipes only the user’s categories', async () => {
-+    const db = {
-+      category: {
-+        findMany: vi.fn().mockResolvedValue([
-+          {
-+            id: 'k',
-+            kind: 'income',
-+            systemKey: null,
-+            name: 'Gig',
-+            icon: 'tag',
-+            color: 'blue',
-+            archivedAt: d('2026-11-02'),
-+          },
-+        ]),
-+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      },
-+    };
-+    const s = new CategoriesSection(reg());
-+    expect(await s.export('u1', db as never)).toEqual([
-+      {
-+        id: 'k',
-+        kind: 'income',
-+        systemKey: null,
-+        name: 'Gig',
-+        icon: 'tag',
-+        color: 'blue',
-+        archivedAt: '2026-11-02T00:00:00.000Z',
-+      },
-+    ]);
-+    await s.wipe('u1', db as never);
-+    expect(db.category.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1' },
-+    });
-+  });
-+});
-+
-+describe('GoalsSection', () => {
-+  const goalRow = (over: object = {}) => ({
-+    id: 'g1',
-+    name: 'Laptop',
-+    icon: 'laptop',
-+    color: 'blue',
-+    currency: 'MAD',
-+    targetAmount: '1000000',
-+    deadline: '2027-06-30',
-+    archivedAt: null,
-+    contributions: [
-+      { kind: 'deposit', amount: '50000', date: '2026-11-10', note: null },
-+      { kind: 'withdrawal', amount: '0', date: '2026-11-11', note: null },
-+    ],
-+    ...over,
-+  });
-+  const dbWith = (existing: object[] = []) => ({
-+    goal: {
-+      findMany: vi.fn().mockResolvedValue(existing),
-+      create: vi.fn().mockResolvedValue({ id: 'ng1' }),
-+      deleteMany: vi.fn(),
-+    },
-+    goalContribution: {
-+      createMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      findMany: vi.fn(),
-+      deleteMany: vi.fn(),
-+    },
-+  });
-+
-+  it('creates a goal with its valid contributions and reports the bad ones', async () => {
-+    const db = dbWith();
-+    const c = ctx(db);
-+    const res = await new GoalsSection(reg()).restore(c, [goalRow()]);
-+    expect(res).toMatchObject({ created: 1, skipped: 0, failed: 1 });
-+    expect(c.ids.get('goals')!.get('g1')).toBe('ng1');
-+    const data = db.goalContribution.createMany.mock.calls[0][0].data;
-+    expect(data).toEqual([
-+      {
-+        userId: 'u1',
-+        goalId: 'ng1',
-+        kind: 'deposit',
-+        amount: 50_000n,
-+        date: d('2026-11-10'),
-+        note: null,
-+      },
-+    ]);
-+  });
-+
-+  it('keeps a goal you already have, with its own history', async () => {
-+    const db = dbWith([{ id: 'old', name: 'laptop', currency: 'MAD' }]);
-+    const res = await new GoalsSection(reg()).restore(ctx(db), [goalRow()]);
-+    expect(res).toMatchObject({ created: 0, skipped: 1 });
-+    expect(db.goal.create).not.toHaveBeenCalled();
-+    expect(db.goalContribution.createMany).not.toHaveBeenCalled();
-+  });
-+
-+  it('stops at the goal limit', async () => {
-+    const many = Array.from({ length: 50 }, (_, i) => ({
-+      id: `x${i}`,
-+      name: `g${i}`,
-+      currency: 'MAD',
-+    }));
-+    await expect(
-+      new GoalsSection(reg()).restore(ctx(dbWith(many)), [goalRow()]),
-+    ).rejects.toBeInstanceOf(ConflictException);
-+  });
-+
-+  it('exports goals with their contributions and wipes contributions first', async () => {
-+    const db = dbWith();
-+    db.goal.findMany.mockResolvedValue([
-+      {
-+        id: 'g1',
-+        name: 'Laptop',
-+        icon: 'laptop',
-+        color: 'blue',
-+        currency: 'MAD',
-+        targetAmount: 1_000_000n,
-+        deadline: d('2027-06-30'),
-+        archivedAt: null,
-+      },
-+    ]);
-+    db.goalContribution.findMany.mockResolvedValue([
-+      {
-+        goalId: 'g1',
-+        kind: 'deposit',
-+        amount: 50_000n,
-+        date: d('2026-11-10'),
-+        note: 'Salary',
-+      },
-+      {
-+        goalId: 'other',
-+        kind: 'deposit',
-+        amount: 1n,
-+        date: d('2026-11-10'),
-+        note: null,
-+      },
-+    ]);
-+    const s = new GoalsSection(reg());
-+    const out = (await s.export('u1', db as never)) as {
-+      contributions: unknown[];
-+      deadline: string;
-+    }[];
-+    expect(out).toHaveLength(1);
-+    expect(out[0].deadline).toBe('2027-06-30');
-+    expect(out[0].contributions).toEqual([
-+      { kind: 'deposit', amount: '50000', date: '2026-11-10', note: 'Salary' },
-+    ]);
-+    await s.wipe('u1', db as never);
-+    expect(
-+      db.goalContribution.deleteMany.mock.invocationCallOrder[0],
-+    ).toBeLessThan(db.goal.deleteMany.mock.invocationCallOrder[0]);
-+  });
-+});
-+
-+describe('RatesSection', () => {
-+  it('exports readable rates and wipes the user’s', async () => {
-+    const db = {
-+      exchangeRate: {
-+        findMany: vi
-+          .fn()
-+          .mockResolvedValue([
-+            { base: 'MAD', currency: 'EUR', rate: 10_800_000_000n },
-+          ]),
-+        deleteMany: vi.fn(),
-+        createMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      },
-+    };
-+    const s = new RatesSection(reg());
-+    expect(await s.export('u1', db as never)).toEqual([
-+      { base: 'MAD', currency: 'EUR', rate: '10.8' },
-+    ]);
-+    await s.wipe('u1', db as never);
-+    expect(db.exchangeRate.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1' },
-+    });
-+  });
-+
-+  it('restores scaled rates, skips ones you have and drops base-to-base and bad rows', async () => {
-+    const db = {
-+      exchangeRate: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
-+    };
-+    const res = await new RatesSection(reg()).restore(ctx(db), [
-+      { base: 'MAD', currency: 'EUR', rate: '10.8' },
-+      { base: 'MAD', currency: 'USD', rate: '9.9' },
-+      { base: 'MAD', currency: 'MAD', rate: '1' },
-+      { base: 'MAD', currency: 'GBP', rate: '0' },
-+    ]);
-+    expect(res).toMatchObject({ created: 1, skipped: 1, failed: 1 });
-+    expect(db.exchangeRate.createMany.mock.calls[0][0]).toMatchObject({
-+      skipDuplicates: true,
-+      data: [
-+        { userId: 'u1', base: 'MAD', currency: 'EUR', rate: 10_800_000_000n },
-+        { userId: 'u1', base: 'MAD', currency: 'USD', rate: 9_900_000_000n },
-+      ],
-+    });
-+  });
-+});
-+
-+describe('RecurringSection', () => {
-+  const base = {
-+    type: 'expense',
-+    amount: '50000',
-+    currency: 'MAD',
-+    accountId: 'a1',
-+    toAccountId: null,
-+    categoryId: 'c1',
-+    note: 'Rent',
-+    frequency: 'monthly',
-+    interval: 1,
-+    startsOn: '2026-09-01',
-+    endsOn: null,
-+    runCount: 3,
-+    nextRunOn: '2026-12-01',
-+    paused: false,
-+  };
-+  const withIds = (db: unknown) => {
-+    const c = ctx(db);
-+    c.ids.set(
-+      'accounts',
-+      new Map([
-+        ['a1', 'x1'],
-+        ['a2', 'x2'],
-+      ]),
-+    );
-+    c.ids.set('categories', new Map([['c1', 'y1']]));
-+    return c;
-+  };
-+  const dbWith = (existing: object[] = []) => ({
-+    recurringTransaction: {
-+      findMany: vi.fn().mockResolvedValue(existing),
-+      createMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      deleteMany: vi.fn(),
-+    },
-+  });
-+
-+  it('remaps references, keeps the schedule state and skips rules you already have', async () => {
-+    const db = dbWith([
-+      {
-+        type: 'expense',
-+        accountId: 'x1',
-+        toAccountId: null,
-+        categoryId: 'y1',
-+        amount: 70_000n,
-+        frequency: 'monthly',
-+        interval: 1,
-+        startsOn: d('2026-09-01'),
-+        note: 'Gym',
-+      },
-+    ]);
-+    const res = await new RecurringSection(reg()).restore(withIds(db), [
-+      base,
-+      { ...base, amount: '70000', note: 'Gym' },
-+      { ...base, note: 'Rent' }, // same as the first one in the file
-+    ]);
-+    expect(res).toMatchObject({ created: 1, skipped: 2, failed: 0 });
-+    expect(
-+      db.recurringTransaction.createMany.mock.calls[0][0].data[0],
-+    ).toMatchObject({
-+      userId: 'u1',
-+      accountId: 'x1',
-+      categoryId: 'y1',
-+      amount: 50_000n,
-+      runCount: 3,
-+      nextRunOn: d('2026-12-01'),
-+      startsOn: d('2026-09-01'),
-+      paused: false,
-+    });
-+  });
-+
-+  it('restores transfers and rejects rules with missing accounts or categories', async () => {
-+    const db = dbWith();
-+    const res = await new RecurringSection(reg()).restore(withIds(db), [
-+      {
-+        ...base,
-+        type: 'transfer',
-+        toAccountId: 'a2',
-+        categoryId: null,
-+        note: 'Save',
-+      },
-+      {
-+        ...base,
-+        type: 'transfer',
-+        toAccountId: 'a1',
-+        categoryId: null,
-+        note: 'Same',
-+      },
-+      { ...base, accountId: 'nope', note: 'No account' },
-+      { ...base, categoryId: 'nope', note: 'No category' },
-+      { ...base, interval: 99, note: 'Bad interval' },
-+    ]);
-+    expect(res).toMatchObject({ created: 1, failed: 4 });
-+    expect(
-+      db.recurringTransaction.createMany.mock.calls[0][0].data[0],
-+    ).toMatchObject({
-+      type: 'transfer',
-+      toAccountId: 'x2',
-+      categoryId: null,
-+    });
-+  });
-+
-+  it('exports dates as days and wipes only the user’s rules', async () => {
-+    const db = dbWith([
-+      {
-+        type: 'expense',
-+        amount: 50_000n,
-+        currency: 'MAD',
-+        accountId: 'a1',
-+        toAccountId: null,
-+        categoryId: 'c1',
-+        note: null,
-+        frequency: 'weekly',
-+        interval: 2,
-+        startsOn: d('2026-09-01'),
-+        endsOn: d('2027-01-01'),
-+        runCount: 2,
-+        nextRunOn: null,
-+        paused: true,
-+      },
-+    ]);
-+    const s = new RecurringSection(reg());
-+    expect(await s.export('u1', db as never)).toEqual([
-+      {
-+        type: 'expense',
-+        amount: '50000',
-+        currency: 'MAD',
-+        accountId: 'a1',
-+        toAccountId: null,
-+        categoryId: 'c1',
-+        note: null,
-+        frequency: 'weekly',
-+        interval: 2,
-+        startsOn: '2026-09-01',
-+        endsOn: '2027-01-01',
-+        runCount: 2,
-+        nextRunOn: null,
-+        paused: true,
-+      },
-+    ]);
-+    await s.wipe('u1', db as never);
-+    expect(db.recurringTransaction.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1' },
-+    });
-+  });
-+});
-+
-+describe('exports of the other sections', () => {
-+  it('writes amounts as strings and dates as days', async () => {
-+    const db = {
-+      account: {
-+        findMany: vi.fn().mockResolvedValue([
-+          {
-+            id: 'a1',
-+            name: 'Cash',
-+            type: 'cash',
-+            currency: 'MAD',
-+            openingBalance: 500n,
-+            archivedAt: null,
-+          },
-+        ]),
-+        deleteMany: vi.fn(),
-+      },
-+      budget: {
-+        findMany: vi.fn().mockResolvedValue([
-+          {
-+            categoryId: null,
-+            currency: 'MAD',
-+            amount: 9_000n,
-+            startsOn: d('2026-11-01'),
-+          },
-+        ]),
-+        deleteMany: vi.fn(),
-+      },
-+      transaction: {
-+        findMany: vi.fn().mockResolvedValue([
-+          {
-+            type: 'income',
-+            amount: 1_000n,
-+            currency: 'MAD',
-+            accountId: 'a1',
-+            toAccountId: null,
-+            categoryId: 'c1',
-+            date: d('2026-11-05'),
-+            note: null,
-+          },
-+        ]),
-+        deleteMany: vi.fn(),
-+      },
-+    };
-+    expect(await new AccountsSection(reg()).export('u1', db as never)).toEqual([
-+      {
-+        id: 'a1',
-+        name: 'Cash',
-+        type: 'cash',
-+        currency: 'MAD',
-+        openingBalance: '500',
-+        archivedAt: null,
-+      },
-+    ]);
-+    expect(await new BudgetsSection(reg()).export('u1', db as never)).toEqual([
-+      {
-+        categoryId: null,
-+        currency: 'MAD',
-+        amount: '9000',
-+        startsOn: '2026-11',
-+      },
-+    ]);
-+    expect(
-+      await new TransactionsSection(reg()).export('u1', db as never),
-+    ).toEqual([
-+      {
-+        type: 'income',
-+        amount: '1000',
-+        currency: 'MAD',
-+        accountId: 'a1',
-+        toAccountId: null,
-+        categoryId: 'c1',
-+        date: '2026-11-05',
-+        note: null,
-+      },
-+    ]);
-+    for (const s of [
-+      new AccountsSection(reg()),
-+      new BudgetsSection(reg()),
-+      new TransactionsSection(reg()),
-+    ]) {
-+      await s.wipe('u1', db as never);
-+    }
-+    expect(db.account.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1' },
-+    });
-+    expect(db.budget.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1' },
-+    });
-+    expect(db.transaction.deleteMany).toHaveBeenCalledWith({
-+      where: { userId: 'u1' },
-+    });
-+  });
-+});
-diff --git a/apps/api/src/money/budgets/budgets.service.spec.ts b/apps/api/src/money/budgets/budgets.service.spec.ts
-index f586daf..cb25329 100644
---- a/apps/api/src/money/budgets/budgets.service.spec.ts
-+++ b/apps/api/src/money/budgets/budgets.service.spec.ts
-@@ -262,4 +262,19 @@ describe('BudgetsService', () => {
-       expect(budgets[0].spent).toBe('64000');
-     });
-   });
-+
-+  describe('history', () => {
-+    it('shows limit and spending only for months a limit applied', async () => {
-+      const { prisma, service } = setup();
-+      prisma.budget.findMany.mockResolvedValue([
-+        budgetRow({ startsOn: monthStart('2026-10') }),
-+      ]);
-+      prisma.transaction.groupBy.mockResolvedValue([
-+        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 25_000n } },
-+      ]);
-+      const res = await service.history('u1', { month: '2026-11', months: 3 });
-+      expect(res.months.map((m) => m.month)).toEqual(['2026-10', '2026-11']);
-+      expect(res.months[0]).toMatchObject({ currency: 'MAD', spent: '25000' });
-+    });
-+  });
- });
-diff --git a/apps/api/src/money/goals/goals.service.spec.ts b/apps/api/src/money/goals/goals.service.spec.ts
-index 576f2c4..a1afbdc 100644
---- a/apps/api/src/money/goals/goals.service.spec.ts
-+++ b/apps/api/src/money/goals/goals.service.spec.ts
-@@ -249,4 +249,25 @@ describe('GoalsService', () => {
-     await service.removeAllForUser('u1');
-     expect(order).toEqual(['contributions', 'goals']);
-   });
-+
-+  describe('contributions', () => {
-+    it('lists the history of an owned goal, newest first', async () => {
-+      const { prisma, service } = setup();
-+      prisma.goalContribution.findMany.mockResolvedValue([contribution()]);
-+      const res = await service.contributions('u1', 'g1');
-+      expect(res).toHaveLength(1);
-+      expect(prisma.goalContribution.findMany.mock.calls[0][0].where).toEqual({
-+        userId: 'u1',
-+        goalId: 'g1',
-+      });
-+    });
-+
-+    it('404s for a goal that is not the user’s', async () => {
-+      const { prisma, service } = setup();
-+      prisma.goal.findFirst.mockResolvedValue(null);
-+      await expect(service.contributions('u1', 'g1')).rejects.toBeInstanceOf(
-+        NotFoundException,
-+      );
-+    });
-+  });
- });
-diff --git a/apps/api/src/money/recurring/recurring.scheduler.spec.ts b/apps/api/src/money/recurring/recurring.scheduler.spec.ts
-new file mode 100644
-index 0000000..b3f1557
---- /dev/null
-+++ b/apps/api/src/money/recurring/recurring.scheduler.spec.ts
-@@ -0,0 +1,16 @@
-+import { RecurringScheduler } from './recurring.scheduler';
-+
-+describe('RecurringScheduler', () => {
-+  it('creates what is due once a day', async () => {
-+    const recurring = { runAllDue: vi.fn().mockResolvedValue(3) };
-+    await new RecurringScheduler(recurring as never).handleCron();
-+    expect(recurring.runAllDue).toHaveBeenCalledOnce();
-+  });
-+
-+  it('stays quiet when nothing was due', async () => {
-+    const recurring = { runAllDue: vi.fn().mockResolvedValue(0) };
-+    await expect(
-+      new RecurringScheduler(recurring as never).handleCron(),
-+    ).resolves.toBeUndefined();
-+  });
-+});
-diff --git a/apps/api/src/money/recurring/recurring.service.spec.ts b/apps/api/src/money/recurring/recurring.service.spec.ts
-index 5fcd786..4cb236c 100644
---- a/apps/api/src/money/recurring/recurring.service.spec.ts
-+++ b/apps/api/src/money/recurring/recurring.service.spec.ts
-@@ -1,4 +1,8 @@
--import { ConflictException, NotFoundException } from '@nestjs/common';
++++ b/apps/api/src/common/security.spec.ts
+@@ -0,0 +1,157 @@
 +import {
-+  BadRequestException,
-+  ConflictException,
-+  NotFoundException,
++  CanActivate,
++  ExecutionContext,
++  Controller,
++  Get,
++  Module,
++  Post,
++  UnauthorizedException,
++  type INestApplication,
 +} from '@nestjs/common';
- import { RecurringService } from './recurring.service';
- 
- const rule = (over = {}) => ({
-@@ -229,4 +233,27 @@ describe('RecurringService', () => {
-       prisma.recurringTransaction.deleteMany.mock.calls[0][0].where,
-     ).toEqual({ userId: 'u1' });
-   });
++import { APP_GUARD } from '@nestjs/core';
++import type { NestExpressApplication } from '@nestjs/platform-express';
++import { Test } from '@nestjs/testing';
++import { Throttle } from '@nestjs/throttler';
++import request from 'supertest';
++import { applySecurity } from './security';
++import { ThrottleModule, strictLimit } from './throttle.module';
++import { AllExceptionsFilter } from './all-exceptions.filter';
 +
-+  describe('list and update guards', () => {
-+    it('lists only the user’s rules, soonest first', async () => {
-+      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findMany.mockResolvedValue([rule()]);
-+      const res = await service.list('u1');
-+      expect(res.recurring).toHaveLength(1);
++@Controller()
++class DemoController {
++  @Post('api/v1/echo')
++  echo() {
++    return { ok: true };
++  }
++
++  @Post('api/v1/money/backup/restore')
++  restore() {
++    return { ok: true };
++  }
++
++  @Throttle(strictLimit(3))
++  @Post('api/v1/login')
++  login() {
++    return { ok: true };
++  }
++
++  // Like every route behind the auth guard, which rejects these requests.
++  @Throttle(strictLimit(3))
++  @Get('api/v1/private')
++  private() {
++    return { ok: true };
++  }
++}
++
++class DenyAll implements CanActivate {
++  canActivate(context: ExecutionContext): boolean {
++    const { path } = context.switchToHttp().getRequest<{ path: string }>();
++    if (path.endsWith('/private')) throw new UnauthorizedException();
++    return true;
++  }
++}
++
++// Stands in for AuthModule: a global guard that rejects the private route.
++@Module({ providers: [{ provide: APP_GUARD, useClass: DenyAll }] })
++class FakeAuthModule {}
++
++// Same import order as AppModule: throttling first.
++@Module({
++  imports: [ThrottleModule, FakeAuthModule],
++  controllers: [DemoController],
++})
++class DemoModule {}
++
++// A body of roughly this many megabytes, as JSON.
++const body = (mb: number) => ({ data: 'x'.repeat(mb * 1024 * 1024) });
++
++describe('security', () => {
++  let app: INestApplication;
++  let server: Parameters<typeof request>[0];
++
++  beforeAll(async () => {
++    const moduleRef = await Test.createTestingModule({
++      imports: [DemoModule],
++    }).compile();
++    const nest = moduleRef.createNestApplication<NestExpressApplication>({
++      bodyParser: false,
++    });
++    applySecurity(nest, { isProd: true, trustProxy: false });
++    nest.useGlobalFilters(new AllExceptionsFilter());
++    await nest.init();
++    app = nest;
++    server = nest.getHttpServer();
++  });
++
++  afterAll(async () => {
++    await app.close();
++  });
++
++  it('sets security headers and hides the framework', async () => {
++    const res = await request(server).post('/api/v1/echo').send({});
++    expect(res.headers['x-content-type-options']).toBe('nosniff');
++    expect(res.headers['x-frame-options']).toBeDefined();
++    expect(res.headers['content-security-policy']).toContain(
++      "default-src 'self'",
++    );
++    expect(res.headers['x-powered-by']).toBeUndefined();
++  });
++
++  it('rejects a body over 1 MB with a JSON 413', async () => {
++    const res = await request(server).post('/api/v1/echo').send(body(2));
++    expect(res.status).toBe(413);
++    expect(res.body).toMatchObject({
++      statusCode: 413,
++      error: 'Payload Too Large',
++      path: '/api/v1/echo',
++    });
++  });
++
++  it('allows a large body only on the backup restore route', async () => {
++    const ok = await request(server)
++      .post('/api/v1/money/backup/restore')
++      .send(body(3));
++    expect(ok.status).toBe(201);
++
++    const tooBig = await request(server)
++      .post('/api/v1/money/backup/restore')
++      .send(body(26));
++    expect(tooBig.status).toBe(413);
++  });
++
++  it('answers malformed JSON with a JSON 400', async () => {
++    const res = await request(server)
++      .post('/api/v1/echo')
++      .set('content-type', 'application/json')
++      .send('{"broken":');
++    expect(res.status).toBe(400);
++    expect(res.body).toMatchObject({ statusCode: 400, error: 'Bad Request' });
++  });
++
++  it('limits a strict route per IP and tells the client when to retry', async () => {
++    for (let i = 0; i < 3; i++) {
 +      expect(
-+        prisma.recurringTransaction.findMany.mock.calls[0][0].where,
-+      ).toEqual({
-+        userId: 'u1',
-+      });
++        (await request(server).post('/api/v1/login').send({})).status,
++      ).toBe(201);
++    }
++    const res = await request(server).post('/api/v1/login').send({});
++    expect(res.status).toBe(429);
++    expect(res.body).toMatchObject({
++      statusCode: 429,
++      error: 'Too Many Requests',
 +    });
-+
-+    it('refuses an end date before the start date', async () => {
-+      const { prisma, service } = setup();
-+      prisma.recurringTransaction.findFirst.mockResolvedValue(rule());
-+      await expect(
-+        service.update('u1', 'r1', { endsOn: '2026-08-01' }),
-+      ).rejects.toBeInstanceOf(BadRequestException);
-+      expect(prisma.recurringTransaction.updateMany).not.toHaveBeenCalled();
-+    });
++    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
++    // Other routes keep their own budget.
++    expect((await request(server).post('/api/v1/echo').send({})).status).toBe(
++      201,
++    );
 +  });
- });
-diff --git a/apps/api/src/money/transactions/transactions.service.spec.ts b/apps/api/src/money/transactions/transactions.service.spec.ts
-index 15d4186..814691b 100644
---- a/apps/api/src/money/transactions/transactions.service.spec.ts
-+++ b/apps/api/src/money/transactions/transactions.service.spec.ts
-@@ -337,4 +337,19 @@ describe('TransactionsService', () => {
-       userId: 'u1',
-     });
-   });
 +
-+  describe('spending', () => {
-+    it('sums only expenses, whatever type filter was sent, and only the user’s', async () => {
-+      const { prisma, service } = setup();
-+      prisma.transaction.groupBy.mockResolvedValue([
-+        { categoryId: 'k1', currency: 'MAD', _sum: { amount: 3_000n } },
-+        { categoryId: 'k2', currency: 'MAD', _sum: { amount: 9_000n } },
-+      ]);
-+      const res = await service.spending('u1', { type: 'income' });
-+      const where = prisma.transaction.groupBy.mock.calls[0][0].where;
-+      expect(JSON.stringify(where)).toContain('"userId":"u1"');
-+      expect(JSON.stringify(where)).toContain('"type":"expense"');
-+      expect(res.items.map((i) => i.categoryId)).toEqual(['k2', 'k1']);
-+    });
++  it('counts requests the auth guard rejects, so bad tokens cannot be tried endlessly', async () => {
++    const statuses: number[] = [];
++    for (let i = 0; i < 5; i++) {
++      statuses.push((await request(server).get('/api/v1/private')).status);
++    }
++    expect(statuses).toEqual([401, 401, 401, 429, 429]);
 +  });
- });
-diff --git a/apps/api/vitest.config.ts b/apps/api/vitest.config.ts
-index 8dc91ec..4f96c08 100644
---- a/apps/api/vitest.config.ts
-+++ b/apps/api/vitest.config.ts
-@@ -8,5 +8,13 @@ export default defineConfig({
-     globals: true,
-     root: './',
-     include: ['**/*.spec.ts'],
-+    coverage: {
-+      provider: 'v8',
-+      // Money logic: services, calculations, mappers and backup sections. Controllers and the
-+      // module only wire HTTP and DI, so they are left out.
-+      include: ['src/money/**/*.ts'],
-+      exclude: ['**/*.spec.ts', '**/*.controller.ts', '**/*.module.ts'],
-+      thresholds: { statements: 90, lines: 90, functions: 90, branches: 85 },
-+    },
-   },
- });
++});
+diff --git a/apps/api/src/common/security.ts b/apps/api/src/common/security.ts
+new file mode 100644
+index 0000000..8372cf6
+--- /dev/null
++++ b/apps/api/src/common/security.ts
+@@ -0,0 +1,78 @@
++import type { NestExpressApplication } from '@nestjs/platform-express';
++import type { ApiError } from '@lifeos/shared';
++import { json } from 'express';
++import type { NextFunction, Request, Response } from 'express';
++import helmet from 'helmet';
++
++/** Every JSON body is capped at this, unless a route below says otherwise. */
++export const DEFAULT_JSON_LIMIT = '1mb';
++/** A full backup is one request (see MAX_BACKUP_ROWS), so only this route may be large. */
++export const BACKUP_JSON_LIMIT = '25mb';
++export const BACKUP_RESTORE_PATH = '/api/v1/money/backup/restore';
++
++type BodyError = { type?: string };
++
++function jsonError(
++  req: Request,
++  res: Response,
++  statusCode: number,
++  error: string,
++  message: string,
++) {
++  const payload: ApiError = {
++    statusCode,
++    error,
++    message,
++    path: req.path,
++    timestamp: new Date().toISOString(),
++  };
++  res.status(statusCode).json(payload);
++}
++
++/**
++ * Security headers and request size limits. Call it right after creating the app, which must be
++ * created with `bodyParser: false`, so the parsers here are the only ones.
++ */
++export function applySecurity(
++  app: NestExpressApplication,
++  options: { isProd: boolean; trustProxy: boolean },
++) {
++  // Behind a reverse proxy the client IP (used by rate limiting) is in X-Forwarded-For.
++  if (options.trustProxy) app.set('trust proxy', 1);
++
++  app.use(
++    helmet({
++      // The dev-only Swagger page needs inline scripts. The API serves JSON, so production
++      // keeps helmet's strict default policy.
++      contentSecurityPolicy: options.isProd ? undefined : false,
++    }),
++  );
++
++  // The first parser to see a request wins, so the larger limit goes first and only matches
++  // the restore route.
++  app.use(BACKUP_RESTORE_PATH, json({ limit: BACKUP_JSON_LIMIT }));
++  app.use(json({ limit: DEFAULT_JSON_LIMIT }));
++
++  // Parser errors never reach Nest's exception filter, so answer in the same shape here.
++  app.use((err: BodyError, req: Request, res: Response, next: NextFunction) => {
++    if (err?.type === 'entity.too.large') {
++      return jsonError(
++        req,
++        res,
++        413,
++        'Payload Too Large',
++        'The request body is too large',
++      );
++    }
++    if (err?.type === 'entity.parse.failed') {
++      return jsonError(
++        req,
++        res,
++        400,
++        'Bad Request',
++        'The body is not valid JSON',
++      );
++    }
++    next(err);
++  });
++}
+diff --git a/apps/api/src/common/throttle.module.ts b/apps/api/src/common/throttle.module.ts
+new file mode 100644
+index 0000000..9cb37de
+--- /dev/null
++++ b/apps/api/src/common/throttle.module.ts
+@@ -0,0 +1,30 @@
++import { Module } from '@nestjs/common';
++import { APP_GUARD } from '@nestjs/core';
++import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
++
++const MINUTE_MS = 60_000;
++
++/** Per IP address, for every route that doesn't set its own limit. */
++export const DEFAULT_LIMIT_PER_MINUTE = 300;
++
++/** For routes that can be brute-forced or abused (sign-in, codes, password reset). */
++export const strictLimit = (perMinute: number) => ({
++  default: { ttl: MINUTE_MS, limit: perMinute },
++});
++
++/**
++ * Rate limiting for the whole API. List this module BEFORE the module that registers the auth
++ * guard in AppModule's imports: global guards run in registration order, and a request with a
++ * bad token must still count toward the limit.
++ */
++@Module({
++  imports: [
++    ThrottlerModule.forRoot({
++      throttlers: [
++        { name: 'default', ttl: MINUTE_MS, limit: DEFAULT_LIMIT_PER_MINUTE },
++      ],
++    }),
++  ],
++  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
++})
++export class ThrottleModule {}
+diff --git a/apps/api/src/config/env.ts b/apps/api/src/config/env.ts
+index 3e9df7a..8279620 100644
+--- a/apps/api/src/config/env.ts
++++ b/apps/api/src/config/env.ts
+@@ -6,6 +6,12 @@ export const envSchema = z.object({
+     .default('development'),
+   PORT: z.coerce.number().default(4000),
+   WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
++  // Set to true behind a reverse proxy (Vercel, nginx, a load balancer) so rate limiting sees
++  // the real client IP. Leave false when the API is reached directly.
++  TRUST_PROXY: z
++    .enum(['true', 'false'])
++    .default('false')
++    .transform((v) => v === 'true'),
+   DATABASE_URL: z.string().min(1),
+   JWT_ACCESS_SECRET: z.string().min(32),
+   JWT_REFRESH_SECRET: z.string().min(32),
+diff --git a/apps/api/src/health.controller.ts b/apps/api/src/health.controller.ts
+index 8c781ed..c9034ba 100644
+--- a/apps/api/src/health.controller.ts
++++ b/apps/api/src/health.controller.ts
+@@ -1,9 +1,11 @@
++import { SkipThrottle } from '@nestjs/throttler';
+ import { Controller, Get } from '@nestjs/common';
+ import { PrismaService } from './prisma/prisma.service';
+ import { Public } from './auth/public.decorator';
+ import { ApiTags } from '@nestjs/swagger';
  
+ @ApiTags('system')
++@SkipThrottle()
+ @Controller('health')
+ export class HealthController {
+   constructor(private readonly prisma: PrismaService) {}
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index 49c0e2f..a1ba05e 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -5,21 +5,29 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+ import cookieParser from 'cookie-parser';
+ import { AppModule } from './app.module';
+ import { AllExceptionsFilter } from './common/all-exceptions.filter';
++import { applySecurity } from './common/security';
+ import type { Env } from './config/env';
+ 
+ async function bootstrap() {
+-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
++  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
++    // Parsers and their size limits are set in applySecurity.
++    bodyParser: false,
++  });
+   const config = app.get<ConfigService<Env, true>>(ConfigService);
+   const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
+ 
+-  // Full backups are one JSON body (up to MAX_BACKUP_ROWS rows), well over the 100 kb default.
+-  app.useBodyParser('json', { limit: '25mb' });
++  applySecurity(app, {
++    isProd,
++    trustProxy: config.get('TRUST_PROXY', { infer: true }),
++  });
+   app.use(cookieParser());
+   app.setGlobalPrefix('api/v1');
+   app.useGlobalFilters(new AllExceptionsFilter());
+   app.enableCors({
++    // One exact origin, never a wildcard: the web app sends cookies.
+     origin: config.get('WEB_ORIGIN', { infer: true }),
+     credentials: true,
++    maxAge: 600,
+   });
+ 
+   // API docs: development only for now.
