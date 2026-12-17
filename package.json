@@ -14,7 +14,8 @@
     "db:logs": "docker compose logs -f db",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md,css}\"",
     "prepare": "husky",
-    "openapi:export": "curl -fsS http://localhost:4000/docs-json -o apps/api/openapi.json"
+    "openapi:export": "curl -fsS http://localhost:4000/docs-json -o apps/api/openapi.json",
+    "e2e": "pnpm --filter web e2e"
   },
   "lint-staged": {
     "*.{ts,tsx,js,json,md,css}": "prettier --write"

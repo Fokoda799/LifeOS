@@ -1,460 +1,431 @@
-diff --git a/.env.example b/.env.example
-index 1f17b38..52960da 100644
---- a/.env.example
-+++ b/.env.example
-@@ -8,6 +8,8 @@ DATABASE_URL=postgresql://lifeos:lifeos_dev_password@localhost:5431/lifeos?schem
- NODE_ENV=development
- PORT=4000
- WEB_ORIGIN=http://localhost:3000
-+# Set to true behind a reverse proxy so rate limiting sees the real client IP
-+TRUST_PROXY=false
- 
- # Auth (generate real values with: openssl rand -base64 48)
- JWT_ACCESS_SECRET=change-me-access-secret-at-least-32-chars
-diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
-index 913c37e..779f5e3 100644
---- a/apps/api/src/app.module.ts
-+++ b/apps/api/src/app.module.ts
-@@ -9,9 +9,12 @@ import { UsersModule } from './users/users.module.js';
- import { AuthModule } from './auth/auth.module.js';
- import { MoneyModule } from './money/money.module.js';
- import { ScheduleModule } from '@nestjs/schedule';
-+import { ThrottleModule } from './common/throttle.module.js';
- 
- @Module({
-   imports: [
-+    // Before AuthModule on purpose: see ThrottleModule.
-+    ThrottleModule,
-     AuthModule,
-     ConfigModule.forRoot({
-       isGlobal: true,
-diff --git a/apps/api/src/auth/auth.controller.ts b/apps/api/src/auth/auth.controller.ts
-index f17e209..0606dd0 100644
---- a/apps/api/src/auth/auth.controller.ts
-+++ b/apps/api/src/auth/auth.controller.ts
-@@ -7,6 +7,8 @@ import {
-   Req,
-   Res,
- } from '@nestjs/common';
-+import { Throttle } from '@nestjs/throttler';
-+import { strictLimit } from '../common/throttle.module';
- import { ConfigService } from '@nestjs/config';
- import {
-   ApiBearerAuth,
-@@ -101,6 +103,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(10))
-   @Post('login')
-   @HttpCode(200)
-   @ApiOperation({ summary: 'Sign in with email and password' })
-@@ -117,6 +120,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(60))
-   @Post('refresh')
-   @HttpCode(200)
-   @ApiOperation({
-@@ -165,6 +169,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(5))
-   @Post('register/start')
-   @HttpCode(202)
-   @ApiOperation({
-@@ -182,6 +187,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(10))
-   @Post('register/verify')
-   @HttpCode(200)
-   @ApiOperation({
-@@ -199,6 +205,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(10))
-   @Post('register/complete')
-   @ClientHeader()
-   @ZodBody(registerCompleteSchema)
-@@ -218,6 +225,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(5))
-   @Post('password/forgot')
-   @HttpCode(202)
-   @ApiOperation({ summary: 'Email a password reset code (always answers 202)' })
-@@ -233,6 +241,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(10))
-   @Post('password/verify')
-   @HttpCode(200)
-   @ApiOperation({
-@@ -254,6 +263,7 @@ export class AuthController {
-   }
- 
-   @Public()
-+  @Throttle(strictLimit(10))
-   @Post('password/reset')
-   @HttpCode(204)
-   @ApiOperation({ summary: 'Set a new password and sign out every session' })
-diff --git a/apps/api/src/common/security.spec.ts b/apps/api/src/common/security.spec.ts
+diff --git a/.github/workflows/e2e.yml b/.github/workflows/e2e.yml
 new file mode 100644
-index 0000000..fb11e84
+index 0000000..7c7c059
 --- /dev/null
-+++ b/apps/api/src/common/security.spec.ts
-@@ -0,0 +1,157 @@
-+import {
-+  CanActivate,
-+  ExecutionContext,
-+  Controller,
-+  Get,
-+  Module,
-+  Post,
-+  UnauthorizedException,
-+  type INestApplication,
-+} from '@nestjs/common';
-+import { APP_GUARD } from '@nestjs/core';
-+import type { NestExpressApplication } from '@nestjs/platform-express';
-+import { Test } from '@nestjs/testing';
-+import { Throttle } from '@nestjs/throttler';
-+import request from 'supertest';
-+import { applySecurity } from './security';
-+import { ThrottleModule, strictLimit } from './throttle.module';
-+import { AllExceptionsFilter } from './all-exceptions.filter';
++++ b/.github/workflows/e2e.yml
+@@ -0,0 +1,55 @@
++name: E2E
 +
-+@Controller()
-+class DemoController {
-+  @Post('api/v1/echo')
-+  echo() {
-+    return { ok: true };
-+  }
++# Manual for now. Switch to `pull_request` once the suite has proven stable.
++on:
++  workflow_dispatch:
 +
-+  @Post('api/v1/money/backup/restore')
-+  restore() {
-+    return { ok: true };
-+  }
++jobs:
++  e2e:
++    runs-on: ubuntu-latest
++    timeout-minutes: 20
++    services:
++      postgres:
++        image: postgres:16-alpine
++        env:
++          POSTGRES_USER: lifeos
++          POSTGRES_PASSWORD: lifeos
++          POSTGRES_DB: lifeos
++        ports: ["5432:5432"]
++        options: >-
++          --health-cmd "pg_isready -U lifeos" --health-interval 5s --health-timeout 5s --health-retries 10
++      mailpit:
++        image: axllent/mailpit
++        ports: ["1025:1025", "8025:8025"]
++    env:
++      DATABASE_URL: postgresql://lifeos:lifeos@localhost:5432/lifeos
++      JWT_ACCESS_SECRET: e2e-access-secret-at-least-32-characters
++      JWT_REFRESH_SECRET: e2e-refresh-secret-at-least-32-characters
++      NEXT_PUBLIC_API_URL: http://localhost:4000
++      MAIL_HOST: localhost
++      MAIL_PORT: "1025"
++    steps:
++      - uses: actions/checkout@v4
++      - uses: pnpm/action-setup@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 24
++          cache: pnpm
++      - run: pnpm install --frozen-lockfile
++      - run: pnpm --filter @lifeos/shared build
++      - run: pnpm --filter api db:generate
++      - run: pnpm --filter api exec prisma migrate deploy
++      - run: pnpm --filter web exec playwright install --with-deps chromium
++      - name: Start the stack
++        run: |
++          pnpm dev > dev.log 2>&1 &
++          npx wait-on http://localhost:4000/api/v1/health http://localhost:3000 --timeout 180000
++      - run: pnpm e2e
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: playwright-report
++          path: |
++            apps/web/playwright-report
++            apps/web/test-results
++            dev.log
+diff --git a/.gitignore b/.gitignore
+index 8280826..a490867 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -18,3 +18,8 @@ apps/api/.windsurf
+ apps/api/skills-lock.json
+ .envrc
+ *.tsbuildinfo
 +
-+  @Throttle(strictLimit(3))
-+  @Post('api/v1/login')
-+  login() {
-+    return { ok: true };
-+  }
++# Playwright
++apps/web/e2e/.auth/
++apps/web/test-results/
++apps/web/playwright-report/
+diff --git a/apps/web/e2e/README.md b/apps/web/e2e/README.md
+new file mode 100644
+index 0000000..1ddad3e
+--- /dev/null
++++ b/apps/web/e2e/README.md
+@@ -0,0 +1,23 @@
++# End-to-end tests
 +
-+  // Like every route behind the auth guard, which rejects these requests.
-+  @Throttle(strictLimit(3))
-+  @Get('api/v1/private')
-+  private() {
-+    return { ok: true };
-+  }
-+}
++Playwright drives the real web app and API in Chromium.
 +
-+class DenyAll implements CanActivate {
-+  canActivate(context: ExecutionContext): boolean {
-+    const { path } = context.switchToHttp().getRequest<{ path: string }>();
-+    if (path.endsWith('/private')) throw new UnauthorizedException();
-+    return true;
-+  }
-+}
++## Run
 +
-+// Stands in for AuthModule: a global guard that rejects the private route.
-+@Module({ providers: [{ provide: APP_GUARD, useClass: DenyAll }] })
-+class FakeAuthModule {}
++```bash
++pnpm db:up                      # Postgres + Mailpit
++pnpm --filter api prisma migrate deploy
++pnpm dev                        # web :3000 and api :4000 (leave it running)
++pnpm --filter web exec playwright install chromium   # once
++pnpm e2e
++```
 +
-+// Same import order as AppModule: throttling first.
-+@Module({
-+  imports: [ThrottleModule, FakeAuthModule],
-+  controllers: [DemoController],
-+})
-+class DemoModule {}
++Useful: `pnpm e2e --ui`, `pnpm e2e --headed`, `pnpm e2e --debug`.
 +
-+// A body of roughly this many megabytes, as JSON.
-+const body = (mb: number) => ({ data: 'x'.repeat(mb * 1024 * 1024) });
++## How it works
 +
-+describe('security', () => {
-+  let app: INestApplication;
-+  let server: Parameters<typeof request>[0];
++- `auth.setup.ts` registers one user through the UI (the 6-digit code is read from the Mailpit API on :8025), adds the Money tool and saves the session to `e2e/.auth/` (git-ignored).
++- `money.spec.ts` reuses that session. `auth.spec.ts` runs signed out.
++- The API rate-limits sign-up to 5 per minute, so a run registers only two users.
++- Every run creates new `*@lifeos.test` users in the dev database. Delete them from Settings, or reset the DB with `docker compose down -v`.
++- Override URLs with `E2E_BASE_URL` and `E2E_MAILPIT_URL`.
+diff --git a/apps/web/e2e/auth.setup.ts b/apps/web/e2e/auth.setup.ts
+new file mode 100644
+index 0000000..88a6cd1
+--- /dev/null
++++ b/apps/web/e2e/auth.setup.ts
+@@ -0,0 +1,23 @@
++import { expect, test as setup } from "@playwright/test";
++import { mkdirSync, writeFileSync } from "node:fs";
++import { AUTH_FILE, USER_FILE, registerUser, uniqueEmail } from "./helpers";
 +
-+  beforeAll(async () => {
-+    const moduleRef = await Test.createTestingModule({
-+      imports: [DemoModule],
-+    }).compile();
-+    const nest = moduleRef.createNestApplication<NestExpressApplication>({
-+      bodyParser: false,
-+    });
-+    applySecurity(nest, { isProd: true, trustProxy: false });
-+    nest.useGlobalFilters(new AllExceptionsFilter());
-+    await nest.init();
-+    app = nest;
-+    server = nest.getHttpServer();
++setup("register a user, add Money, save the session", async ({ page }) => {
++  const email = uniqueEmail("main");
++  await registerUser(page, email);
++
++  // A new account has no tools; Money has to be added before /money works.
++  await page.goto("/en/tools");
++  await page
++    .locator('article[data-tool="money"]')
++    .getByRole("button", { name: "Add", exact: true })
++    .click();
++  await expect(page.getByText("added to your tools")).toBeVisible();
++
++  await page.goto("/en/money");
++  await expect(page).toHaveURL(/\/money/);
++
++  mkdirSync("e2e/.auth", { recursive: true });
++  await page.context().storageState({ path: AUTH_FILE });
++  writeFileSync(USER_FILE, email);
++});
+diff --git a/apps/web/e2e/auth.spec.ts b/apps/web/e2e/auth.spec.ts
+new file mode 100644
+index 0000000..fd8d24c
+--- /dev/null
++++ b/apps/web/e2e/auth.spec.ts
+@@ -0,0 +1,59 @@
++import { readFileSync } from "node:fs";
++import { expect, test } from "@playwright/test";
++import { PASSWORD, USER_FILE, readCode, registerUser, signOut, uniqueEmail } from "./helpers";
++
++test.describe("authentication", () => {
++  test("signed-out visitors are sent to the login page", async ({ page }) => {
++    await page.goto("/en/money");
++    await expect(page).toHaveURL(/\/login/);
 +  });
 +
-+  afterAll(async () => {
-+    await app.close();
++  test("a wrong password shows an error and keeps you on the login page", async ({ page }) => {
++    const email = readFileSync(USER_FILE, "utf8");
++    await page.goto("/en/login");
++    await page.getByLabel("Email").fill(email);
++    await page.getByLabel("Password").fill("definitely-not-it");
++    await page.getByRole("button", { name: "Sign in" }).click();
++
++    await expect(page.getByRole("alert")).toContainText("Wrong email or password.");
++    await expect(page).toHaveURL(/\/login/);
 +  });
 +
-+  it('sets security headers and hides the framework', async () => {
-+    const res = await request(server).post('/api/v1/echo').send({});
-+    expect(res.headers['x-content-type-options']).toBe('nosniff');
-+    expect(res.headers['x-frame-options']).toBeDefined();
-+    expect(res.headers['content-security-policy']).toContain(
-+      "default-src 'self'",
-+    );
-+    expect(res.headers['x-powered-by']).toBeUndefined();
-+  });
-+
-+  it('rejects a body over 1 MB with a JSON 413', async () => {
-+    const res = await request(server).post('/api/v1/echo').send(body(2));
-+    expect(res.status).toBe(413);
-+    expect(res.body).toMatchObject({
-+      statusCode: 413,
-+      error: 'Payload Too Large',
-+      path: '/api/v1/echo',
-+    });
-+  });
-+
-+  it('allows a large body only on the backup restore route', async () => {
-+    const ok = await request(server)
-+      .post('/api/v1/money/backup/restore')
-+      .send(body(3));
-+    expect(ok.status).toBe(201);
-+
-+    const tooBig = await request(server)
-+      .post('/api/v1/money/backup/restore')
-+      .send(body(26));
-+    expect(tooBig.status).toBe(413);
-+  });
-+
-+  it('answers malformed JSON with a JSON 400', async () => {
-+    const res = await request(server)
-+      .post('/api/v1/echo')
-+      .set('content-type', 'application/json')
-+      .send('{"broken":');
-+    expect(res.status).toBe(400);
-+    expect(res.body).toMatchObject({ statusCode: 400, error: 'Bad Request' });
-+  });
-+
-+  it('limits a strict route per IP and tells the client when to retry', async () => {
-+    for (let i = 0; i < 3; i++) {
-+      expect(
-+        (await request(server).post('/api/v1/login').send({})).status,
-+      ).toBe(201);
++  test("the registered user can sign in, sign out and sign in again", async ({ page }) => {
++    const email = readFileSync(USER_FILE, "utf8");
++    for (let round = 0; round < 2; round++) {
++      await page.goto("/en/login");
++      await page.getByLabel("Email").fill(email);
++      await page.getByLabel("Password").fill(PASSWORD);
++      await page.getByRole("button", { name: "Sign in" }).click();
++      await page.waitForURL(/\/dashboard/);
++      await signOut(page);
 +    }
-+    const res = await request(server).post('/api/v1/login').send({});
-+    expect(res.status).toBe(429);
-+    expect(res.body).toMatchObject({
-+      statusCode: 429,
-+      error: 'Too Many Requests',
-+    });
-+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
-+    // Other routes keep their own budget.
-+    expect((await request(server).post('/api/v1/echo').send({})).status).toBe(
-+      201,
-+    );
 +  });
 +
-+  it('counts requests the auth guard rejects, so bad tokens cannot be tried endlessly', async () => {
-+    const statuses: number[] = [];
-+    for (let i = 0; i < 5; i++) {
-+      statuses.push((await request(server).get('/api/v1/private')).status);
-+    }
-+    expect(statuses).toEqual([401, 401, 401, 429, 429]);
++  test("a forgotten password can be reset with the emailed code", async ({ page }) => {
++    // Uses its own user so the shared one keeps its password.
++    const email = uniqueEmail("reset");
++    await registerUser(page, email);
++    await signOut(page);
++
++    await page.goto("/en/forgot-password");
++    await page.getByLabel("Email").fill(email);
++    await page.getByRole("button", { name: "Continue" }).click();
++
++    await page.waitForURL(/\/forgot-password\/verify/);
++    await page.getByLabel("Verification code").fill(await readCode(email));
++
++    await page.waitForURL(/\/forgot-password\/reset/);
++    const fresh = "New-E2e-Passw0rd!";
++    await page.getByLabel("Password").fill(fresh);
++    await page.getByRole("button", { name: "Reset password" }).click();
++    await expect(page.getByText("Password updated.")).toBeVisible();
++
++    await page.goto("/en/login");
++    await page.getByLabel("Email").fill(email);
++    await page.getByLabel("Password").fill(fresh);
++    await page.getByRole("button", { name: "Sign in" }).click();
++    await page.waitForURL(/\/dashboard/);
 +  });
 +});
-diff --git a/apps/api/src/common/security.ts b/apps/api/src/common/security.ts
+diff --git a/apps/web/e2e/helpers.ts b/apps/web/e2e/helpers.ts
 new file mode 100644
-index 0000000..8372cf6
+index 0000000..0a920dd
 --- /dev/null
-+++ b/apps/api/src/common/security.ts
-@@ -0,0 +1,78 @@
-+import type { NestExpressApplication } from '@nestjs/platform-express';
-+import type { ApiError } from '@lifeos/shared';
-+import { json } from 'express';
-+import type { NextFunction, Request, Response } from 'express';
-+import helmet from 'helmet';
++++ b/apps/web/e2e/helpers.ts
+@@ -0,0 +1,68 @@
++import { expect, type Page } from "@playwright/test";
 +
-+/** Every JSON body is capped at this, unless a route below says otherwise. */
-+export const DEFAULT_JSON_LIMIT = '1mb';
-+/** A full backup is one request (see MAX_BACKUP_ROWS), so only this route may be large. */
-+export const BACKUP_JSON_LIMIT = '25mb';
-+export const BACKUP_RESTORE_PATH = '/api/v1/money/backup/restore';
++const MAILPIT = process.env.E2E_MAILPIT_URL ?? "http://localhost:8025";
 +
-+type BodyError = { type?: string };
++export const AUTH_FILE = "e2e/.auth/user.json";
++export const USER_FILE = "e2e/.auth/user-email.txt";
 +
-+function jsonError(
-+  req: Request,
-+  res: Response,
-+  statusCode: number,
-+  error: string,
-+  message: string,
-+) {
-+  const payload: ApiError = {
-+    statusCode,
-+    error,
-+    message,
-+    path: req.path,
-+    timestamp: new Date().toISOString(),
-+  };
-+  res.status(statusCode).json(payload);
++/** The password every E2E user gets. Long enough for the API's rules. */
++export const PASSWORD = "E2e-Passw0rd!";
++
++export function uniqueEmail(prefix = "e2e"): string {
++  return `${prefix}+${Date.now()}-${Math.floor(Math.random() * 1e6)}@lifeos.test`;
 +}
 +
-+/**
-+ * Security headers and request size limits. Call it right after creating the app, which must be
-+ * created with `bodyParser: false`, so the parsers here are the only ones.
-+ */
-+export function applySecurity(
-+  app: NestExpressApplication,
-+  options: { isProd: boolean; trustProxy: boolean },
++type MailpitMessage = { ID: string };
++
++/** Poll Mailpit until a message for `email` arrives and return its 6-digit code. */
++export async function readCode(email: string): Promise<string> {
++  let code: string | undefined;
++  await expect
++    .poll(
++      async () => {
++        const search = await fetch(
++          `${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`,
++        );
++        if (!search.ok) return undefined;
++        const { messages } = (await search.json()) as { messages?: MailpitMessage[] };
++        const latest = messages?.[0];
++        if (!latest) return undefined;
++        const detail = await fetch(`${MAILPIT}/api/v1/message/${latest.ID}`);
++        if (!detail.ok) return undefined;
++        const { Text } = (await detail.json()) as { Text?: string };
++        code = Text?.match(/\b(\d{6})\b/)?.[1];
++        return code;
++      },
++      { message: `no verification email for ${email} in Mailpit`, timeout: 20_000 },
++    )
++    .toBeTruthy();
++  return code as string;
++}
++
++/** Register through the UI (email, emailed code, password) and land on the dashboard. */
++export async function registerUser(page: Page, email: string, password = PASSWORD) {
++  await page.goto("/en/register");
++  await page.getByLabel("Email").fill(email);
++  await page.getByRole("button", { name: "Continue" }).click();
++
++  await page.waitForURL(/\/register\/verify/);
++  await page.getByLabel("Verification code").fill(await readCode(email));
++
++  await page.waitForURL(/\/register\/complete/);
++  await page.getByLabel("Password").fill(password);
++  await page.getByRole("button", { name: "Create account" }).click();
++
++  await page.waitForURL(/\/dashboard/);
++}
++
++export async function signOut(page: Page) {
++  await page.getByRole("button", { name: "Account menu" }).first().click();
++  await page.getByRole("menuitem", { name: "Sign out" }).click();
++  await page.waitForURL(/\/login/);
++}
++
++/** Pick an option in an OptionSelect (Radix select) by its visible label. */
++export async function choose(page: Page, trigger: string, option: string) {
++  await page.getByLabel(trigger, { exact: true }).click();
++  await page.getByRole("option", { name: option }).click();
++}
+diff --git a/apps/web/e2e/money.spec.ts b/apps/web/e2e/money.spec.ts
+new file mode 100644
+index 0000000..b28c76c
+--- /dev/null
++++ b/apps/web/e2e/money.spec.ts
+@@ -0,0 +1,93 @@
++import { readFileSync } from "node:fs";
++import { expect, test, type Page } from "@playwright/test";
++
++const ACCOUNT = `E2E Wallet ${Date.now()}`;
++
++async function addTransaction(
++  page: Page,
++  type: "Income" | "Expense",
++  amount: string,
++  note: string,
 +) {
-+  // Behind a reverse proxy the client IP (used by rate limiting) is in X-Forwarded-For.
-+  if (options.trustProxy) app.set('trust proxy', 1);
++  await page.goto("/en/money/transactions");
++  await page.getByRole("button", { name: "New transaction" }).first().click();
++  const dialog = page.getByRole("dialog");
++  await dialog.getByText(type, { exact: true }).click();
++  await dialog.getByLabel("Amount").fill(amount);
++  // The first category tile is enough; the test is about the money, not the category.
++  await dialog.getByRole("button", { pressed: false }).first().click();
++  await dialog.getByLabel("Note").fill(note);
++  await dialog.getByRole("button", { name: "Add transaction" }).click();
++  await expect(page.getByText("Transaction added.")).toBeVisible();
++}
 +
-+  app.use(
-+    helmet({
-+      // The dev-only Swagger page needs inline scripts. The API serves JSON, so production
-+      // keeps helmet's strict default policy.
-+      contentSecurityPolicy: options.isProd ? undefined : false,
-+    }),
-+  );
-+
-+  // The first parser to see a request wins, so the larger limit goes first and only matches
-+  // the restore route.
-+  app.use(BACKUP_RESTORE_PATH, json({ limit: BACKUP_JSON_LIMIT }));
-+  app.use(json({ limit: DEFAULT_JSON_LIMIT }));
-+
-+  // Parser errors never reach Nest's exception filter, so answer in the same shape here.
-+  app.use((err: BodyError, req: Request, res: Response, next: NextFunction) => {
-+    if (err?.type === 'entity.too.large') {
-+      return jsonError(
-+        req,
-+        res,
-+        413,
-+        'Payload Too Large',
-+        'The request body is too large',
-+      );
-+    }
-+    if (err?.type === 'entity.parse.failed') {
-+      return jsonError(
-+        req,
-+        res,
-+        400,
-+        'Bad Request',
-+        'The body is not valid JSON',
-+      );
-+    }
-+    next(err);
++test.describe.serial("money core flow", () => {
++  test("the Money tool is available to the signed-in user", async ({ page }) => {
++    await page.goto("/en/money");
++    await expect(page).toHaveURL(/\/money/);
 +  });
-+}
-diff --git a/apps/api/src/common/throttle.module.ts b/apps/api/src/common/throttle.module.ts
-new file mode 100644
-index 0000000..9cb37de
---- /dev/null
-+++ b/apps/api/src/common/throttle.module.ts
-@@ -0,0 +1,30 @@
-+import { Module } from '@nestjs/common';
-+import { APP_GUARD } from '@nestjs/core';
-+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 +
-+const MINUTE_MS = 60_000;
++  test("create an account with an opening balance", async ({ page }) => {
++    await page.goto("/en/money/accounts");
++    await page.getByRole("button", { name: "New account" }).first().click();
 +
-+/** Per IP address, for every route that doesn't set its own limit. */
-+export const DEFAULT_LIMIT_PER_MINUTE = 300;
++    const dialog = page.getByRole("dialog");
++    await dialog.getByLabel("Name").fill(ACCOUNT);
++    await dialog.getByLabel("Opening balance").fill("1000");
++    await dialog.getByRole("button", { name: "Create account" }).click();
 +
-+/** For routes that can be brute-forced or abused (sign-in, codes, password reset). */
-+export const strictLimit = (perMinute: number) => ({
-+  default: { ttl: MINUTE_MS, limit: perMinute },
++    await expect(page.getByText("Account created.")).toBeVisible();
++    const card = page.locator("article, li, div").filter({ hasText: ACCOUNT }).last();
++    await expect(card).toContainText(/1,000\.00/);
++  });
++
++  test("an expense and an income move the balance", async ({ page }) => {
++    await addTransaction(page, "Expense", "250.50", "e2e groceries");
++    await addTransaction(page, "Income", "100", "e2e refund");
++
++    await page.goto("/en/money/accounts");
++    // 1000 - 250.50 + 100 = 849.50
++    await expect(page.getByText(ACCOUNT).first()).toBeVisible();
++    await expect(page.getByText(/849\.50/).first()).toBeVisible();
++  });
++
++  test("transactions are listed and searchable", async ({ page }) => {
++    await page.goto("/en/money/transactions");
++    await expect(page.getByText("e2e groceries")).toBeVisible();
++    await expect(page.getByText("e2e refund")).toBeVisible();
++
++    await page.getByPlaceholder("Search notes").fill("groceries");
++    await expect(page.getByText("e2e groceries")).toBeVisible();
++    await expect(page.getByText("e2e refund")).toBeHidden();
++  });
++
++  test("the dashboard and reports pages load without errors", async ({ page }) => {
++    const errors: string[] = [];
++    page.on("pageerror", (e) => errors.push(e.message));
++    for (const path of [
++      "money",
++      "money/budgets",
++      "money/goals",
++      "money/reports",
++      "money/recurring",
++    ]) {
++      await page.goto(`/en/${path}`);
++      await expect(page.locator("main")).toBeVisible();
++    }
++    expect(errors).toEqual([]);
++  });
++
++  test("a backup downloads as JSON and contains the account", async ({ page }) => {
++    await page.goto("/en/money/backup");
++    const [download] = await Promise.all([
++      page.waitForEvent("download"),
++      page.getByRole("button", { name: "Download backup" }).click(),
++    ]);
++    expect(download.suggestedFilename()).toMatch(/^lifeos-money-backup-.*\.json$/);
++
++    const path = await download.path();
++    const body = readFileSync(path, "utf8");
++    expect(body).toContain(ACCOUNT);
++    expect(body).toContain("e2e groceries");
++  });
 +});
+diff --git a/apps/web/playwright.config.ts b/apps/web/playwright.config.ts
+new file mode 100644
+index 0000000..10a0a37
+--- /dev/null
++++ b/apps/web/playwright.config.ts
+@@ -0,0 +1,41 @@
++import { defineConfig, devices } from "@playwright/test";
++
++const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 +
 +/**
-+ * Rate limiting for the whole API. List this module BEFORE the module that registers the auth
-+ * guard in AppModule's imports: global guards run in registration order, and a request with a
-+ * bad token must still count toward the limit.
++ * End-to-end tests. They drive the real web app and API, so the stack must be
++ * running first: `pnpm db:up` (Postgres + Mailpit), migrations applied, then
++ * `pnpm dev`. Verification codes are read back from Mailpit.
++ *
++ * The API rate-limits sign-up (5 per minute), so a single `setup` project
++ * registers one user and every other spec reuses its saved session.
 + */
-+@Module({
-+  imports: [
-+    ThrottlerModule.forRoot({
-+      throttlers: [
-+        { name: 'default', ttl: MINUTE_MS, limit: DEFAULT_LIMIT_PER_MINUTE },
-+      ],
-+    }),
++export default defineConfig({
++  testDir: "./e2e",
++  fullyParallel: false,
++  workers: 1,
++  retries: process.env.CI ? 1 : 0,
++  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
++  use: {
++    baseURL,
++    locale: "en-US",
++    trace: "retain-on-failure",
++    screenshot: "only-on-failure",
++  },
++  projects: [
++    { name: "setup", testMatch: /auth\.setup\.ts/ },
++    {
++      name: "chromium",
++      testMatch: /.*\.spec\.ts/,
++      testIgnore: /auth\.spec\.ts/,
++      use: { ...devices["Desktop Chrome"], storageState: "e2e/.auth/user.json" },
++      dependencies: ["setup"],
++    },
++    {
++      name: "chromium-anonymous",
++      testMatch: /auth\.spec\.ts/,
++      use: { ...devices["Desktop Chrome"] },
++      dependencies: ["setup"],
++    },
 +  ],
-+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
-+})
-+export class ThrottleModule {}
-diff --git a/apps/api/src/config/env.ts b/apps/api/src/config/env.ts
-index 3e9df7a..8279620 100644
---- a/apps/api/src/config/env.ts
-+++ b/apps/api/src/config/env.ts
-@@ -6,6 +6,12 @@ export const envSchema = z.object({
-     .default('development'),
-   PORT: z.coerce.number().default(4000),
-   WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
-+  // Set to true behind a reverse proxy (Vercel, nginx, a load balancer) so rate limiting sees
-+  // the real client IP. Leave false when the API is reached directly.
-+  TRUST_PROXY: z
-+    .enum(['true', 'false'])
-+    .default('false')
-+    .transform((v) => v === 'true'),
-   DATABASE_URL: z.string().min(1),
-   JWT_ACCESS_SECRET: z.string().min(32),
-   JWT_REFRESH_SECRET: z.string().min(32),
-diff --git a/apps/api/src/health.controller.ts b/apps/api/src/health.controller.ts
-index 8c781ed..c9034ba 100644
---- a/apps/api/src/health.controller.ts
-+++ b/apps/api/src/health.controller.ts
-@@ -1,9 +1,11 @@
-+import { SkipThrottle } from '@nestjs/throttler';
- import { Controller, Get } from '@nestjs/common';
- import { PrismaService } from './prisma/prisma.service';
- import { Public } from './auth/public.decorator';
- import { ApiTags } from '@nestjs/swagger';
- 
- @ApiTags('system')
-+@SkipThrottle()
- @Controller('health')
- export class HealthController {
-   constructor(private readonly prisma: PrismaService) {}
-diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
-index 49c0e2f..a1ba05e 100644
---- a/apps/api/src/main.ts
-+++ b/apps/api/src/main.ts
-@@ -5,21 +5,29 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
- import cookieParser from 'cookie-parser';
- import { AppModule } from './app.module';
- import { AllExceptionsFilter } from './common/all-exceptions.filter';
-+import { applySecurity } from './common/security';
- import type { Env } from './config/env';
- 
- async function bootstrap() {
--  const app = await NestFactory.create<NestExpressApplication>(AppModule);
-+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-+    // Parsers and their size limits are set in applySecurity.
-+    bodyParser: false,
-+  });
-   const config = app.get<ConfigService<Env, true>>(ConfigService);
-   const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
- 
--  // Full backups are one JSON body (up to MAX_BACKUP_ROWS rows), well over the 100 kb default.
--  app.useBodyParser('json', { limit: '25mb' });
-+  applySecurity(app, {
-+    isProd,
-+    trustProxy: config.get('TRUST_PROXY', { infer: true }),
-+  });
-   app.use(cookieParser());
-   app.setGlobalPrefix('api/v1');
-   app.useGlobalFilters(new AllExceptionsFilter());
-   app.enableCors({
-+    // One exact origin, never a wildcard: the web app sends cookies.
-     origin: config.get('WEB_ORIGIN', { infer: true }),
-     credentials: true,
-+    maxAge: 600,
-   });
- 
-   // API docs: development only for now.
++});
+diff --git a/package.json b/package.json
+index 14e0595..f6831d9 100644
+--- a/package.json
++++ b/package.json
+@@ -14,7 +14,8 @@
+     "db:logs": "docker compose logs -f db",
+     "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md,css}\"",
+     "prepare": "husky",
+-    "openapi:export": "curl -fsS http://localhost:4000/docs-json -o apps/api/openapi.json"
++    "openapi:export": "curl -fsS http://localhost:4000/docs-json -o apps/api/openapi.json",
++    "e2e": "pnpm --filter web e2e"
+   },
+   "lint-staged": {
+     "*.{ts,tsx,js,json,md,css}": "prettier --write"
