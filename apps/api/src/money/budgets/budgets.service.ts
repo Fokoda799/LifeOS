@@ -9,6 +9,7 @@ import type {
   BudgetHistory,
   BudgetHistoryQuery,
   BudgetsResponse,
+  Converter,
   SetBudgetInput,
 } from '@lifeos/shared';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -59,11 +60,15 @@ export class BudgetsService {
     const list = Array.from({ length: months }, (_, i) =>
       addMonths(month, i - (months - 1)),
     );
+    // One lookup of the rates for all the months, not one per month.
+    const converter = rows.length
+      ? await this.rates.converter(userId)
+      : undefined;
     const perMonth = await Promise.all(
       list.map(async (m) => {
         const effective = effectiveRows(rows, monthStart(m));
         if (effective.length === 0) return [];
-        const spent = await this.spentIn(userId, m);
+        const spent = await this.spentIn(userId, m, converter);
         return monthTotals(m, withProgress(effective, spent));
       }),
     );
@@ -182,7 +187,11 @@ export class BudgetsService {
   }
 
   /** Expenses in one month, per category and currency. */
-  private async spentIn(userId: string, month: string): Promise<SpentRow[]> {
+  private async spentIn(
+    userId: string,
+    month: string,
+    rates?: Converter,
+  ): Promise<SpentRow[]> {
     const groups = await this.prisma.transaction.groupBy({
       by: ['categoryId', 'currency'],
       where: {
@@ -204,7 +213,7 @@ export class BudgetsService {
       }),
     );
     // Spending in other currencies also counts toward limits in the main currency, at your rates.
-    const converter = await this.rates.converter(userId);
+    const converter = rates ?? (await this.rates.converter(userId));
     const converted: SpentRow[] = [];
     for (const r of rows) {
       if (r.currency === converter.base) continue;

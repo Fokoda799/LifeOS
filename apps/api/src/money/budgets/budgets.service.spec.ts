@@ -276,5 +276,21 @@ describe('BudgetsService', () => {
       expect(res.months.map((m) => m.month)).toEqual(['2026-10', '2026-11']);
       expect(res.months[0]).toMatchObject({ currency: 'MAD', spent: '25000' });
     });
+
+    it('looks the rates up once for the whole history, not once per month', async () => {
+      const { prisma, rates, service } = setup();
+      prisma.budget.findMany.mockResolvedValue([
+        budgetRow({ startsOn: monthStart('2026-01') }),
+      ]);
+      await service.history('u1', { month: '2026-11', months: 6 });
+      expect(prisma.transaction.groupBy).toHaveBeenCalledTimes(6);
+      expect(rates.converter).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips the rates lookup when no budget exists', async () => {
+      const { rates, service } = setup();
+      await service.history('u1', { month: '2026-11', months: 6 });
+      expect(rates.converter).not.toHaveBeenCalled();
+    });
   });
 });
