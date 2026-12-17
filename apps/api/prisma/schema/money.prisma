@@ -91,6 +91,7 @@ model Transaction {
   @@index([accountId])
   @@index([toAccountId])
   @@index([categoryId])
+  @@index([note(ops: raw("gin_trgm_ops"))], type: Gin)
   @@map("transactions")
 }
 
