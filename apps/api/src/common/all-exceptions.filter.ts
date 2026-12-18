@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { ApiError } from '@lifeos/shared';
+import { reportError } from './sentry';
 
 const STATUS_TEXT: Record<number, string> = {
   400: 'Bad Request',
@@ -54,6 +55,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
       this.logger.error(
         exception instanceof Error ? exception.stack : String(exception),
       );
+    }
+
+    // Every 5xx is our fault, so it also goes to Sentry (a no-op unless SENTRY_DSN is set).
+    // 4xx are the caller's mistakes and stay out of it.
+    if (statusCode >= 500) {
+      if (exception instanceof HttpException) {
+        this.logger.error(`${req.method} ${req.path} failed: ${message}`);
+      }
+      reportError(exception, { route: `${req.method} ${req.path}` });
     }
 
     const payload: ApiError = {

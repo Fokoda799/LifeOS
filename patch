@@ -1,431 +1,1095 @@
-diff --git a/.github/workflows/e2e.yml b/.github/workflows/e2e.yml
+diff --git a/.env.example b/.env.example
+index 52960da..6a6f3e5 100644
+--- a/.env.example
++++ b/.env.example
+@@ -20,4 +20,12 @@ REFRESH_TTL_DAYS=30
+ CODE_HMAC_SECRET=
+ MAIL_HOST=localhost
+ MAIL_PORT=1025
+-MAIL_FROM="LifeOS <no-reply@lifeos.local>"
+\ No newline at end of file
++MAIL_FROM="LifeOS <no-reply@lifeos.local>"
++# Logging: LOG_LEVEL is fatal|error|warn|log|debug|verbose. LOG_FORMAT is json|pretty
++# (default: json in production, pretty otherwise).
++LOG_LEVEL=log
++# LOG_FORMAT=pretty
++
++# Error tracking (optional). Leave empty to disable. Create a Node project in Sentry for the DSN.
++SENTRY_DSN=
++# SENTRY_RELEASE=
+diff --git a/AGENTS.md b/AGENTS.md
+index ae3d187..2c94d84 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -65,6 +65,13 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
+ - Cleanup of a tool's data goes through its ToolDataPurger. There is no database cascade for tool tables.
+ - Code is grouped by feature (money/accounts, money/categories). A new tool is a folder with its own module and purger, plus a schema file.
+ 
++## Logging and error tracking
++
++- API logs go through Nest's `Logger` (never `console.log`). `LOG_FORMAT=json` (the production default) writes one JSON object per line; `pretty` is for a terminal. `LOG_LEVEL` picks the lowest level shown. Lines written while handling a request carry its `requestId` (also returned in the `X-Request-Id` response header) and `userId`, via `common/request-context.ts`.
++- **Never log secrets or personal data**: passwords, tokens, verification codes, cookies, request bodies, notes, amounts. Log ids and counts. The per-request line logs only method, route pattern, status and duration.
++- Sentry is optional and off without a DSN (`SENTRY_DSN` for the API, `NEXT_PUBLIC_SENTRY_DSN` for the web). It reports errors only (no tracing, no session replay). Every 5xx and failed background job goes through `reportError` (`common/sentry.ts`); 4xx never do. `scrubEvent` strips bodies, cookies, query strings and auth headers on both sides. Source map upload needs `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` in the deploy environment only.
++- In `@sentry/nextjs` v11, `withSentryConfig` is imported from `@sentry/nextjs/config`.
++
+ ## Money rules (non-negotiable)
+ 
+ - Store amounts as integer minor units (`BigInt` in Prisma), never floats. Amounts are positive; the transaction type (INCOME, EXPENSE, TRANSFER) gives the sign.
+diff --git a/apps/api/src/common/all-exceptions.filter.spec.ts b/apps/api/src/common/all-exceptions.filter.spec.ts
 new file mode 100644
-index 0000000..7c7c059
+index 0000000..5199500
 --- /dev/null
-+++ b/.github/workflows/e2e.yml
-@@ -0,0 +1,55 @@
-+name: E2E
++++ b/apps/api/src/common/all-exceptions.filter.spec.ts
+@@ -0,0 +1,57 @@
++import {
++  BadRequestException,
++  HttpException,
++  InternalServerErrorException,
++} from '@nestjs/common';
++import type { ArgumentsHost } from '@nestjs/common';
++import { beforeEach, describe, expect, it, vi } from 'vitest';
 +
-+# Manual for now. Switch to `pull_request` once the suite has proven stable.
-+on:
-+  workflow_dispatch:
++import { AllExceptionsFilter } from './all-exceptions.filter';
 +
-+jobs:
-+  e2e:
-+    runs-on: ubuntu-latest
-+    timeout-minutes: 20
-+    services:
-+      postgres:
-+        image: postgres:16-alpine
-+        env:
-+          POSTGRES_USER: lifeos
-+          POSTGRES_PASSWORD: lifeos
-+          POSTGRES_DB: lifeos
-+        ports: ["5432:5432"]
-+        options: >-
-+          --health-cmd "pg_isready -U lifeos" --health-interval 5s --health-timeout 5s --health-retries 10
-+      mailpit:
-+        image: axllent/mailpit
-+        ports: ["1025:1025", "8025:8025"]
-+    env:
-+      DATABASE_URL: postgresql://lifeos:lifeos@localhost:5432/lifeos
-+      JWT_ACCESS_SECRET: e2e-access-secret-at-least-32-characters
-+      JWT_REFRESH_SECRET: e2e-refresh-secret-at-least-32-characters
-+      NEXT_PUBLIC_API_URL: http://localhost:4000
-+      MAIL_HOST: localhost
-+      MAIL_PORT: "1025"
-+    steps:
-+      - uses: actions/checkout@v4
-+      - uses: pnpm/action-setup@v4
-+      - uses: actions/setup-node@v4
-+        with:
-+          node-version: 24
-+          cache: pnpm
-+      - run: pnpm install --frozen-lockfile
-+      - run: pnpm --filter @lifeos/shared build
-+      - run: pnpm --filter api db:generate
-+      - run: pnpm --filter api exec prisma migrate deploy
-+      - run: pnpm --filter web exec playwright install --with-deps chromium
-+      - name: Start the stack
-+        run: |
-+          pnpm dev > dev.log 2>&1 &
-+          npx wait-on http://localhost:4000/api/v1/health http://localhost:3000 --timeout 180000
-+      - run: pnpm e2e
-+      - uses: actions/upload-artifact@v4
-+        if: always()
-+        with:
-+          name: playwright-report
-+          path: |
-+            apps/web/playwright-report
-+            apps/web/test-results
-+            dev.log
-diff --git a/.gitignore b/.gitignore
-index 8280826..a490867 100644
---- a/.gitignore
-+++ b/.gitignore
-@@ -18,3 +18,8 @@ apps/api/.windsurf
- apps/api/skills-lock.json
- .envrc
- *.tsbuildinfo
++const { reportError } = vi.hoisted(() => ({ reportError: vi.fn() }));
++vi.mock('./sentry', () => ({ reportError }));
 +
-+# Playwright
-+apps/web/e2e/.auth/
-+apps/web/test-results/
-+apps/web/playwright-report/
-diff --git a/apps/web/e2e/README.md b/apps/web/e2e/README.md
-new file mode 100644
-index 0000000..1ddad3e
---- /dev/null
-+++ b/apps/web/e2e/README.md
-@@ -0,0 +1,23 @@
-+# End-to-end tests
-+
-+Playwright drives the real web app and API in Chromium.
-+
-+## Run
-+
-+```bash
-+pnpm db:up                      # Postgres + Mailpit
-+pnpm --filter api prisma migrate deploy
-+pnpm dev                        # web :3000 and api :4000 (leave it running)
-+pnpm --filter web exec playwright install chromium   # once
-+pnpm e2e
-+```
-+
-+Useful: `pnpm e2e --ui`, `pnpm e2e --headed`, `pnpm e2e --debug`.
-+
-+## How it works
-+
-+- `auth.setup.ts` registers one user through the UI (the 6-digit code is read from the Mailpit API on :8025), adds the Money tool and saves the session to `e2e/.auth/` (git-ignored).
-+- `money.spec.ts` reuses that session. `auth.spec.ts` runs signed out.
-+- The API rate-limits sign-up to 5 per minute, so a run registers only two users.
-+- Every run creates new `*@lifeos.test` users in the dev database. Delete them from Settings, or reset the DB with `docker compose down -v`.
-+- Override URLs with `E2E_BASE_URL` and `E2E_MAILPIT_URL`.
-diff --git a/apps/web/e2e/auth.setup.ts b/apps/web/e2e/auth.setup.ts
-new file mode 100644
-index 0000000..88a6cd1
---- /dev/null
-+++ b/apps/web/e2e/auth.setup.ts
-@@ -0,0 +1,23 @@
-+import { expect, test as setup } from "@playwright/test";
-+import { mkdirSync, writeFileSync } from "node:fs";
-+import { AUTH_FILE, USER_FILE, registerUser, uniqueEmail } from "./helpers";
-+
-+setup("register a user, add Money, save the session", async ({ page }) => {
-+  const email = uniqueEmail("main");
-+  await registerUser(page, email);
-+
-+  // A new account has no tools; Money has to be added before /money works.
-+  await page.goto("/en/tools");
-+  await page
-+    .locator('article[data-tool="money"]')
-+    .getByRole("button", { name: "Add", exact: true })
-+    .click();
-+  await expect(page.getByText("added to your tools")).toBeVisible();
-+
-+  await page.goto("/en/money");
-+  await expect(page).toHaveURL(/\/money/);
-+
-+  mkdirSync("e2e/.auth", { recursive: true });
-+  await page.context().storageState({ path: AUTH_FILE });
-+  writeFileSync(USER_FILE, email);
-+});
-diff --git a/apps/web/e2e/auth.spec.ts b/apps/web/e2e/auth.spec.ts
-new file mode 100644
-index 0000000..fd8d24c
---- /dev/null
-+++ b/apps/web/e2e/auth.spec.ts
-@@ -0,0 +1,59 @@
-+import { readFileSync } from "node:fs";
-+import { expect, test } from "@playwright/test";
-+import { PASSWORD, USER_FILE, readCode, registerUser, signOut, uniqueEmail } from "./helpers";
-+
-+test.describe("authentication", () => {
-+  test("signed-out visitors are sent to the login page", async ({ page }) => {
-+    await page.goto("/en/money");
-+    await expect(page).toHaveURL(/\/login/);
-+  });
-+
-+  test("a wrong password shows an error and keeps you on the login page", async ({ page }) => {
-+    const email = readFileSync(USER_FILE, "utf8");
-+    await page.goto("/en/login");
-+    await page.getByLabel("Email").fill(email);
-+    await page.getByLabel("Password").fill("definitely-not-it");
-+    await page.getByRole("button", { name: "Sign in" }).click();
-+
-+    await expect(page.getByRole("alert")).toContainText("Wrong email or password.");
-+    await expect(page).toHaveURL(/\/login/);
-+  });
-+
-+  test("the registered user can sign in, sign out and sign in again", async ({ page }) => {
-+    const email = readFileSync(USER_FILE, "utf8");
-+    for (let round = 0; round < 2; round++) {
-+      await page.goto("/en/login");
-+      await page.getByLabel("Email").fill(email);
-+      await page.getByLabel("Password").fill(PASSWORD);
-+      await page.getByRole("button", { name: "Sign in" }).click();
-+      await page.waitForURL(/\/dashboard/);
-+      await signOut(page);
-+    }
-+  });
-+
-+  test("a forgotten password can be reset with the emailed code", async ({ page }) => {
-+    // Uses its own user so the shared one keeps its password.
-+    const email = uniqueEmail("reset");
-+    await registerUser(page, email);
-+    await signOut(page);
-+
-+    await page.goto("/en/forgot-password");
-+    await page.getByLabel("Email").fill(email);
-+    await page.getByRole("button", { name: "Continue" }).click();
-+
-+    await page.waitForURL(/\/forgot-password\/verify/);
-+    await page.getByLabel("Verification code").fill(await readCode(email));
-+
-+    await page.waitForURL(/\/forgot-password\/reset/);
-+    const fresh = "New-E2e-Passw0rd!";
-+    await page.getByLabel("Password").fill(fresh);
-+    await page.getByRole("button", { name: "Reset password" }).click();
-+    await expect(page.getByText("Password updated.")).toBeVisible();
-+
-+    await page.goto("/en/login");
-+    await page.getByLabel("Email").fill(email);
-+    await page.getByLabel("Password").fill(fresh);
-+    await page.getByRole("button", { name: "Sign in" }).click();
-+    await page.waitForURL(/\/dashboard/);
-+  });
-+});
-diff --git a/apps/web/e2e/helpers.ts b/apps/web/e2e/helpers.ts
-new file mode 100644
-index 0000000..0a920dd
---- /dev/null
-+++ b/apps/web/e2e/helpers.ts
-@@ -0,0 +1,68 @@
-+import { expect, type Page } from "@playwright/test";
-+
-+const MAILPIT = process.env.E2E_MAILPIT_URL ?? "http://localhost:8025";
-+
-+export const AUTH_FILE = "e2e/.auth/user.json";
-+export const USER_FILE = "e2e/.auth/user-email.txt";
-+
-+/** The password every E2E user gets. Long enough for the API's rules. */
-+export const PASSWORD = "E2e-Passw0rd!";
-+
-+export function uniqueEmail(prefix = "e2e"): string {
-+  return `${prefix}+${Date.now()}-${Math.floor(Math.random() * 1e6)}@lifeos.test`;
++function host() {
++  const json = vi.fn();
++  const res = { status: vi.fn().mockReturnValue({ json }) };
++  const req = { method: 'GET', path: '/api/v1/x' };
++  const argumentsHost = {
++    switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
++  } as unknown as ArgumentsHost;
++  return { argumentsHost, res, json };
 +}
 +
-+type MailpitMessage = { ID: string };
++describe('AllExceptionsFilter and Sentry', () => {
++  beforeEach(() => reportError.mockClear());
 +
-+/** Poll Mailpit until a message for `email` arrives and return its 6-digit code. */
-+export async function readCode(email: string): Promise<string> {
-+  let code: string | undefined;
-+  await expect
-+    .poll(
-+      async () => {
-+        const search = await fetch(
-+          `${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`,
-+        );
-+        if (!search.ok) return undefined;
-+        const { messages } = (await search.json()) as { messages?: MailpitMessage[] };
-+        const latest = messages?.[0];
-+        if (!latest) return undefined;
-+        const detail = await fetch(`${MAILPIT}/api/v1/message/${latest.ID}`);
-+        if (!detail.ok) return undefined;
-+        const { Text } = (await detail.json()) as { Text?: string };
-+        code = Text?.match(/\b(\d{6})\b/)?.[1];
-+        return code;
++  it('reports an unexpected error and hides its details from the client', () => {
++    const { argumentsHost, res, json } = host();
++    const error = new Error('db password is hunter2');
++    new AllExceptionsFilter().catch(error, argumentsHost);
++    expect(reportError).toHaveBeenCalledWith(error, { route: 'GET /api/v1/x' });
++    expect(res.status).toHaveBeenCalledWith(500);
++    expect(JSON.stringify(json.mock.calls[0][0])).not.toContain('hunter2');
++  });
++
++  it('reports a 5xx HttpException too', () => {
++    const { argumentsHost } = host();
++    new AllExceptionsFilter().catch(
++      new InternalServerErrorException('x'),
++      argumentsHost,
++    );
++    expect(reportError).toHaveBeenCalledTimes(1);
++  });
++
++  it('does not report the caller’s mistakes (4xx)', () => {
++    const { argumentsHost } = host();
++    new AllExceptionsFilter().catch(
++      new BadRequestException('bad'),
++      argumentsHost,
++    );
++    new AllExceptionsFilter().catch(
++      new HttpException('slow down', 429),
++      argumentsHost,
++    );
++    expect(reportError).not.toHaveBeenCalled();
++  });
++});
+diff --git a/apps/api/src/common/all-exceptions.filter.ts b/apps/api/src/common/all-exceptions.filter.ts
+index 61f8e84..2f96fed 100644
+--- a/apps/api/src/common/all-exceptions.filter.ts
++++ b/apps/api/src/common/all-exceptions.filter.ts
+@@ -8,6 +8,7 @@ import {
+ } from '@nestjs/common';
+ import type { Request, Response } from 'express';
+ import type { ApiError } from '@lifeos/shared';
++import { reportError } from './sentry';
+ 
+ const STATUS_TEXT: Record<number, string> = {
+   400: 'Bad Request',
+@@ -56,6 +57,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
+       );
+     }
+ 
++    // Every 5xx is our fault, so it also goes to Sentry (a no-op unless SENTRY_DSN is set).
++    // 4xx are the caller's mistakes and stay out of it.
++    if (statusCode >= 500) {
++      if (exception instanceof HttpException) {
++        this.logger.error(`${req.method} ${req.path} failed: ${message}`);
++      }
++      reportError(exception, { route: `${req.method} ${req.path}` });
++    }
++
+     const payload: ApiError = {
+       statusCode,
+       error: error ?? STATUS_TEXT[statusCode] ?? 'Error',
+diff --git a/apps/api/src/common/logger.spec.ts b/apps/api/src/common/logger.spec.ts
+new file mode 100644
+index 0000000..a83e316
+--- /dev/null
++++ b/apps/api/src/common/logger.spec.ts
+@@ -0,0 +1,90 @@
++import { describe, expect, it } from 'vitest';
++import { JsonLogger, levelsUpTo } from './logger';
++import { requestContext } from './request-context';
++
++function setup(level: Parameters<typeof levelsUpTo>[0] = 'log') {
++  const lines: Record<string, unknown>[] = [];
++  const logger = new JsonLogger(
++    level,
++    (line) => lines.push(JSON.parse(line)),
++    () => new Date('2026-12-17T10:00:00.000Z'),
++  );
++  return { logger, lines };
++}
++
++describe('levelsUpTo', () => {
++  it('keeps every level at or above the chosen one', () => {
++    expect(levelsUpTo('warn')).toEqual(['fatal', 'error', 'warn']);
++    expect(levelsUpTo('verbose')).toHaveLength(6);
++  });
++});
++
++describe('JsonLogger', () => {
++  it('writes one JSON object per line with level, time, context and message', () => {
++    const { logger, lines } = setup();
++    logger.log('Created 3 rules', 'RecurringScheduler');
++    expect(lines).toEqual([
++      {
++        level: 'log',
++        time: '2026-12-17T10:00:00.000Z',
++        context: 'RecurringScheduler',
++        msg: 'Created 3 rules',
 +      },
-+      { message: `no verification email for ${email} in Mailpit`, timeout: 20_000 },
-+    )
-+    .toBeTruthy();
-+  return code as string;
-+}
-+
-+/** Register through the UI (email, emailed code, password) and land on the dashboard. */
-+export async function registerUser(page: Page, email: string, password = PASSWORD) {
-+  await page.goto("/en/register");
-+  await page.getByLabel("Email").fill(email);
-+  await page.getByRole("button", { name: "Continue" }).click();
-+
-+  await page.waitForURL(/\/register\/verify/);
-+  await page.getByLabel("Verification code").fill(await readCode(email));
-+
-+  await page.waitForURL(/\/register\/complete/);
-+  await page.getByLabel("Password").fill(password);
-+  await page.getByRole("button", { name: "Create account" }).click();
-+
-+  await page.waitForURL(/\/dashboard/);
-+}
-+
-+export async function signOut(page: Page) {
-+  await page.getByRole("button", { name: "Account menu" }).first().click();
-+  await page.getByRole("menuitem", { name: "Sign out" }).click();
-+  await page.waitForURL(/\/login/);
-+}
-+
-+/** Pick an option in an OptionSelect (Radix select) by its visible label. */
-+export async function choose(page: Page, trigger: string, option: string) {
-+  await page.getByLabel(trigger, { exact: true }).click();
-+  await page.getByRole("option", { name: option }).click();
-+}
-diff --git a/apps/web/e2e/money.spec.ts b/apps/web/e2e/money.spec.ts
-new file mode 100644
-index 0000000..b28c76c
---- /dev/null
-+++ b/apps/web/e2e/money.spec.ts
-@@ -0,0 +1,93 @@
-+import { readFileSync } from "node:fs";
-+import { expect, test, type Page } from "@playwright/test";
-+
-+const ACCOUNT = `E2E Wallet ${Date.now()}`;
-+
-+async function addTransaction(
-+  page: Page,
-+  type: "Income" | "Expense",
-+  amount: string,
-+  note: string,
-+) {
-+  await page.goto("/en/money/transactions");
-+  await page.getByRole("button", { name: "New transaction" }).first().click();
-+  const dialog = page.getByRole("dialog");
-+  await dialog.getByText(type, { exact: true }).click();
-+  await dialog.getByLabel("Amount").fill(amount);
-+  // The first category tile is enough; the test is about the money, not the category.
-+  await dialog.getByRole("button", { pressed: false }).first().click();
-+  await dialog.getByLabel("Note").fill(note);
-+  await dialog.getByRole("button", { name: "Add transaction" }).click();
-+  await expect(page.getByText("Transaction added.")).toBeVisible();
-+}
-+
-+test.describe.serial("money core flow", () => {
-+  test("the Money tool is available to the signed-in user", async ({ page }) => {
-+    await page.goto("/en/money");
-+    await expect(page).toHaveURL(/\/money/);
-+  });
-+
-+  test("create an account with an opening balance", async ({ page }) => {
-+    await page.goto("/en/money/accounts");
-+    await page.getByRole("button", { name: "New account" }).first().click();
-+
-+    const dialog = page.getByRole("dialog");
-+    await dialog.getByLabel("Name").fill(ACCOUNT);
-+    await dialog.getByLabel("Opening balance").fill("1000");
-+    await dialog.getByRole("button", { name: "Create account" }).click();
-+
-+    await expect(page.getByText("Account created.")).toBeVisible();
-+    const card = page.locator("article, li, div").filter({ hasText: ACCOUNT }).last();
-+    await expect(card).toContainText(/1,000\.00/);
-+  });
-+
-+  test("an expense and an income move the balance", async ({ page }) => {
-+    await addTransaction(page, "Expense", "250.50", "e2e groceries");
-+    await addTransaction(page, "Income", "100", "e2e refund");
-+
-+    await page.goto("/en/money/accounts");
-+    // 1000 - 250.50 + 100 = 849.50
-+    await expect(page.getByText(ACCOUNT).first()).toBeVisible();
-+    await expect(page.getByText(/849\.50/).first()).toBeVisible();
-+  });
-+
-+  test("transactions are listed and searchable", async ({ page }) => {
-+    await page.goto("/en/money/transactions");
-+    await expect(page.getByText("e2e groceries")).toBeVisible();
-+    await expect(page.getByText("e2e refund")).toBeVisible();
-+
-+    await page.getByPlaceholder("Search notes").fill("groceries");
-+    await expect(page.getByText("e2e groceries")).toBeVisible();
-+    await expect(page.getByText("e2e refund")).toBeHidden();
-+  });
-+
-+  test("the dashboard and reports pages load without errors", async ({ page }) => {
-+    const errors: string[] = [];
-+    page.on("pageerror", (e) => errors.push(e.message));
-+    for (const path of [
-+      "money",
-+      "money/budgets",
-+      "money/goals",
-+      "money/reports",
-+      "money/recurring",
-+    ]) {
-+      await page.goto(`/en/${path}`);
-+      await expect(page.locator("main")).toBeVisible();
-+    }
-+    expect(errors).toEqual([]);
-+  });
-+
-+  test("a backup downloads as JSON and contains the account", async ({ page }) => {
-+    await page.goto("/en/money/backup");
-+    const [download] = await Promise.all([
-+      page.waitForEvent("download"),
-+      page.getByRole("button", { name: "Download backup" }).click(),
 +    ]);
-+    expect(download.suggestedFilename()).toMatch(/^lifeos-money-backup-.*\.json$/);
++  });
 +
-+    const path = await download.path();
-+    const body = readFileSync(path, "utf8");
-+    expect(body).toContain(ACCOUNT);
-+    expect(body).toContain("e2e groceries");
++  it('hides levels below the configured one', () => {
++    const { logger, lines } = setup('warn');
++    logger.log('quiet');
++    logger.debug('quiet');
++    logger.warn('loud');
++    logger.error('louder');
++    expect(lines.map((l) => l.level)).toEqual(['warn', 'error']);
++  });
++
++  it('puts the stack of an error in its own field', () => {
++    const { logger, lines } = setup();
++    logger.error('Something broke', 'Error: x\n    at here', 'Ctx');
++    expect(lines[0]).toMatchObject({
++      msg: 'Something broke',
++      stack: 'Error: x\n    at here',
++      context: 'Ctx',
++    });
++  });
++
++  it('accepts an Error object and keeps its stack', () => {
++    const { logger, lines } = setup();
++    const error = new Error('boom');
++    logger.error('Rule failed', error, 'Ctx');
++    expect(lines[0]).toMatchObject({ msg: 'Rule failed', stack: error.stack });
++    expect(logger).toBeDefined();
++  });
++
++  it('spreads an object message into fields', () => {
++    const { logger, lines } = setup();
++    logger.log({ msg: 'request', status: 200 }, 'HTTP');
++    expect(lines[0]).toMatchObject({
++      msg: 'request',
++      status: 200,
++      context: 'HTTP',
++    });
++  });
++
++  it('adds the request id and user id while a request is handled', () => {
++    const { logger, lines } = setup();
++    requestContext.run({ requestId: 'req-12345678', userId: 'u1' }, () =>
++      logger.log('inside'),
++    );
++    logger.log('outside');
++    expect(lines[0]).toMatchObject({ requestId: 'req-12345678', userId: 'u1' });
++    expect(lines[1]).not.toHaveProperty('requestId');
++  });
++
++  it('does not let a logged field overwrite the level or the request id', () => {
++    const { logger, lines } = setup();
++    requestContext.run({ requestId: 'real-id-1234' }, () =>
++      logger.log({ msg: 'x', level: 'fatal', requestId: 'forged' }),
++    );
++    expect(lines[0]).toMatchObject({ level: 'log', requestId: 'real-id-1234' });
 +  });
 +});
-diff --git a/apps/web/playwright.config.ts b/apps/web/playwright.config.ts
+diff --git a/apps/api/src/common/logger.ts b/apps/api/src/common/logger.ts
 new file mode 100644
-index 0000000..10a0a37
+index 0000000..274be12
 --- /dev/null
-+++ b/apps/web/playwright.config.ts
-@@ -0,0 +1,41 @@
-+import { defineConfig, devices } from "@playwright/test";
++++ b/apps/api/src/common/logger.ts
+@@ -0,0 +1,104 @@
++import { ConsoleLogger } from '@nestjs/common';
++import type { LogLevel, LoggerService } from '@nestjs/common';
++import { requestContext } from './request-context';
 +
-+const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
++export const LOG_LEVELS = [
++  'fatal',
++  'error',
++  'warn',
++  'log',
++  'debug',
++  'verbose',
++] as const satisfies readonly LogLevel[];
++export type AppLogLevel = (typeof LOG_LEVELS)[number];
++export type LogFormat = 'json' | 'pretty';
++
++/** Nest's own order: a level shows everything at or before it in LOG_LEVELS. */
++export function levelsUpTo(level: AppLogLevel): LogLevel[] {
++  return LOG_LEVELS.slice(0, LOG_LEVELS.indexOf(level) + 1);
++}
 +
 +/**
-+ * End-to-end tests. They drive the real web app and API, so the stack must be
-+ * running first: `pnpm db:up` (Postgres + Mailpit), migrations applied, then
-+ * `pnpm dev`. Verification codes are read back from Mailpit.
-+ *
-+ * The API rate-limits sign-up (5 per minute), so a single `setup` project
-+ * registers one user and every other spec reuses its saved session.
++ * One JSON object per line on stdout, ready for any log collector. Lines written while a
++ * request is handled carry its requestId (and userId once known), so one request can be traced
++ * through every service it touched. Never pass secrets, passwords or tokens to a logger.
 + */
-+export default defineConfig({
-+  testDir: "./e2e",
-+  fullyParallel: false,
-+  workers: 1,
-+  retries: process.env.CI ? 1 : 0,
-+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
-+  use: {
-+    baseURL,
-+    locale: "en-US",
-+    trace: "retain-on-failure",
-+    screenshot: "only-on-failure",
-+  },
-+  projects: [
-+    { name: "setup", testMatch: /auth\.setup\.ts/ },
++export class JsonLogger implements LoggerService {
++  private readonly enabled: ReadonlySet<LogLevel>;
++
++  constructor(
++    level: AppLogLevel,
++    private readonly write: (line: string) => void = (line) =>
++      process.stdout.write(`${line}\n`),
++    private readonly now: () => Date = () => new Date(),
++  ) {
++    this.enabled = new Set(levelsUpTo(level));
++  }
++
++  log(message: unknown, ...params: unknown[]) {
++    this.print('log', message, params);
++  }
++  error(message: unknown, ...params: unknown[]) {
++    this.print('error', message, params);
++  }
++  warn(message: unknown, ...params: unknown[]) {
++    this.print('warn', message, params);
++  }
++  debug(message: unknown, ...params: unknown[]) {
++    this.print('debug', message, params);
++  }
++  verbose(message: unknown, ...params: unknown[]) {
++    this.print('verbose', message, params);
++  }
++  fatal(message: unknown, ...params: unknown[]) {
++    this.print('fatal', message, params);
++  }
++
++  private print(level: LogLevel, message: unknown, params: unknown[]) {
++    if (!this.enabled.has(level)) return;
++
++    // Nest appends the context last, and for errors a stack just before it.
++    const rest = [...params];
++    const context = typeof rest.at(-1) === 'string' ? rest.pop() : undefined;
++    const last = rest.at(-1);
++    let stack: string | undefined;
++    if (last instanceof Error) {
++      stack = last.stack;
++      rest.pop();
++    } else if (
++      (level === 'error' || level === 'fatal') &&
++      typeof last === 'string'
++    ) {
++      stack = last;
++      rest.pop();
++    }
++
++    const store = requestContext.getStore();
++    const base: Record<string, unknown> = {
++      level,
++      time: this.now().toISOString(),
++      ...(context !== undefined && { context }),
++      ...(store && { requestId: store.requestId, userId: store.userId }),
++    };
++
++    let body: Record<string, unknown>;
++    if (message instanceof Error) {
++      body = { msg: message.message, stack: stack ?? message.stack };
++    } else if (message !== null && typeof message === 'object') {
++      body = { ...(message as Record<string, unknown>) };
++    } else {
++      body = { msg: String(message), ...(stack && { stack }) };
++    }
++    // Plain fields can't overwrite the ones above.
++    this.write(JSON.stringify({ ...body, ...base }));
++  }
++}
++
++export function createLogger(options: {
++  level: AppLogLevel;
++  format: LogFormat;
++}): LoggerService {
++  return options.format === 'json'
++    ? new JsonLogger(options.level)
++    : new ConsoleLogger({ logLevels: levelsUpTo(options.level) });
++}
+diff --git a/apps/api/src/common/request-context.ts b/apps/api/src/common/request-context.ts
+new file mode 100644
+index 0000000..248e8b4
+--- /dev/null
++++ b/apps/api/src/common/request-context.ts
+@@ -0,0 +1,10 @@
++import { AsyncLocalStorage } from 'node:async_hooks';
++
++/** What every log line written while handling a request should carry. */
++export type RequestContext = {
++  requestId: string;
++  /** Filled in by the auth guard, so it is read lazily. */
++  readonly userId?: string;
++};
++
++export const requestContext = new AsyncLocalStorage<RequestContext>();
+diff --git a/apps/api/src/common/request-logging.spec.ts b/apps/api/src/common/request-logging.spec.ts
+new file mode 100644
+index 0000000..40d9a23
+--- /dev/null
++++ b/apps/api/src/common/request-logging.spec.ts
+@@ -0,0 +1,112 @@
++import { EventEmitter } from 'node:events';
++import type { LoggerService } from '@nestjs/common';
++import type { NextFunction, Request, Response } from 'express';
++import { describe, expect, it, vi } from 'vitest';
++import { requestContext } from './request-context';
++import { requestLogging } from './request-logging';
++
++function run(
++  options: { json: boolean },
++  req: Record<string, unknown>,
++  status = 200,
++) {
++  const logger = {
++    log: vi.fn(),
++    warn: vi.fn(),
++    error: vi.fn(),
++  } as unknown as LoggerService &
++    Record<'log' | 'warn' | 'error', ReturnType<typeof vi.fn>>;
++  const res = Object.assign(new EventEmitter(), {
++    statusCode: status,
++    setHeader: vi.fn(),
++  }) as unknown as Response & { setHeader: ReturnType<typeof vi.fn> };
++  let seen: string | undefined;
++  const next: NextFunction = () => {
++    seen = requestContext.getStore()?.requestId;
++  };
++  requestLogging(logger, options)(
 +    {
-+      name: "chromium",
-+      testMatch: /.*\.spec\.ts/,
-+      testIgnore: /auth\.spec\.ts/,
-+      use: { ...devices["Desktop Chrome"], storageState: "e2e/.auth/user.json" },
-+      dependencies: ["setup"],
-+    },
-+    {
-+      name: "chromium-anonymous",
-+      testMatch: /auth\.spec\.ts/,
-+      use: { ...devices["Desktop Chrome"] },
-+      dependencies: ["setup"],
-+    },
-+  ],
++      method: 'GET',
++      path: '/api/v1/x',
++      header: () => undefined,
++      ...req,
++    } as unknown as Request,
++    res,
++    next,
++  );
++  res.emit('finish');
++  return { logger, res, seen };
++}
++
++describe('requestLogging', () => {
++  it('creates a request id, sends it back and exposes it downstream', () => {
++    const { res, seen } = run({ json: true }, {});
++    const id = res.setHeader.mock.calls[0][1] as string;
++    expect(res.setHeader).toHaveBeenCalledWith('x-request-id', id);
++    expect(id).toMatch(/^[0-9a-f-]{36}$/);
++    expect(seen).toBe(id);
++  });
++
++  it('keeps a sane id from the caller and replaces a bad one', () => {
++    const good = run({ json: true }, { header: () => 'trace-abc12345' });
++    expect(good.res.setHeader).toHaveBeenCalledWith(
++      'x-request-id',
++      'trace-abc12345',
++    );
++    const bad = run({ json: true }, { header: () => 'x y\n<script>' });
++    expect(bad.res.setHeader.mock.calls[0][1]).not.toContain('script');
++  });
++
++  it('logs method, route pattern, status and duration, never the query', () => {
++    const { logger } = run(
++      { json: true },
++      {
++        method: 'POST',
++        path: '/api/v1/money/accounts/abc',
++        route: { path: '/api/v1/money/accounts/:id' },
++        originalUrl: '/api/v1/money/accounts/abc?token=secret',
++      },
++      201,
++    );
++    const [line, context] = logger.log.mock.calls[0];
++    expect(context).toBe('HTTP');
++    expect(line).toMatchObject({
++      msg: 'request',
++      method: 'POST',
++      route: '/api/v1/money/accounts/:id',
++      status: 201,
++    });
++    expect(typeof line.durationMs).toBe('number');
++    expect(JSON.stringify(line)).not.toContain('secret');
++  });
++
++  it('uses warn for 4xx, error for 5xx and a plain sentence when not json', () => {
++    expect(run({ json: true }, {}, 404).logger.warn).toHaveBeenCalled();
++    expect(run({ json: true }, {}, 500).logger.error).toHaveBeenCalled();
++    const { logger } = run({ json: false }, { method: 'GET', path: '/a' }, 200);
++    expect(logger.log.mock.calls[0][0]).toMatch(/^GET \/a 200 [\d.]+ms$/);
++  });
++
++  it('stays quiet for the health probe', () => {
++    const { logger } = run({ json: true }, { path: '/api/v1/health' });
++    expect(logger.log).not.toHaveBeenCalled();
++  });
++
++  it('reads the user id lazily, after the auth guard has run', () => {
++    const req = { path: '/p', header: () => undefined } as Partial<Request> & {
++      user?: { id: string };
++    };
++    const logger = { log: vi.fn() } as unknown as LoggerService;
++    const res = Object.assign(new EventEmitter(), {
++      statusCode: 200,
++      setHeader: vi.fn(),
++    });
++    let store: { userId?: string } | undefined;
++    requestLogging(logger, { json: true })(req as Request, res as never, () => {
++      store = requestContext.getStore();
++    });
++    expect(store?.userId).toBeUndefined();
++    req.user = { id: 'u9' };
++    expect(store?.userId).toBe('u9');
++  });
 +});
-diff --git a/package.json b/package.json
-index 14e0595..f6831d9 100644
---- a/package.json
-+++ b/package.json
-@@ -14,7 +14,8 @@
-     "db:logs": "docker compose logs -f db",
-     "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md,css}\"",
-     "prepare": "husky",
--    "openapi:export": "curl -fsS http://localhost:4000/docs-json -o apps/api/openapi.json"
-+    "openapi:export": "curl -fsS http://localhost:4000/docs-json -o apps/api/openapi.json",
-+    "e2e": "pnpm --filter web e2e"
+diff --git a/apps/api/src/common/request-logging.ts b/apps/api/src/common/request-logging.ts
+new file mode 100644
+index 0000000..7563da7
+--- /dev/null
++++ b/apps/api/src/common/request-logging.ts
+@@ -0,0 +1,57 @@
++import { randomUUID } from 'node:crypto';
++import type { LoggerService } from '@nestjs/common';
++import type { NextFunction, Request, Response } from 'express';
++import { requestContext } from './request-context';
++
++export const REQUEST_ID_HEADER = 'x-request-id';
++const VALID_ID = /^[\w.-]{8,64}$/;
++/** Probes run every few seconds and would drown out the real traffic. */
++const QUIET_PATHS = new Set(['/api/v1/health']);
++
++type WithUser = Request & { user?: { id?: string } };
++
++/**
++ * Gives every request an id (the caller's X-Request-Id when it looks sane, else a new one),
++ * echoes it in the response, keeps it available to every log line, and logs one line per
++ * request when it finishes: method, route, status and duration. It never logs bodies, query
++ * strings, cookies or headers.
++ */
++export function requestLogging(
++  logger: LoggerService,
++  options: { json: boolean },
++) {
++  return (req: Request, res: Response, next: NextFunction) => {
++    const incoming = req.header(REQUEST_ID_HEADER);
++    const requestId =
++      incoming && VALID_ID.test(incoming) ? incoming : randomUUID();
++    res.setHeader(REQUEST_ID_HEADER, requestId);
++    const start = process.hrtime.bigint();
++
++    res.on('finish', () => {
++      if (QUIET_PATHS.has(req.path)) return;
++      const durationMs =
++        Math.round(Number(process.hrtime.bigint() - start) / 1e4) / 100;
++      const status = res.statusCode;
++      // The route pattern ("/accounts/:id") keeps ids out of the logs and the cardinality low.
++      const route = req.route?.path ?? req.path;
++      const level = status >= 500 ? 'error' : status >= 400 ? 'warn' : 'log';
++      const line = options.json
++        ? { msg: 'request', method: req.method, route, status, durationMs }
++        : `${req.method} ${route} ${status} ${durationMs}ms`;
++      requestContext.run(context(req, requestId), () =>
++        logger[level](line, 'HTTP'),
++      );
++    });
++
++    requestContext.run(context(req, requestId), next);
++  };
++}
++
++function context(req: WithUser, requestId: string) {
++  return {
++    requestId,
++    get userId() {
++      return req.user?.id;
++    },
++  };
++}
+diff --git a/apps/api/src/common/sentry.spec.ts b/apps/api/src/common/sentry.spec.ts
+new file mode 100644
+index 0000000..fe505b7
+--- /dev/null
++++ b/apps/api/src/common/sentry.spec.ts
+@@ -0,0 +1,79 @@
++import type { Event } from '@sentry/node';
++import { describe, expect, it, vi } from 'vitest';
++
++import { initSentry, reportError, scrubEvent } from './sentry';
++import { requestContext } from './request-context';
++
++const { init, captureException, setTag, setUser } = vi.hoisted(() => ({
++  init: vi.fn(),
++  captureException: vi.fn(),
++  setTag: vi.fn(),
++  setUser: vi.fn(),
++}));
++vi.mock('@sentry/node', () => ({
++  init,
++  captureException,
++  withScope: (fn: (scope: unknown) => void) => fn({ setTag, setUser }),
++}));
++
++describe('initSentry', () => {
++  it('does nothing without a DSN', () => {
++    expect(initSentry({ environment: 'development' })).toBe(false);
++    expect(init).not.toHaveBeenCalled();
++  });
++
++  it('starts errors-only with no personal data when a DSN is set', () => {
++    expect(
++      initSentry({
++        dsn: 'https://k@o0.ingest.sentry.io/1',
++        environment: 'production',
++      }),
++    ).toBe(true);
++    expect(init).toHaveBeenCalledWith(
++      expect.objectContaining({
++        tracesSampleRate: 0,
++        environment: 'production',
++        beforeSend: scrubEvent,
++      }),
++    );
++  });
++});
++
++describe('scrubEvent', () => {
++  it('removes bodies, cookies, query strings and auth headers', () => {
++    const event: Event = {
++      request: {
++        data: { password: 'hunter2' },
++        cookies: { refresh_token: 'abc' },
++        query_string: 'q=salary',
++        headers: {
++          Authorization: 'Bearer x',
++          Cookie: 'a=b',
++          'User-Agent': 'curl',
++        },
++      },
++      user: { id: 'u1', email: 'a@b.c', ip_address: '1.2.3.4' },
++    };
++    const clean = scrubEvent(event);
++    expect(clean.request).toEqual({ headers: { 'User-Agent': 'curl' } });
++    expect(clean.user).toEqual({ id: 'u1' });
++  });
++
++  it('copes with an event that has no request', () => {
++    expect(scrubEvent({ message: 'x' })).toEqual({ message: 'x' });
++  });
++});
++
++describe('reportError', () => {
++  it('tags the request id and user, and skips empty tags', () => {
++    const error = new Error('boom');
++    requestContext.run({ requestId: 'req-12345678', userId: 'u1' }, () =>
++      reportError(error, { route: 'GET /x', job: undefined }),
++    );
++    expect(setTag).toHaveBeenCalledWith('requestId', 'req-12345678');
++    expect(setTag).toHaveBeenCalledWith('route', 'GET /x');
++    expect(setTag).not.toHaveBeenCalledWith('job', undefined);
++    expect(setUser).toHaveBeenCalledWith({ id: 'u1' });
++    expect(captureException).toHaveBeenCalledWith(error);
++  });
++});
+diff --git a/apps/api/src/common/sentry.ts b/apps/api/src/common/sentry.ts
+new file mode 100644
+index 0000000..074a0ac
+--- /dev/null
++++ b/apps/api/src/common/sentry.ts
+@@ -0,0 +1,64 @@
++import * as Sentry from '@sentry/node';
++import { requestContext } from './request-context';
++
++const SENSITIVE_HEADERS = new Set([
++  'authorization',
++  'cookie',
++  'set-cookie',
++  'x-api-key',
++]);
++
++/**
++ * Last stop before an event leaves the server. Request bodies (they hold passwords and amounts),
++ * cookies and the query string never go to Sentry, nor do auth headers or the client IP.
++ */
++export function scrubEvent<T extends Sentry.Event>(event: T): T {
++  if (event.request) {
++    delete event.request.data;
++    delete event.request.cookies;
++    delete event.request.query_string;
++    if (event.request.headers) {
++      for (const name of Object.keys(event.request.headers)) {
++        if (SENSITIVE_HEADERS.has(name.toLowerCase())) {
++          delete event.request.headers[name];
++        }
++      }
++    }
++  }
++  if (event.user) event.user = { id: event.user.id };
++  return event;
++}
++
++/** Does nothing without a DSN, so development and CI never talk to Sentry. */
++export function initSentry(options: {
++  dsn?: string;
++  environment: string;
++  release?: string;
++}): boolean {
++  if (!options.dsn) return false;
++  Sentry.init({
++    dsn: options.dsn,
++    environment: options.environment,
++    release: options.release,
++    // Errors only. Performance tracing needs Sentry to start before any other import.
++    tracesSampleRate: 0,
++    beforeSend: scrubEvent,
++  });
++  return true;
++}
++
++/** Sends one unexpected error, tagged so it can be matched with the log lines of its request. */
++export function reportError(
++  exception: unknown,
++  tags: Record<string, string | undefined> = {},
++) {
++  const store = requestContext.getStore();
++  Sentry.withScope((scope) => {
++    if (store) scope.setTag('requestId', store.requestId);
++    if (store?.userId) scope.setUser({ id: store.userId });
++    for (const [key, value] of Object.entries(tags)) {
++      if (value) scope.setTag(key, value);
++    }
++    Sentry.captureException(exception);
++  });
++}
+diff --git a/apps/api/src/config/env.ts b/apps/api/src/config/env.ts
+index 8279620..d388a5e 100644
+--- a/apps/api/src/config/env.ts
++++ b/apps/api/src/config/env.ts
+@@ -23,6 +23,20 @@ export const envSchema = z.object({
+   MAIL_USER: z.string().optional(),
+   MAIL_PASS: z.string().optional(),
+   MAIL_FROM: z.string().default('LifeOS <no-reply@lifeos.local>'),
++  // Logging. json (one object per line) is for production, pretty for a terminal.
++  LOG_LEVEL: z
++    .enum(['fatal', 'error', 'warn', 'log', 'debug', 'verbose'])
++    .default('log'),
++  LOG_FORMAT: z.enum(['json', 'pretty']).optional(),
++  // Error tracking. Leave SENTRY_DSN empty to turn it off.
++  SENTRY_DSN: z.preprocess(
++    (v) => (v === '' ? undefined : v),
++    z.string().url().optional(),
++  ),
++  SENTRY_RELEASE: z.preprocess(
++    (v) => (v === '' ? undefined : v),
++    z.string().optional(),
++  ),
+ });
+ 
+ export type Env = z.infer<typeof envSchema>;
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index a1ba05e..5a80aee 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -5,16 +5,37 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+ import cookieParser from 'cookie-parser';
+ import { AppModule } from './app.module';
+ import { AllExceptionsFilter } from './common/all-exceptions.filter';
++import { createLogger } from './common/logger';
++import { requestLogging } from './common/request-logging';
+ import { applySecurity } from './common/security';
++import { initSentry } from './common/sentry';
+ import type { Env } from './config/env';
+ 
+ async function bootstrap() {
+   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+     // Parsers and their size limits are set in applySecurity.
+     bodyParser: false,
++    // Held until the real logger below is configured, so early lines aren't lost.
++    bufferLogs: true,
+   });
+   const config = app.get<ConfigService<Env, true>>(ConfigService);
+-  const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
++  const nodeEnv = config.get('NODE_ENV', { infer: true });
++  const isProd = nodeEnv === 'production';
++
++  const logFormat =
++    config.get('LOG_FORMAT', { infer: true }) ?? (isProd ? 'json' : 'pretty');
++  const logger = createLogger({
++    level: config.get('LOG_LEVEL', { infer: true }),
++    format: logFormat,
++  });
++  app.useLogger(logger);
++  initSentry({
++    dsn: config.get('SENTRY_DSN', { infer: true }),
++    environment: nodeEnv,
++    release: config.get('SENTRY_RELEASE', { infer: true }),
++  });
++  // First, so every response (even a rejected body) has a request id and gets logged.
++  app.use(requestLogging(logger, { json: logFormat === 'json' }));
+ 
+   applySecurity(app, {
+     isProd,
+diff --git a/apps/api/src/money/recurring/recurring.service.ts b/apps/api/src/money/recurring/recurring.service.ts
+index d554605..4c5e462 100644
+--- a/apps/api/src/money/recurring/recurring.service.ts
++++ b/apps/api/src/money/recurring/recurring.service.ts
+@@ -25,6 +25,7 @@ import {
+   todayUtc,
+   type Schedule,
+ } from './recurring-schedule';
++import { reportError } from '../../common/sentry';
+ 
+ const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+ 
+@@ -178,6 +179,7 @@ export class RecurringService {
+         created += await this.processRule(rule, today);
+       } catch (error) {
+         this.logger.error(`Recurring rule ${rule.id} failed`, error as Error);
++        reportError(error, { job: 'recurring' });
+       }
+     }
+     return created;
+diff --git a/apps/api/src/users/tools/tool-data-purge.service.ts b/apps/api/src/users/tools/tool-data-purge.service.ts
+index 7438b02..f5b8647 100644
+--- a/apps/api/src/users/tools/tool-data-purge.service.ts
++++ b/apps/api/src/users/tools/tool-data-purge.service.ts
+@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
+ import type { ToolId } from '@lifeos/shared';
+ import { PrismaService } from '../../prisma/prisma.service';
+ import { ToolDataRegistry } from './tool-data';
++import { reportError } from '../../common/sentry';
+ 
+ @Injectable()
+ export class ToolDataPurgeService {
+@@ -50,6 +51,7 @@ export class ToolDataPurgeService {
+           `Erasing "${toolId}" data failed for user ${userId}`,
+           error instanceof Error ? error.stack : String(error),
+         );
++        reportError(error, { job: 'tool-data-purge', tool: toolId });
+       }
+     }
+     return purged;
+diff --git a/apps/web/.env.example b/apps/web/.env.example
+index 8869b1b..70de35b 100644
+--- a/apps/web/.env.example
++++ b/apps/web/.env.example
+@@ -1 +1,3 @@
+-NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
+\ No newline at end of file
++NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
++# Error tracking (optional). Leave empty to disable.
++NEXT_PUBLIC_SENTRY_DSN=
+diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
+index 25b0445..5996664 100644
+--- a/apps/web/messages/ar.json
++++ b/apps/web/messages/ar.json
+@@ -16,6 +16,13 @@
+   "Language": {
+     "label": "اللغة"
    },
-   "lint-staged": {
-     "*.{ts,tsx,js,json,md,css}": "prettier --write"
++  "Errors": {
++    "title": "حدث خطأ ما",
++    "description": "واجهت هذه الصفحة مشكلة غير متوقعة. بياناتك في أمان. حاول مرة أخرى أو ارجع إلى لوحة التحكم.",
++    "reference": "المرجع:",
++    "retry": "حاول مرة أخرى",
++    "home": "الذهاب إلى لوحة التحكم"
++  },
+   "Common": {
+     "loading": "جارٍ التحميل…",
+     "retry": "حاول مرة أخرى"
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index 2798af9..a2644bc 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -16,6 +16,13 @@
+   "Language": {
+     "label": "Language"
+   },
++  "Errors": {
++    "title": "Something went wrong",
++    "description": "This page hit an unexpected problem. Your data is safe. Try again, or go back to the dashboard.",
++    "reference": "Reference:",
++    "retry": "Try again",
++    "home": "Go to dashboard"
++  },
+   "Common": {
+     "loading": "Loading…",
+     "retry": "Try again"
+diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
+index abedde1..1f51aab 100644
+--- a/apps/web/messages/fr.json
++++ b/apps/web/messages/fr.json
+@@ -16,6 +16,13 @@
+   "Language": {
+     "label": "Langue"
+   },
++  "Errors": {
++    "title": "Une erreur s’est produite",
++    "description": "Cette page a rencontré un problème inattendu. Vos données sont en sécurité. Réessayez ou retournez au tableau de bord.",
++    "reference": "Référence :",
++    "retry": "Réessayer",
++    "home": "Aller au tableau de bord"
++  },
+   "Common": {
+     "loading": "Chargement…",
+     "retry": "Réessayer"
+diff --git a/apps/web/next.config.mjs b/apps/web/next.config.mjs
+index a28b85a..9549422 100644
+--- a/apps/web/next.config.mjs
++++ b/apps/web/next.config.mjs
+@@ -1,4 +1,5 @@
+ import createNextIntlPlugin from "next-intl/plugin";
++import { withSentryConfig } from "@sentry/nextjs/config";
+ 
+ /** @type {import('next').NextConfig} */
+ const nextConfig = {
+@@ -6,4 +7,13 @@ const nextConfig = {
+ };
+ 
+ const withNextIntl = createNextIntlPlugin();
+-export default withNextIntl(nextConfig);
++
++export default withSentryConfig(withNextIntl(nextConfig), {
++  // Source maps are uploaded only when SENTRY_AUTH_TOKEN, SENTRY_ORG and SENTRY_PROJECT are set
++  // (in the deploy environment, never in a committed file). Without them the build is unchanged.
++  org: process.env.SENTRY_ORG,
++  project: process.env.SENTRY_PROJECT,
++  authToken: process.env.SENTRY_AUTH_TOKEN,
++  silent: !process.env.CI,
++  telemetry: false,
++});
+diff --git a/apps/web/src/app/[locale]/error.tsx b/apps/web/src/app/[locale]/error.tsx
+new file mode 100644
+index 0000000..61c81e0
+--- /dev/null
++++ b/apps/web/src/app/[locale]/error.tsx
+@@ -0,0 +1,40 @@
++"use client";
++
++import * as Sentry from "@sentry/nextjs";
++import { useTranslations } from "next-intl";
++import { useEffect } from "react";
++import { Button } from "@/components/ui/button";
++import { Link } from "@/i18n/navigation";
++
++/** Shown when a page crashes. The rest of the app keeps working. */
++export default function ErrorPage({
++  error,
++  reset,
++}: {
++  error: Error & { digest?: string };
++  reset: () => void;
++}) {
++  const t = useTranslations("Errors");
++
++  useEffect(() => {
++    Sentry.captureException(error);
++  }, [error]);
++
++  return (
++    <main className="mx-auto grid min-h-dvh max-w-md content-center justify-items-center gap-4 p-6 text-center">
++      <h1 className="text-2xl font-extrabold">{t("title")}</h1>
++      <p className="text-muted-foreground">{t("description")}</p>
++      {error.digest && (
++        <p className="text-xs text-muted-foreground">
++          {t("reference")} <bdi dir="ltr">{error.digest}</bdi>
++        </p>
++      )}
++      <div className="flex gap-2">
++        <Button onClick={reset}>{t("retry")}</Button>
++        <Button asChild variant="outline">
++          <Link href="/dashboard">{t("home")}</Link>
++        </Button>
++      </div>
++    </main>
++  );
++}
+diff --git a/apps/web/src/app/global-error.tsx b/apps/web/src/app/global-error.tsx
+new file mode 100644
+index 0000000..bcf1712
+--- /dev/null
++++ b/apps/web/src/app/global-error.tsx
+@@ -0,0 +1,56 @@
++"use client";
++
++import * as Sentry from "@sentry/nextjs";
++import { useEffect } from "react";
++
++// This page replaces the whole layout, so the translation provider is not there. A tiny
++// dictionary is the only way to still answer in the visitor's language.
++const TEXT = {
++  en: { title: "Something went wrong", retry: "Try again" },
++  fr: { title: "Une erreur s’est produite", retry: "Réessayer" },
++  ar: { title: "حدث خطأ ما", retry: "حاول مرة أخرى" },
++} as const;
++
++function pick() {
++  const lang = typeof navigator === "undefined" ? "en" : navigator.language.slice(0, 2);
++  return lang in TEXT ? TEXT[lang as keyof typeof TEXT] : TEXT.en;
++}
++
++export default function GlobalError({
++  error,
++  reset,
++}: {
++  error: Error & { digest?: string };
++  reset: () => void;
++}) {
++  useEffect(() => {
++    Sentry.captureException(error);
++  }, [error]);
++  const text = pick();
++
++  return (
++    <html>
++      <body
++        style={{
++          fontFamily: "system-ui, sans-serif",
++          display: "grid",
++          placeItems: "center",
++          minHeight: "100dvh",
++          margin: 0,
++          textAlign: "center",
++        }}
++      >
++        <div>
++          <h1>{text.title}</h1>
++          <button
++            type="button"
++            onClick={reset}
++            style={{ padding: "0.6rem 1.2rem", fontSize: "1rem" }}
++          >
++            {text.retry}
++          </button>
++        </div>
++      </body>
++    </html>
++  );
++}
+diff --git a/apps/web/src/env.ts b/apps/web/src/env.ts
+index bce40fe..1e8dcbf 100644
+--- a/apps/web/src/env.ts
++++ b/apps/web/src/env.ts
+@@ -2,9 +2,15 @@ import { z } from "zod";
+ 
+ const schema = z.object({
+   NEXT_PUBLIC_API_URL: z.string().url(),
++  // Leave empty to turn error tracking off.
++  NEXT_PUBLIC_SENTRY_DSN: z.preprocess(
++    (v) => (v === "" ? undefined : v),
++    z.string().url().optional(),
++  ),
+ });
+ 
+ // Each variable must be written out literally so Next.js can inline it.
+ export const env = schema.parse({
+   NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
++  NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
+ });
+diff --git a/apps/web/src/instrumentation-client.ts b/apps/web/src/instrumentation-client.ts
+new file mode 100644
+index 0000000..78d40b3
+--- /dev/null
++++ b/apps/web/src/instrumentation-client.ts
+@@ -0,0 +1,6 @@
++import * as Sentry from "@sentry/nextjs";
++import { sentryOptions } from "@/lib/sentry";
++
++Sentry.init(sentryOptions);
++
++export const onRouterTransitionStart = Sentry.captureRouterTransitionStart;
+diff --git a/apps/web/src/instrumentation.ts b/apps/web/src/instrumentation.ts
+new file mode 100644
+index 0000000..2c76ee0
+--- /dev/null
++++ b/apps/web/src/instrumentation.ts
+@@ -0,0 +1,10 @@
++import * as Sentry from "@sentry/nextjs";
++import { sentryOptions } from "@/lib/sentry";
++
++// Runs once when the server starts, for both the Node and the edge runtime.
++export function register() {
++  Sentry.init(sentryOptions);
++}
++
++// Errors thrown while rendering on the server or in route handlers.
++export const onRequestError = Sentry.captureRequestError;
+diff --git a/apps/web/src/lib/sentry.ts b/apps/web/src/lib/sentry.ts
+new file mode 100644
+index 0000000..e53d1e1
+--- /dev/null
++++ b/apps/web/src/lib/sentry.ts
+@@ -0,0 +1,50 @@
++import type { Breadcrumb, ErrorEvent } from "@sentry/nextjs";
++
++/** Never leave the query string behind: it can hold search text or ids. */
++function withoutQuery(url: string): string {
++  const cut = url.search(/[?#]/);
++  return cut === -1 ? url : url.slice(0, cut);
++}
++
++/** Last stop before an event leaves the app: no request bodies, cookies, query strings or auth headers. */
++export function scrubEvent<T extends ErrorEvent>(event: T): T {
++  if (event.request) {
++    delete event.request.data;
++    delete event.request.cookies;
++    delete event.request.query_string;
++    if (event.request.url) event.request.url = withoutQuery(event.request.url);
++    if (event.request.headers) {
++      for (const name of Object.keys(event.request.headers)) {
++        if (["authorization", "cookie", "set-cookie"].includes(name.toLowerCase())) {
++          delete event.request.headers[name];
++        }
++      }
++    }
++  }
++  if (event.user) event.user = { id: event.user.id };
++  return event;
++}
++
++export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {
++  const url = breadcrumb.data?.url;
++  if (breadcrumb.data && typeof url === "string") {
++    breadcrumb.data = { ...breadcrumb.data, url: withoutQuery(url) };
++  }
++  return breadcrumb;
++}
++
++const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN || undefined;
++
++/**
++ * Shared by the browser, the Node server and the edge runtime. With no
++ * NEXT_PUBLIC_SENTRY_DSN, Sentry is off. Errors only: no performance tracing and no session
++ * replay, because this app shows people's money.
++ */
++export const sentryOptions = {
++  dsn,
++  enabled: Boolean(dsn),
++  environment: process.env.NODE_ENV,
++  tracesSampleRate: 0,
++  beforeSend: scrubEvent,
++  beforeBreadcrumb: scrubBreadcrumb,
++};
