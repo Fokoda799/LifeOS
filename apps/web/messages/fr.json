@@ -16,6 +16,13 @@
   "Language": {
     "label": "Langue"
   },
+  "Errors": {
+    "title": "Une erreur s’est produite",
+    "description": "Cette page a rencontré un problème inattendu. Vos données sont en sécurité. Réessayez ou retournez au tableau de bord.",
+    "reference": "Référence :",
+    "retry": "Réessayer",
+    "home": "Aller au tableau de bord"
+  },
   "Common": {
     "loading": "Chargement…",
     "retry": "Réessayer"

@@ -16,6 +16,13 @@
   "Language": {
     "label": "Language"
   },
+  "Errors": {
+    "title": "Something went wrong",
+    "description": "This page hit an unexpected problem. Your data is safe. Try again, or go back to the dashboard.",
+    "reference": "Reference:",
+    "retry": "Try again",
+    "home": "Go to dashboard"
+  },
   "Common": {
     "loading": "Loading…",
     "retry": "Try again"
