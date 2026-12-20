@@ -1,762 +1,223 @@
-diff --git a/.env.example b/.env.example
-index 52960da..b2d2617 100644
---- a/.env.example
-+++ b/.env.example
-@@ -12,0 +13,5 @@ TRUST_PROXY=false
-+# Serverless hosts (Vercel) only. See docs/deployment.md.
-+# DB_POOL_MAX=5
-+# INTERNAL_SCHEDULER=false
-+# CRON_SECRET=<16+ random characters>
-+# PROXY_SECRET=<32+ random characters, same value in the web app>
-diff --git a/.github/workflows/migrate.yml b/.github/workflows/migrate.yml
+diff --git a/.github/workflows/db-backup.yml b/.github/workflows/db-backup.yml
 new file mode 100644
-index 0000000..171c18d
+index 0000000..34a3804
 --- /dev/null
-+++ b/.github/workflows/migrate.yml
-@@ -0,0 +1,27 @@
-+name: Migrate production database
++++ b/.github/workflows/db-backup.yml
+@@ -0,0 +1,77 @@
++name: Database backup
 +
-+# Manual on purpose: run it after merging a migration and before (or right as) the new API
-+# deploys. It applies pending migrations only; it never resets or creates anything.
++# Nightly encrypted dump of the production database, then a real restore of that
++# dump into a throwaway Postgres to prove it works. A failed run emails the repo owner.
 +on:
++  schedule:
++    - cron: "30 2 * * *"
 +  workflow_dispatch:
 +
 +permissions:
 +  contents: read
 +
++env:
++  PG_VERSION: "17"
++
 +jobs:
-+  migrate:
++  backup:
 +    runs-on: ubuntu-latest
-+    timeout-minutes: 10
-+    env:
-+      HUSKY: "0"
-+      # Neon's DIRECT (not pooled) connection string. Add it under Settings > Secrets > Actions.
-+      DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
++    timeout-minutes: 20
++    outputs:
++      artifact: ${{ steps.name.outputs.artifact }}
 +    steps:
 +      - uses: actions/checkout@v4
-+      - uses: pnpm/action-setup@v4
-+      - uses: actions/setup-node@v4
++      - name: Install the Postgres client (same or newer than Neon)
++        run: |
++          sudo apt-get update -qq
++          sudo apt-get install -y -qq postgresql-common
++          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
++          sudo apt-get install -y -qq "postgresql-client-${PG_VERSION}"
++      - name: Dump and encrypt
++        env:
++          # Neon DIRECT connection string (same secret the migrate workflow uses).
++          DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
++          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
++        run: scripts/db-backup.sh backups
++      - id: name
++        run: echo "artifact=lifeos-db-$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
++      # The file is AES-256 encrypted, so it is safe as a private artifact.
++      - uses: actions/upload-artifact@v4
 +        with:
-+          node-version: 24
-+          cache: pnpm
-+      - run: pnpm install --frozen-lockfile
-+      - run: pnpm --filter api exec prisma migrate deploy
-diff --git a/AGENTS.md b/AGENTS.md
-index ae3d187..51bfdcf 100644
---- a/AGENTS.md
-+++ b/AGENTS.md
-@@ -91,0 +92,9 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
-+## Deployment
++          name: ${{ steps.name.outputs.artifact }}
++          path: backups/*.dump.gpg
++          retention-days: 30
++          if-no-files-found: error
 +
-+Vercel (web + API as two projects) and Neon; the runbook is `docs/deployment.md`.
-+
-+- The browser calls `/api/v1/*` on the web origin; `apps/web/src/proxy.ts` rewrites it to `API_ORIGIN`. Keep it that way: cookies are `SameSite=Lax`.
-+- Vercel overwrites `X-Forwarded-For`, so the proxy sends the visitor IP in `x-lifeos-client-ip` with `PROXY_SECRET`. `common/client-key.ts` trusts that header only when the secret matches. Never trust it otherwise.
-+- Serverless functions do not run `@Cron`. In production `INTERNAL_SCHEDULER=false` and Vercel Cron calls `GET /api/v1/cron/<job>` (bearer `CRON_SECRET`). A new scheduled job must register itself in `CronRegistry` and be added to `apps/api/vercel.json`.
-+- Migrations are run by hand (`migrate.yml` workflow) with the direct Neon URL, never at deploy time.
-+
-diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
-index 779f5e3..c0b1e36 100644
---- a/apps/api/src/app.module.ts
-+++ b/apps/api/src/app.module.ts
-@@ -12,0 +13 @@ import { ThrottleModule } from './common/throttle.module.js';
-+import { CronModule } from './common/cron.js';
-@@ -26 +27,7 @@ import { ThrottleModule } from './common/throttle.module.js';
--    ScheduleModule.forRoot(),
-+    // Off on a serverless host (INTERNAL_SCHEDULER=false): nothing keeps running there, so the
-+    // jobs are started by GET /api/v1/cron/<job> instead. Read here, after ConfigModule has
-+    // loaded the .env files into process.env.
-+    ...(process.env.INTERNAL_SCHEDULER === 'false'
-+      ? []
-+      : [ScheduleModule.forRoot()]),
-+    CronModule,
-diff --git a/apps/api/src/common/client-key.spec.ts b/apps/api/src/common/client-key.spec.ts
++  restore-test:
++    needs: backup
++    runs-on: ubuntu-latest
++    timeout-minutes: 20
++    services:
++      postgres:
++        image: postgres:17-alpine
++        env:
++          POSTGRES_USER: scratch
++          POSTGRES_PASSWORD: scratch
++          POSTGRES_DB: scratch
++        ports: ["5432:5432"]
++        options: >-
++          --health-cmd "pg_isready -U scratch" --health-interval 5s --health-timeout 5s --health-retries 10
++    steps:
++      - uses: actions/checkout@v4
++      - name: Install the Postgres client
++        run: |
++          sudo apt-get update -qq
++          sudo apt-get install -y -qq postgresql-common
++          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
++          sudo apt-get install -y -qq "postgresql-client-${PG_VERSION}"
++      - uses: actions/download-artifact@v4
++        with:
++          name: ${{ needs.backup.outputs.artifact }}
++          path: backups
++      - name: Restore into the scratch database and verify
++        env:
++          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
++          TARGET_DATABASE_URL: postgresql://scratch:scratch@localhost:5432/scratch
++          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
++        run: scripts/db-restore-test.sh backups/*.dump.gpg
+diff --git a/docs/backups.md b/docs/backups.md
 new file mode 100644
-index 0000000..a5e407d
+index 0000000..738bbf5
 --- /dev/null
-+++ b/apps/api/src/common/client-key.spec.ts
-@@ -0,0 +1,72 @@
-+import { describe, expect, it } from 'vitest';
-+import { clientKey, CLIENT_IP_HEADER, PROXY_SECRET_HEADER } from './client-key';
++++ b/docs/backups.md
+@@ -0,0 +1,59 @@
++# Database backups and restore test
 +
-+const SECRET = 's'.repeat(32);
-+const req = (
-+  headers: Record<string, string | string[]>,
-+  ip = '76.76.21.9',
-+) => ({
-+  ip,
-+  headers,
-+});
++## What runs
 +
-+describe('clientKey', () => {
-+  it('uses the connection address when no proxy is involved', () => {
-+    expect(clientKey(req({}), SECRET)).toEqual({
-+      key: '76.76.21.9',
-+      source: 'socket',
-+    });
-+  });
++`.github/workflows/db-backup.yml` runs every night at 02:30 UTC (and on demand: Actions > "Database backup" > Run workflow).
 +
-+  it('believes the forwarded visitor IP when the proxy secret matches', () => {
-+    const r = req({
-+      [CLIENT_IP_HEADER]: '41.248.10.5',
-+      [PROXY_SECRET_HEADER]: SECRET,
-+    });
-+    expect(clientKey(r, SECRET)).toEqual({
-+      key: '41.248.10.5',
-+      source: 'forwarded',
-+    });
-+  });
++1. **backup**: `scripts/db-backup.sh` dumps the whole Neon database (`pg_dump`, custom format) and encrypts it
++   with AES-256 (`gpg --symmetric`). The file is kept as a workflow artifact for **30 days**.
++2. **restore-test**: restores that exact file into a throwaway Postgres 17 container with
++   `scripts/db-restore-test.sh`, checks that tables and migration history are there, that the table list
++   matches production, and prints row counts. If anything fails the run goes red and GitHub emails you.
 +
-+  it('ignores a forwarded IP with the wrong or a missing secret', () => {
-+    const wrong = req({
-+      [CLIENT_IP_HEADER]: '1.2.3.4',
-+      [PROXY_SECRET_HEADER]: 'x'.repeat(32),
-+    });
-+    const none = req({ [CLIENT_IP_HEADER]: '1.2.3.4' });
-+    expect(clientKey(wrong, SECRET).key).toBe('76.76.21.9');
-+    expect(clientKey(none, SECRET).key).toBe('76.76.21.9');
-+  });
++So a green run means: a backup exists **and** it has been restored successfully today.
 +
-+  it('ignores the header entirely when no PROXY_SECRET is configured', () => {
-+    const r = req({
-+      [CLIENT_IP_HEADER]: '1.2.3.4',
-+      [PROXY_SECRET_HEADER]: SECRET,
-+    });
-+    expect(clientKey(r, undefined).source).toBe('socket');
-+    expect(clientKey(r, '').source).toBe('socket');
-+  });
++## One-time setup
 +
-+  it('rejects a forwarded value that is not an IP address', () => {
-+    const r = req({
-+      [CLIENT_IP_HEADER]: 'not-an-ip, 1.2.3.4',
-+      [PROXY_SECRET_HEADER]: SECRET,
-+    });
-+    expect(clientKey(r, SECRET)).toEqual({
-+      key: '76.76.21.9',
-+      source: 'socket',
-+    });
-+  });
++GitHub repo > Settings > Secrets and variables > Actions:
 +
-+  it('copes with repeated headers and a missing connection address', () => {
-+    const r = {
-+      headers: {
-+        [CLIENT_IP_HEADER]: ['9.9.9.9'],
-+        [PROXY_SECRET_HEADER]: [SECRET],
-+      },
-+    };
-+    expect(clientKey(r, SECRET).key).toBe('9.9.9.9');
-+    expect(clientKey({ headers: {} }, SECRET).key).toBe('unknown');
-+  });
-+});
-diff --git a/apps/api/src/common/client-key.ts b/apps/api/src/common/client-key.ts
-new file mode 100644
-index 0000000..3fbf9ad
---- /dev/null
-+++ b/apps/api/src/common/client-key.ts
-@@ -0,0 +1,48 @@
-+import { timingSafeEqual } from 'node:crypto';
-+import { isIP } from 'node:net';
++| Secret                | Value                                                                      |
++| --------------------- | -------------------------------------------------------------------------- |
++| `DATABASE_URL_DIRECT` | Neon **direct** connection string (already added for the migrate workflow) |
++| `BACKUP_PASSPHRASE`   | a long random passphrase you generate (`openssl rand -base64 48`)          |
 +
-+/** Set by the web app's proxy: the visitor's IP, and a shared secret proving the proxy sent it. */
-+export const CLIENT_IP_HEADER = 'x-lifeos-client-ip';
-+export const PROXY_SECRET_HEADER = 'x-lifeos-proxy-secret';
++**Also keep `BACKUP_PASSPHRASE` in your password manager.** If you lose it, every backup is unreadable.
++Do not paste it in chats or issues.
 +
-+type RequestLike = {
-+  ip?: string;
-+  headers: Record<string, string | string[] | undefined>;
-+};
++## Restore for real (disaster recovery)
 +
-+function first(value: string | string[] | undefined): string | undefined {
-+  return Array.isArray(value) ? value[0] : value;
-+}
-+
-+export function safeEqual(a: string, b: string): boolean {
-+  const left = Buffer.from(a);
-+  const right = Buffer.from(b);
-+  return left.length === right.length && timingSafeEqual(left, right);
-+}
-+
-+/**
-+ * Who is calling, for rate limiting.
-+ *
-+ * When the web app proxies /api/v1 to this API (the Vercel setup), every request reaches us from
-+ * the proxy, and Vercel overwrites X-Forwarded-For with the proxy's address, so all visitors
-+ * would share one limit. The proxy therefore adds the visitor's IP plus PROXY_SECRET. The IP is
-+ * only believed when the secret matches, so nobody else can choose their own rate-limit bucket.
-+ * Everyone else (direct calls, mobile apps) is identified by the connection, as before.
-+ */
-+export function clientKey(
-+  req: RequestLike,
-+  proxySecret?: string,
-+): { key: string; source: 'forwarded' | 'socket' } {
-+  const secret = first(req.headers[PROXY_SECRET_HEADER]);
-+  const forwarded = first(req.headers[CLIENT_IP_HEADER])?.trim();
-+  if (
-+    proxySecret &&
-+    secret &&
-+    safeEqual(secret, proxySecret) &&
-+    forwarded &&
-+    isIP(forwarded)
-+  ) {
-+    return { key: forwarded, source: 'forwarded' };
-+  }
-+  return { key: req.ip ?? 'unknown', source: 'socket' };
-+}
-diff --git a/apps/api/src/common/cron.spec.ts b/apps/api/src/common/cron.spec.ts
-new file mode 100644
-index 0000000..7fcd3c4
---- /dev/null
-+++ b/apps/api/src/common/cron.spec.ts
-@@ -0,0 +1,80 @@
-+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
-+import { describe, expect, it, vi } from 'vitest';
-+import { CronController, CronRegistry } from './cron';
-+import { RecurringScheduler } from '../money/recurring/recurring.scheduler';
-+import { ToolDataPurgeService } from '../users/tools/tool-data-purge.service';
-+
-+const SECRET = 'a-long-enough-secret';
-+
-+function setup(secret: string | null = SECRET) {
-+  const registry = new CronRegistry();
-+  const job = vi.fn().mockResolvedValue(undefined);
-+  registry.register('demo', job);
-+  const config = { get: () => secret ?? undefined };
-+  return { job, controller: new CronController(registry, config as never) };
-+}
-+
-+describe('GET /cron/:job', () => {
-+  it('runs the job when the bearer token matches', async () => {
-+    const { job, controller } = setup();
-+    await expect(controller.run('demo', `Bearer ${SECRET}`)).resolves.toEqual({
-+      job: 'demo',
-+      ok: true,
-+    });
-+    expect(job).toHaveBeenCalledOnce();
-+  });
-+
-+  it('refuses a missing or wrong token without running anything', async () => {
-+    const { job, controller } = setup();
-+    await expect(controller.run('demo')).rejects.toBeInstanceOf(
-+      UnauthorizedException,
-+    );
-+    await expect(controller.run('demo', 'Bearer nope')).rejects.toBeInstanceOf(
-+      UnauthorizedException,
-+    );
-+    await expect(controller.run('demo', SECRET)).rejects.toBeInstanceOf(
-+      UnauthorizedException,
-+    );
-+    expect(job).not.toHaveBeenCalled();
-+  });
-+
-+  it('is switched off when CRON_SECRET is not set', async () => {
-+    const { job, controller } = setup(null);
-+    await expect(
-+      controller.run('demo', 'Bearer undefined'),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+    expect(job).not.toHaveBeenCalled();
-+  });
-+
-+  it('answers 404 for a job nobody registered', async () => {
-+    const { controller } = setup();
-+    await expect(
-+      controller.run('missing', `Bearer ${SECRET}`),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+  });
-+});
-+
-+describe('jobs register themselves', () => {
-+  it('recurring and the tool data purge are runnable by name', async () => {
-+    const registry = new CronRegistry();
-+    const recurring = { runAllDue: vi.fn().mockResolvedValue(0) };
-+    new RecurringScheduler(recurring as never, registry).onModuleInit();
-+    const prisma = { userTool: { findMany: vi.fn().mockResolvedValue([]) } };
-+    new ToolDataPurgeService(
-+      prisma as never,
-+      {} as never,
-+      registry,
-+    ).onModuleInit();
-+
-+    await registry.get('recurring')!();
-+    await registry.get('tool-data-purge')!();
-+    expect(recurring.runAllDue).toHaveBeenCalledOnce();
-+    expect(prisma.userTool.findMany).toHaveBeenCalledOnce();
-+  });
-+
-+  it('still work without a registry (plain unit use)', () => {
-+    expect(() =>
-+      new RecurringScheduler({} as never).onModuleInit(),
-+    ).not.toThrow();
-+  });
-+});
-diff --git a/apps/api/src/common/cron.ts b/apps/api/src/common/cron.ts
-new file mode 100644
-index 0000000..adac752
---- /dev/null
-+++ b/apps/api/src/common/cron.ts
-@@ -0,0 +1,72 @@
-+import {
-+  Controller,
-+  Get,
-+  Global,
-+  Headers,
-+  Injectable,
-+  Module,
-+  NotFoundException,
-+  Param,
-+  UnauthorizedException,
-+} from '@nestjs/common';
-+import { ConfigService } from '@nestjs/config';
-+import { ApiExcludeController } from '@nestjs/swagger';
-+import { Public } from '../auth/public.decorator';
-+import type { Env } from '../config/env';
-+import { safeEqual } from './client-key';
-+
-+export type CronJob = () => Promise<unknown>;
-+
-+/**
-+ * Scheduled jobs, by name. A module registers its job here, and an outside scheduler
-+ * (Vercel Cron on a serverless host) runs it with GET /api/v1/cron/<name>. On a server that stays
-+ * up, the in-process @Cron decorators do the same work and this is simply unused.
-+ */
-+@Injectable()
-+export class CronRegistry {
-+  private readonly jobs = new Map<string, CronJob>();
-+
-+  register(name: string, job: CronJob) {
-+    this.jobs.set(name, job);
-+  }
-+
-+  get(name: string) {
-+    return this.jobs.get(name);
-+  }
-+}
-+
-+@ApiExcludeController()
-+@Controller('cron')
-+export class CronController {
-+  constructor(
-+    private readonly registry: CronRegistry,
-+    private readonly config: ConfigService<Env, true>,
-+  ) {}
-+
-+  // Public for the JWT guard, protected by CRON_SECRET: Vercel sends it as "Authorization: Bearer ...".
-+  @Public()
-+  @Get(':job')
-+  async run(
-+    @Param('job') job: string,
-+    @Headers('authorization') authorization?: string,
-+  ) {
-+    const secret = this.config.get('CRON_SECRET', { infer: true });
-+    // No secret configured means the endpoints are switched off.
-+    if (!secret) throw new NotFoundException();
-+    if (!authorization || !safeEqual(authorization, `Bearer ${secret}`)) {
-+      throw new UnauthorizedException();
-+    }
-+    const run = this.registry.get(job);
-+    if (!run) throw new NotFoundException();
-+    await run();
-+    return { job, ok: true };
-+  }
-+}
-+
-+@Global()
-+@Module({
-+  providers: [CronRegistry],
-+  controllers: [CronController],
-+  exports: [CronRegistry],
-+})
-+export class CronModule {}
-diff --git a/apps/api/src/common/security.spec.ts b/apps/api/src/common/security.spec.ts
-index fb11e84..8ef266c 100644
---- a/apps/api/src/common/security.spec.ts
-+++ b/apps/api/src/common/security.spec.ts
-@@ -37,0 +38,6 @@ class DemoController {
-+  @Throttle(strictLimit(2))
-+  @Post('api/v1/proxied')
-+  proxied() {
-+    return { ok: true };
-+  }
-+
-@@ -156,0 +163,38 @@ describe('security', () => {
-+
-+  describe('behind the web app proxy', () => {
-+    const SECRET = 'p'.repeat(32);
-+    const call = (ip: string, secret = SECRET) =>
-+      request(server)
-+        .post('/api/v1/proxied')
-+        .set('x-lifeos-client-ip', ip)
-+        .set('x-lifeos-proxy-secret', secret)
-+        .send({});
-+
-+    beforeAll(() => {
-+      process.env.PROXY_SECRET = SECRET;
-+    });
-+    afterAll(() => {
-+      delete process.env.PROXY_SECRET;
-+    });
-+
-+    it('gives every visitor their own limit, not one shared by the proxy', async () => {
-+      expect((await call('41.1.1.1')).status).toBe(201);
-+      expect((await call('41.1.1.1')).status).toBe(201);
-+      expect((await call('41.1.1.1')).status).toBe(429);
-+      // A different visitor through the same proxy is unaffected.
-+      const other = await call('41.2.2.2');
-+      expect(other.status).toBe(201);
-+      expect(other.headers['x-ratelimit-source']).toBe('forwarded');
-+    });
-+
-+    it('does not let a caller without the secret pick its own bucket', async () => {
-+      const statuses: number[] = [];
-+      for (const ip of ['9.0.0.1', '9.0.0.2', '9.0.0.3']) {
-+        const res = await call(ip, 'w'.repeat(32));
-+        statuses.push(res.status);
-+        expect(res.headers['x-ratelimit-source']).toBe('socket');
-+      }
-+      // Rotating the claimed IP changes nothing: they all share the real connection's limit.
-+      expect(statuses).toEqual([201, 201, 429]);
-+    });
-+  });
-diff --git a/apps/api/src/common/throttle.module.ts b/apps/api/src/common/throttle.module.ts
-index 9cb37de..d08b511 100644
---- a/apps/api/src/common/throttle.module.ts
-+++ b/apps/api/src/common/throttle.module.ts
-@@ -3,0 +4,2 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
-+import type { Response } from 'express';
-+import { clientKey } from './client-key';
-@@ -25,0 +28,12 @@ export const strictLimit = (perMinute: number) => ({
-+      getTracker: (req, context) => {
-+        const { key, source } = clientKey(
-+          req as Parameters<typeof clientKey>[0],
-+          process.env.PROXY_SECRET,
-+        );
-+        // Lets a deployment check that the proxy's visitor IP really arrives (see docs/deployment.md).
-+        context
-+          .switchToHttp()
-+          .getResponse<Response>()
-+          .setHeader('x-ratelimit-source', source);
-+        return key;
-+      },
-diff --git a/apps/api/src/config/env.ts b/apps/api/src/config/env.ts
-index 8279620..4a8d19a 100644
---- a/apps/api/src/config/env.ts
-+++ b/apps/api/src/config/env.ts
-@@ -15,0 +16,14 @@ export const envSchema = z.object({
-+  // Connections this process may open to Postgres. Keep it low behind a connection pooler.
-+  DB_POOL_MAX: z.coerce.number().int().positive().default(10),
-+  // true: @Cron jobs run inside this process. false: an outside scheduler calls /api/v1/cron/<job>.
-+  INTERNAL_SCHEDULER: z.enum(['true', 'false']).default('true'),
-+  // Bearer token the outside scheduler (Vercel Cron) sends. Unset switches /api/v1/cron/* off.
-+  CRON_SECRET: z.preprocess(
-+    (v) => (v === '' ? undefined : v),
-+    z.string().min(16).optional(),
-+  ),
-+  // Shared with the web app's proxy so it can pass on the visitor's IP (see common/client-key.ts).
-+  PROXY_SECRET: z.preprocess(
-+    (v) => (v === '' ? undefined : v),
-+    z.string().min(32).optional(),
-+  ),
-diff --git a/apps/api/src/money/recurring/recurring.scheduler.ts b/apps/api/src/money/recurring/recurring.scheduler.ts
-index fa16d9f..8ea18a7 100644
---- a/apps/api/src/money/recurring/recurring.scheduler.ts
-+++ b/apps/api/src/money/recurring/recurring.scheduler.ts
-@@ -1 +1 @@
--import { Injectable, Logger } from '@nestjs/common';
-+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
-@@ -2,0 +3 @@ import { Cron } from '@nestjs/schedule';
-+import { CronRegistry } from '../../common/cron';
-@@ -6 +7 @@ import { RecurringService } from './recurring.service';
--export class RecurringScheduler {
-+export class RecurringScheduler implements OnModuleInit {
-@@ -9 +10,9 @@ export class RecurringScheduler {
--  constructor(private readonly recurring: RecurringService) {}
-+  constructor(
-+    private readonly recurring: RecurringService,
-+    @Optional() private readonly cron?: CronRegistry,
-+  ) {}
-+
-+  onModuleInit() {
-+    // Also reachable as GET /api/v1/cron/recurring for hosts without a long-running process.
-+    this.cron?.register('recurring', () => this.handleCron());
-+  }
-diff --git a/apps/api/src/prisma/prisma.service.ts b/apps/api/src/prisma/prisma.service.ts
-index 5fdc854..df5d01e 100644
---- a/apps/api/src/prisma/prisma.service.ts
-+++ b/apps/api/src/prisma/prisma.service.ts
-@@ -15,0 +16 @@ export class PrismaService
-+      max: config.get('DB_POOL_MAX', { infer: true }),
-diff --git a/apps/api/src/users/tools/tool-data-purge.service.ts b/apps/api/src/users/tools/tool-data-purge.service.ts
-index 7438b02..e18a0aa 100644
---- a/apps/api/src/users/tools/tool-data-purge.service.ts
-+++ b/apps/api/src/users/tools/tool-data-purge.service.ts
-@@ -1 +1 @@
--import { Injectable, Logger } from '@nestjs/common';
-+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
-@@ -3,0 +4 @@ import type { ToolId } from '@lifeos/shared';
-+import { CronRegistry } from '../../common/cron';
-@@ -8 +9 @@ import { ToolDataRegistry } from './tool-data';
--export class ToolDataPurgeService {
-+export class ToolDataPurgeService implements OnModuleInit {
-@@ -13,0 +15 @@ export class ToolDataPurgeService {
-+    @Optional() private readonly cron?: CronRegistry,
-@@ -15,0 +18,5 @@ export class ToolDataPurgeService {
-+  onModuleInit() {
-+    // Also reachable as GET /api/v1/cron/tool-data-purge for hosts without a long-running process.
-+    this.cron?.register('tool-data-purge', () => this.handleCron());
-+  }
-+
-diff --git a/apps/api/vercel.json b/apps/api/vercel.json
-new file mode 100644
-index 0000000..0ea146b
---- /dev/null
-+++ b/apps/api/vercel.json
-@@ -0,0 +1,8 @@
-+{
-+  "$schema": "https://openapi.vercel.sh/vercel.json",
-+  "buildCommand": "pnpm --filter @lifeos/shared build && DATABASE_URL=\"${DATABASE_URL:-postgresql://build:build@localhost:5432/build}\" pnpm --filter api db:generate && pnpm --filter api build",
-+  "crons": [
-+    { "path": "/api/v1/cron/recurring", "schedule": "5 0 * * *" },
-+    { "path": "/api/v1/cron/tool-data-purge", "schedule": "0 3 * * *" }
-+  ]
-+}
-diff --git a/apps/web/.env.example b/apps/web/.env.example
-index 8869b1b..9fe70fe 100644
---- a/apps/web/.env.example
-+++ b/apps/web/.env.example
-@@ -1 +1,6 @@
--NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
-\ No newline at end of file
-+NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
-+
-+# Production on Vercel only: the browser calls /api/v1 on this app, which forwards to the API.
-+# NEXT_PUBLIC_API_URL=/api/v1
-+# API_ORIGIN=https://your-api.vercel.app
-+# PROXY_SECRET=<same 32+ character secret as the API>
-diff --git a/apps/web/src/env.ts b/apps/web/src/env.ts
-index bce40fe..e029b5e 100644
---- a/apps/web/src/env.ts
-+++ b/apps/web/src/env.ts
-@@ -4 +4,7 @@ const schema = z.object({
--  NEXT_PUBLIC_API_URL: z.string().url(),
-+  // A full URL (local development) or a path such as /api/v1 (production, proxied by this app).
-+  NEXT_PUBLIC_API_URL: z
-+    .string()
-+    .refine(
-+      (v) => v.startsWith("/") || URL.canParse(v),
-+      "Expected a URL or a path starting with /",
-+    ),
-diff --git a/apps/web/src/proxy.ts b/apps/web/src/proxy.ts
-index e7394bb..8ff4b89 100644
---- a/apps/web/src/proxy.ts
-+++ b/apps/web/src/proxy.ts
-@@ -1,0 +2 @@ import createMiddleware from "next-intl/middleware";
-+import { NextResponse, type NextRequest } from "next/server";
-@@ -4 +5,35 @@ import { routing } from "./i18n/routing";
--export default createMiddleware(routing);
-+const intl = createMiddleware(routing);
-+
-+/**
-+ * On Vercel the API is a separate project with its own address. The browser only ever talks to
-+ * this app (NEXT_PUBLIC_API_URL=/api/v1), and we forward those calls to API_ORIGIN, so the login
-+ * cookies stay first-party. Without API_ORIGIN (local development, where the browser calls the API
-+ * directly) nothing here applies.
-+ *
-+ * Vercel overwrites X-Forwarded-For with this app's own address on the way to the API, so the API
-+ * could not tell visitors apart for rate limiting. We pass the visitor's IP along, signed with
-+ * PROXY_SECRET, which the API only trusts when the secret matches.
-+ */
-+function forwardToApi(req: NextRequest) {
-+  const origin = process.env.API_ORIGIN;
-+  if (!origin) return NextResponse.next();
-+
-+  const headers = new Headers(req.headers);
-+  // Never let the visitor choose these two.
-+  headers.delete("x-lifeos-client-ip");
-+  headers.delete("x-lifeos-proxy-secret");
-+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-+  const secret = process.env.PROXY_SECRET;
-+  if (ip && secret) {
-+    headers.set("x-lifeos-client-ip", ip);
-+    headers.set("x-lifeos-proxy-secret", secret);
-+  }
-+
-+  const target = new URL(`${req.nextUrl.pathname}${req.nextUrl.search}`, origin);
-+  return NextResponse.rewrite(target, { request: { headers } });
-+}
-+
-+export default function proxy(req: NextRequest) {
-+  if (req.nextUrl.pathname.startsWith("/api/v1/")) return forwardToApi(req);
-+  return intl(req);
-+}
-@@ -7 +42 @@ export const config = {
--  matcher: "/((?!api|trpc|_next|_vercel|.*\\..*).*)",
-+  matcher: ["/api/v1/:path*", "/((?!api|trpc|_next|_vercel|.*\\..*).*)"],
-diff --git a/apps/web/vercel.json b/apps/web/vercel.json
-new file mode 100644
-index 0000000..c88ce25
---- /dev/null
-+++ b/apps/web/vercel.json
-@@ -0,0 +1,4 @@
-+{
-+  "$schema": "https://openapi.vercel.sh/vercel.json",
-+  "buildCommand": "pnpm --filter @lifeos/shared build && pnpm --filter web build"
-+}
-diff --git a/docs/deployment.md b/docs/deployment.md
-new file mode 100644
-index 0000000..f3cb36e
---- /dev/null
-+++ b/docs/deployment.md
-@@ -0,0 +1,108 @@
-+# Deployment (Vercel + Neon)
-+
-+Two Vercel projects from this one repo, one Neon database. No custom domain is needed.
-+
-+```
-+browser ──> web (Vercel, apps/web) ──/api/v1/*──> api (Vercel, apps/api) ──> Neon Postgres
-+                     │                                   ▲
-+                     └ adds visitor IP + PROXY_SECRET    └ Vercel Cron calls /api/v1/cron/<job>
-+```
-+
-+The browser only ever talks to the web project. `src/proxy.ts` rewrites `/api/v1/*` to the API project, so
-+auth cookies stay first-party (`SameSite=Lax` keeps working on the free `*.vercel.app` URLs). Mobile apps
-+can call the API project URL directly.
-+
-+## 1. Secrets: never paste them in chats or issues
-+
-+Generate each value yourself and type it into the Vercel dashboard:
++1. Download the newest artifact from the Actions run (a `.dump.gpg` file).
++2. Create a **new, empty** Neon database (or branch) to restore into. Never restore over a live database.
++3. Restore (needs `psql`, `pg_restore` and `gpg` installed):
 +
 +```bash
-+openssl rand -base64 48   # run once per secret
++export BACKUP_PASSPHRASE='<your passphrase>'
++gpg --batch --pinentry-mode loopback --passphrase-fd 3 -d lifeos-2026….dump.gpg 3<<<"$BACKUP_PASSPHRASE" \
++  | pg_restore --no-owner --no-privileges --exit-on-error --dbname "<direct url of the NEW database>"
 +```
 +
-+## 2. Neon
++4. Point the API project's `DATABASE_URL` at the new database (pooled string) and redeploy.
++5. Run `scripts/smoke.sh` against the web URL.
 +
-+1. Create a project (region close to your Vercel region).
-+2. Copy two connection strings: **pooled** (host contains `-pooler`) and **direct**.
-+3. Pooled goes into the API project as `DATABASE_URL`. Direct is only for migrations.
-+
-+## 3. API project
-+
-+Vercel > Add New > Project > import the repo.
-+
-+- Root Directory: `apps/api`
-+- Node.js version: 24
-+- Build settings come from `apps/api/vercel.json` (builds `@lifeos/shared`, generates the Prisma client, builds Nest).
-+
-+Environment variables:
-+
-+| Name                                                          | Value                                                                           |
-+| ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-+| `DATABASE_URL`                                                | Neon **pooled** string                                                          |
-+| `DB_POOL_MAX`                                                 | `5`                                                                             |
-+| `WEB_ORIGIN`                                                  | the web project URL, e.g. `https://lifeos-web.vercel.app`                       |
-+| `TRUST_PROXY`                                                 | `true`                                                                          |
-+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `CODE_HMAC_SECRET` | three different random secrets                                                  |
-+| `MAIL_*`                                                      | a real SMTP account (see Mail)                                                  |
-+| `INTERNAL_SCHEDULER`                                          | `false` (functions sleep, so Vercel Cron triggers the jobs instead)             |
-+| `CRON_SECRET`                                                 | random, 16+ chars. Vercel sends it as `Authorization: Bearer` to the cron paths |
-+| `PROXY_SECRET`                                                | random, 32+ chars. Same value as in the web project                             |
-+| `VERCEL_SUPPORT_LARGE_REQUEST_BODY`                           | `1` (optional, see Limits)                                                      |
-+
-+## 4. Web project
-+
-+Second project from the same repo.
-+
-+- Root Directory: `apps/web`
-+- Build settings come from `apps/web/vercel.json`.
-+
-+| Name                     | Value                                                     |
-+| ------------------------ | --------------------------------------------------------- |
-+| `NEXT_PUBLIC_API_URL`    | `/api/v1`                                                 |
-+| `API_ORIGIN`             | the API project URL, e.g. `https://lifeos-api.vercel.app` |
-+| `PROXY_SECRET`           | same value as the API project                             |
-+| `NEXT_PUBLIC_SENTRY_DSN` | optional                                                  |
-+
-+`NEXT_PUBLIC_*` is baked in at build time, so redeploy the web project after changing it.
-+
-+## 5. Migrations
-+
-+Deploys never touch the schema. After merging a migration, run it once against Neon:
-+
-+- GitHub: add the secret `DATABASE_URL_DIRECT` (Neon **direct** string), then Actions > "Migrate production database" > Run workflow.
-+- Or locally: `DATABASE_URL='<direct string>' pnpm --filter api exec prisma migrate deploy`
-+
-+Run it before promoting an API deploy that needs the new columns. Migrations here are additive; for a
-+data-dropping one, back up first (Settings > Backup in the app).
-+
-+## 6. Smoke test
++To rehearse this without CI, create a scratch database locally and run:
 +
 +```bash
-+scripts/smoke.sh https://<web>.vercel.app            # public checks
-+scripts/smoke.sh https://<web>.vercel.app '<CRON_SECRET>'   # also runs both cron jobs once
++TARGET_DATABASE_URL=postgresql://user:pass@localhost:5432/scratch \
++BACKUP_PASSPHRASE=… scripts/db-restore-test.sh path/to/file.dump.gpg
 +```
 +
-+It checks the login page, `/api/v1/health` (database up), a 401 on `/auth/me`, that the API sees the
-+visitor IP (`x-ratelimit-source: forwarded`), HSTS, and that cron refuses callers without the secret.
-+If the "forwarded" check fails, `PROXY_SECRET` differs between the two projects (or is unset).
++It refuses non-local targets unless `ALLOW_REMOTE_RESTORE=1`, and the target database must be empty.
 +
-+## 7. Rollback
++## Limits
 +
-+Vercel > project > Deployments > pick the previous good one > Promote to Production (per project).
-+Migrations are not rolled back; keep them backward-compatible with the previous API version.
-+
-+## Mail
-+
-+Register needs a 6-digit emailed code, so production needs real SMTP. Without a domain, use a provider that
-+allows a verified single sender address (check its current free limits). Set `MAIL_HOST`, `MAIL_PORT`,
-+`MAIL_USER`, `MAIL_PASSWORD`, `MAIL_FROM`.
-+
-+## Limits and caveats
-+
-+- **Request body 4.5 MB** on Vercel Functions. Backup restore accepts up to 25 MB in the API, so larger
-+  files fail unless `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` (20 MiB, beta) is set on the API project.
-+- **Cron on Hobby** runs at most once a day with up to ~15 minutes of jitter. Both jobs are daily, so this fits.
-+- **Hobby is non-commercial.** Move to Pro before charging anyone.
-+- **Cold starts** make the first request after idle slower; Neon also wakes from suspend on its free tier.
-+- Rate limits are per visitor only while `x-ratelimit-source` is `forwarded`. If the secret is wrong the API
-+  falls back to the proxy's IP and everyone shares one bucket.
-diff --git a/scripts/smoke.sh b/scripts/smoke.sh
++- The dump is a snapshot, so you can lose up to a day of data. For finer recovery, Neon's own point-in-time
++  restore (history window depends on your plan, see the Neon console) complements this; this workflow is
++  the copy that lives outside Neon.
++- GitHub disables scheduled workflows after 60 days without repository activity. If the repo goes quiet,
++  re-enable it in the Actions tab (or push anything).
++- Artifacts are stored by GitHub, private to people with access to the repo. They are encrypted anyway.
++- The per-user backup in Settings (P2-13) is separate: it exports one user's money data as JSON.
+diff --git a/scripts/db-backup.sh b/scripts/db-backup.sh
 new file mode 100755
-index 0000000..d35c12b
+index 0000000..4f3f413
 --- /dev/null
-+++ b/scripts/smoke.sh
-@@ -0,0 +1,40 @@
++++ b/scripts/db-backup.sh
+@@ -0,0 +1,19 @@
 +#!/usr/bin/env bash
-+# Checks a deployed LifeOS from the outside. Usage:
-+#   scripts/smoke.sh https://your-web.vercel.app [CRON_SECRET]
-+# With CRON_SECRET it also runs both scheduled jobs once.
-+set -u
-+WEB="${1:?usage: smoke.sh <web url> [cron secret]}"
-+WEB="${WEB%/}"
-+CRON_SECRET="${2:-}"
-+fail=0
++# Encrypted logical backup of the whole database.
++#   DATABASE_URL=<direct url> BACKUP_PASSPHRASE=<secret> scripts/db-backup.sh [out-dir]
++# Writes <out-dir>/lifeos-YYYYMMDD-HHMMSS.dump.gpg and prints its path.
++# pg_dump must be the same major version as the server or newer.
++set -euo pipefail
 +
-+check() { # name, ok(0/1), detail
-+  if [ "$2" -eq 0 ]; then echo "PASS  $1"; else echo "FAIL  $1  ($3)"; fail=1; fi
-+}
-+status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
++: "${DATABASE_URL:?set DATABASE_URL (use the direct, not the pooled, Neon string)}"
++: "${BACKUP_PASSPHRASE:?set BACKUP_PASSPHRASE}"
++OUT_DIR="${1:-backups}"
++mkdir -p "$OUT_DIR"
++FILE="$OUT_DIR/lifeos-$(date -u +%Y%m%d-%H%M%S).dump.gpg"
 +
-+code=$(status "$WEB/en/login")
-+[ "$code" = "200" ]; check "web serves the login page" $? "got $code"
++pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" \
++  | gpg --batch --yes --symmetric --cipher-algo AES256 \
++        --pinentry-mode loopback --passphrase-fd 3 -o "$FILE" 3<<<"$BACKUP_PASSPHRASE"
 +
-+body=$(curl -s "$WEB/api/v1/health")
-+echo "$body" | grep -q '"db":"up"'; check "API reachable through the web app, database up" $? "got: $body"
++[ -s "$FILE" ] || { echo "backup is empty" >&2; rm -f "$FILE"; exit 1; }
++echo "$FILE"
+diff --git a/scripts/db-restore-test.sh b/scripts/db-restore-test.sh
+new file mode 100755
+index 0000000..5432ea8
+--- /dev/null
++++ b/scripts/db-restore-test.sh
+@@ -0,0 +1,44 @@
++#!/usr/bin/env bash
++# Restores an encrypted backup into a SCRATCH database and checks it.
++#   TARGET_DATABASE_URL=postgresql://.../scratch BACKUP_PASSPHRASE=<secret> \
++#   [SOURCE_DATABASE_URL=<url of the database the backup came from>] \
++#   scripts/db-restore-test.sh <file.dump.gpg>
++# Refuses to touch a non-local target unless ALLOW_REMOTE_RESTORE=1, so it can never overwrite production by accident.
++# With SOURCE_DATABASE_URL it also checks that the restored tables match the source.
++set -euo pipefail
 +
-+headers=$(curl -s -D - -o /dev/null "$WEB/api/v1/auth/me")
-+echo "$headers" | head -1 | grep -q " 401"; check "signed-out /auth/me answers 401" $? "$(echo "$headers" | head -1)"
-+echo "$headers" | tr -d '\r' | grep -iq '^x-ratelimit-source: forwarded$'
-+check "API sees each visitor's own IP (rate limits are per visitor)" $? "x-ratelimit-source was not 'forwarded': check PROXY_SECRET matches on both projects"
-+echo "$headers" | tr -d '\r' | grep -iq '^strict-transport-security:'
-+check "HSTS header present" $? "missing"
++FILE="${1:?usage: db-restore-test.sh <file.dump.gpg>}"
++: "${TARGET_DATABASE_URL:?set TARGET_DATABASE_URL (a scratch database)}"
++: "${BACKUP_PASSPHRASE:?set BACKUP_PASSPHRASE}"
 +
-+code=$(status "$WEB/api/v1/cron/recurring")
-+{ [ "$code" = "401" ] || [ "$code" = "404" ]; }; check "cron endpoint refuses callers without the secret" $? "got $code"
++host=$(printf '%s' "$TARGET_DATABASE_URL" | sed -E 's#^[a-z]+://([^@/]*@)?([^:/?]+).*#\2#')
++case "$host" in
++  localhost|127.0.0.1|::1) ;;
++  *) [ "${ALLOW_REMOTE_RESTORE:-}" = "1" ] || { echo "refusing to restore into '$host' (set ALLOW_REMOTE_RESTORE=1 if it really is a scratch database)" >&2; exit 2; } ;;
++esac
 +
-+if [ -n "$CRON_SECRET" ]; then
-+  for job in recurring tool-data-purge; do
-+    out=$(curl -s -H "Authorization: Bearer $CRON_SECRET" "$WEB/api/v1/cron/$job")
-+    echo "$out" | grep -q '"ok":true'; check "cron job $job runs" $? "got: $out"
-+  done
++psqlq() { psql "$1" -X -A -t -q -v ON_ERROR_STOP=1 -c "$2"; }
++
++echo "Restoring $FILE into $host ..."
++gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 -d "$FILE" 3<<<"$BACKUP_PASSPHRASE" \
++  | pg_restore --no-owner --no-privileges --exit-on-error --dbname "$TARGET_DATABASE_URL"
++
++TABLES_SQL="select table_name from information_schema.tables where table_schema='public' and table_type='BASE TABLE' order by 1"
++tables=$(psqlq "$TARGET_DATABASE_URL" "$TABLES_SQL")
++[ -n "$tables" ] || { echo "FAIL  no tables restored" >&2; exit 1; }
++
++migrations=$(psqlq "$TARGET_DATABASE_URL" 'select count(*) from "_prisma_migrations"')
++[ "$migrations" -gt 0 ] || { echo "FAIL  _prisma_migrations is empty" >&2; exit 1; }
++echo "PASS  $(echo "$tables" | wc -l | tr -d ' ') tables restored, $migrations migrations recorded"
++
++if [ -n "${SOURCE_DATABASE_URL:-}" ]; then
++  src=$(psqlq "$SOURCE_DATABASE_URL" "$TABLES_SQL")
++  [ "$src" = "$tables" ] || { echo "FAIL  table list differs from the source" >&2; diff <(echo "$src") <(echo "$tables") >&2 || true; exit 1; }
++  echo "PASS  table list matches the source"
 +fi
 +
-+[ "$fail" -eq 0 ] && echo "All checks passed." || echo "Some checks failed."
-+exit "$fail"
++echo "Row counts:"
++while read -r t; do
++  printf '  %-32s %s\n' "$t" "$(psqlq "$TARGET_DATABASE_URL" "select count(*) from \"$t\"")"
++done <<<"$tables"
++echo "Restore test passed."
