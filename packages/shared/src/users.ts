@@ -7,6 +7,8 @@ export const updateProfileSchema = z.object({
   locale: localeSchema.optional(),
   currency: currencySchema.optional(),
   them: themSchema.optional(),
+  // true when the welcome tour is finished or skipped, false to run it again
+  onboardingCompleted: z.boolean().optional(),
 });
 
 export type UpdateProfileInput = z.input<typeof updateProfileSchema>;

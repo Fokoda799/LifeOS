@@ -185,7 +185,45 @@
     "expandSidebar": "Expand sidebar",
     "addTool": "Add a tool"
   },
+  "Onboarding": {
+    "next": "Next",
+    "back": "Back",
+    "done": "Done",
+    "replay": "Replay the tour",
+    "steps": {
+      "welcome": {
+        "title": "Welcome to LifeOS",
+        "description": "A quick tour, about a minute. You can close it at any time and replay it from Settings."
+      },
+      "switcher": {
+        "title": "Your tools",
+        "description": "LifeOS is a set of tools in one place. Use this switcher to move between the tools you have added."
+      },
+      "nav": {
+        "title": "Find your way around",
+        "description": "Each tool has its own pages here. Money, for example, has accounts, budgets, goals and reports."
+      },
+      "tools": {
+        "title": "Add a tool",
+        "description": "New accounts start empty. Open Tools to add Money, and later Tasks and Training, when you want them. You can remove a tool again at any time."
+      },
+      "search": {
+        "title": "Search and jump",
+        "description": "Press Ctrl K (or ⌘ K) to open the command palette and go to any page, or add a transaction, in seconds."
+      },
+      "profile": {
+        "title": "Your account",
+        "description": "Change your name, language, currency and theme in Settings, or sign out from here."
+      },
+      "done": {
+        "title": "You’re all set",
+        "description": "Start with Tools and add Money, then create your first account. Have fun!"
+      }
+    }
+  },
   "Settings": {
+    "tourTitle": "Welcome tour",
+    "tourDescription": "Take the guided tour of LifeOS again.",
     "title": "Settings",
     "profileTitle": "Profile",
     "profileDescription": "How you appear in LifeOS.",

@@ -185,7 +185,45 @@
     "expandSidebar": "Développer la barre latérale",
     "addTool": "Ajouter un outil"
   },
+  "Onboarding": {
+    "next": "Suivant",
+    "back": "Retour",
+    "done": "Terminer",
+    "replay": "Rejouer la visite",
+    "steps": {
+      "welcome": {
+        "title": "Bienvenue dans LifeOS",
+        "description": "Une visite rapide, environ une minute. Vous pouvez la fermer à tout moment et la rejouer depuis les Paramètres."
+      },
+      "switcher": {
+        "title": "Vos outils",
+        "description": "LifeOS réunit plusieurs outils au même endroit. Ce sélecteur permet de passer d’un outil ajouté à un autre."
+      },
+      "nav": {
+        "title": "Repérez-vous",
+        "description": "Chaque outil a ses propres pages ici. Argent, par exemple, propose comptes, budgets, objectifs et rapports."
+      },
+      "tools": {
+        "title": "Ajouter un outil",
+        "description": "Un nouveau compte démarre vide. Ouvrez Outils pour ajouter Argent, puis Tâches et Entraînement plus tard. Vous pouvez retirer un outil à tout moment."
+      },
+      "search": {
+        "title": "Rechercher et naviguer",
+        "description": "Appuyez sur Ctrl K (ou ⌘ K) pour ouvrir la palette de commandes, aller à une page ou ajouter une transaction en quelques secondes."
+      },
+      "profile": {
+        "title": "Votre compte",
+        "description": "Modifiez votre nom, votre langue, votre devise et votre thème dans les Paramètres, ou déconnectez-vous ici."
+      },
+      "done": {
+        "title": "Tout est prêt",
+        "description": "Commencez par Outils et ajoutez Argent, puis créez votre premier compte. Bonne découverte !"
+      }
+    }
+  },
   "Settings": {
+    "tourTitle": "Visite guidée",
+    "tourDescription": "Refaites la visite guidée de LifeOS.",
     "title": "Paramètres",
     "profileTitle": "Profil",
     "profileDescription": "Comment vous apparaissez dans LifeOS.",

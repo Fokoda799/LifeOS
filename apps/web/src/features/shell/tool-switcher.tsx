@@ -33,6 +33,7 @@ export function ToolSwitcher({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          data-tour="tool-switcher"
           aria-label={`${ts("switchTool")}: ${label}`}
           title={collapsed ? label : undefined}
           className={cn(

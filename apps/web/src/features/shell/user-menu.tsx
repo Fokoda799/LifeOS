@@ -48,6 +48,7 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
         <DropdownMenuTrigger asChild>
           <button
             type="button"
+            data-tour="user-menu"
             aria-label={ts("userMenu")}
             title={collapsed ? display : undefined}
             className={cn(

@@ -33,6 +33,13 @@ export class UsersController {
     @CurrentUser() user: { id: string },
     @Body(new ZodValidationPipe(updateProfileSchema)) body: UpdateProfileInput,
   ) {
-    return this.users.toPublic(await this.users.update(user.id, body));
+    const { onboardingCompleted, ...profile } = body;
+    const updated = await this.users.update(user.id, {
+      ...profile,
+      ...(onboardingCompleted !== undefined && {
+        onboardingCompletedAt: onboardingCompleted ? new Date() : null,
+      }),
+    });
+    return this.users.toPublic(updated);
   }
 }

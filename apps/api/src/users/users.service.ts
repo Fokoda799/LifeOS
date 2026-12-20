@@ -34,6 +34,7 @@ export class UsersService {
       locale?: string;
       currency?: string;
       them?: string;
+      onboardingCompletedAt?: Date | null;
     },
   ) {
     // Always scoped to the authenticated user's own id.
@@ -51,6 +52,7 @@ export class UsersService {
     name: string | null;
     locale: string;
     currency: string;
+    onboardingCompletedAt?: Date | null;
   }): PublicUser {
     return userSchema.parse({
       id: user.id,
@@ -58,6 +60,7 @@ export class UsersService {
       name: user.name,
       locale: user.locale,
       currency: user.currency,
+      onboardingCompleted: Boolean(user.onboardingCompletedAt),
     });
   }
 }
