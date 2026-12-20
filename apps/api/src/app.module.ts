@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { MoneyModule } from './money/money.module.js';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottleModule } from './common/throttle.module.js';
+import { CronModule } from './common/cron.js';
 
 @Module({
   imports: [
@@ -23,7 +24,13 @@ import { ThrottleModule } from './common/throttle.module.js';
     }),
     MoneyModule,
     PrismaModule,
-    ScheduleModule.forRoot(),
+    // Off on a serverless host (INTERNAL_SCHEDULER=false): nothing keeps running there, so the
+    // jobs are started by GET /api/v1/cron/<job> instead. Read here, after ConfigModule has
+    // loaded the .env files into process.env.
+    ...(process.env.INTERNAL_SCHEDULER === 'false'
+      ? []
+      : [ScheduleModule.forRoot()]),
+    CronModule,
     UsersModule,
   ],
   controllers: [AppController, HealthController],

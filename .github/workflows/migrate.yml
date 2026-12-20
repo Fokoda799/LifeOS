@@ -1,0 +1,27 @@
+name: Migrate production database
+
+# Manual on purpose: run it after merging a migration and before (or right as) the new API
+# deploys. It applies pending migrations only; it never resets or creates anything.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HUSKY: "0"
+      # Neon's DIRECT (not pooled) connection string. Add it under Settings > Secrets > Actions.
+      DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter api exec prisma migrate deploy

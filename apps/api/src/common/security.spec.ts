@@ -35,6 +35,12 @@ class DemoController {
     return { ok: true };
   }
 
+  @Throttle(strictLimit(2))
+  @Post('api/v1/proxied')
+  proxied() {
+    return { ok: true };
+  }
+
   // Like every route behind the auth guard, which rejects these requests.
   @Throttle(strictLimit(3))
   @Get('api/v1/private')
@@ -153,5 +159,43 @@ describe('security', () => {
       statuses.push((await request(server).get('/api/v1/private')).status);
     }
     expect(statuses).toEqual([401, 401, 401, 429, 429]);
+  });
+
+  describe('behind the web app proxy', () => {
+    const SECRET = 'p'.repeat(32);
+    const call = (ip: string, secret = SECRET) =>
+      request(server)
+        .post('/api/v1/proxied')
+        .set('x-lifeos-client-ip', ip)
+        .set('x-lifeos-proxy-secret', secret)
+        .send({});
+
+    beforeAll(() => {
+      process.env.PROXY_SECRET = SECRET;
+    });
+    afterAll(() => {
+      delete process.env.PROXY_SECRET;
+    });
+
+    it('gives every visitor their own limit, not one shared by the proxy', async () => {
+      expect((await call('41.1.1.1')).status).toBe(201);
+      expect((await call('41.1.1.1')).status).toBe(201);
+      expect((await call('41.1.1.1')).status).toBe(429);
+      // A different visitor through the same proxy is unaffected.
+      const other = await call('41.2.2.2');
+      expect(other.status).toBe(201);
+      expect(other.headers['x-ratelimit-source']).toBe('forwarded');
+    });
+
+    it('does not let a caller without the secret pick its own bucket', async () => {
+      const statuses: number[] = [];
+      for (const ip of ['9.0.0.1', '9.0.0.2', '9.0.0.3']) {
+        const res = await call(ip, 'w'.repeat(32));
+        statuses.push(res.status);
+        expect(res.headers['x-ratelimit-source']).toBe('socket');
+      }
+      // Rotating the claimed IP changes nothing: they all share the real connection's limit.
+      expect(statuses).toEqual([201, 201, 429]);
+    });
   });
 });

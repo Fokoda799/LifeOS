@@ -13,6 +13,20 @@ export const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   DATABASE_URL: z.string().min(1),
+  // Connections this process may open to Postgres. Keep it low behind a connection pooler.
+  DB_POOL_MAX: z.coerce.number().int().positive().default(10),
+  // true: @Cron jobs run inside this process. false: an outside scheduler calls /api/v1/cron/<job>.
+  INTERNAL_SCHEDULER: z.enum(['true', 'false']).default('true'),
+  // Bearer token the outside scheduler (Vercel Cron) sends. Unset switches /api/v1/cron/* off.
+  CRON_SECRET: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.string().min(16).optional(),
+  ),
+  // Shared with the web app's proxy so it can pass on the visitor's IP (see common/client-key.ts).
+  PROXY_SECRET: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.string().min(32).optional(),
+  ),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
   JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().positive().default(900),

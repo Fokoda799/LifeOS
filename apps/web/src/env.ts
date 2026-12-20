@@ -1,7 +1,13 @@
 import { z } from "zod";
 
 const schema = z.object({
-  NEXT_PUBLIC_API_URL: z.string().url(),
+  // A full URL (local development) or a path such as /api/v1 (production, proxied by this app).
+  NEXT_PUBLIC_API_URL: z
+    .string()
+    .refine(
+      (v) => v.startsWith("/") || URL.canParse(v),
+      "Expected a URL or a path starting with /",
+    ),
   // Leave empty to turn error tracking off.
   NEXT_PUBLIC_SENTRY_DSN: z.preprocess(
     (v) => (v === "" ? undefined : v),
