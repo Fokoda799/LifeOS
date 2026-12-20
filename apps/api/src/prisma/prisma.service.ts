@@ -13,6 +13,7 @@ export class PrismaService
   constructor(config: ConfigService<Env, true>) {
     const adapter = new PrismaPg({
       connectionString: config.get('DATABASE_URL', { infer: true }),
+      max: config.get('DB_POOL_MAX', { infer: true }),
     });
     super({ adapter });
   }

@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import type { Response } from 'express';
+import { clientKey } from './client-key';
 
 const MINUTE_MS = 60_000;
 
@@ -23,6 +25,18 @@ export const strictLimit = (perMinute: number) => ({
       throttlers: [
         { name: 'default', ttl: MINUTE_MS, limit: DEFAULT_LIMIT_PER_MINUTE },
       ],
+      getTracker: (req, context) => {
+        const { key, source } = clientKey(
+          req as Parameters<typeof clientKey>[0],
+          process.env.PROXY_SECRET,
+        );
+        // Lets a deployment check that the proxy's visitor IP really arrives (see docs/deployment.md).
+        context
+          .switchToHttp()
+          .getResponse<Response>()
+          .setHeader('x-ratelimit-source', source);
+        return key;
+      },
     }),
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

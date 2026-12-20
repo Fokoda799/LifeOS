@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "pnpm --filter @lifeos/shared build && DATABASE_URL=\"${DATABASE_URL:-postgresql://build:build@localhost:5432/build}\" pnpm --filter api db:generate && pnpm --filter api build",
+  "crons": [
+    { "path": "/api/v1/cron/recurring", "schedule": "5 0 * * *" },
+    { "path": "/api/v1/cron/tool-data-purge", "schedule": "0 3 * * *" }
+  ]
+}

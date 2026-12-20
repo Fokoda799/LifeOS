@@ -1,820 +1,762 @@
+diff --git a/.env.example b/.env.example
+index 52960da..b2d2617 100644
+--- a/.env.example
++++ b/.env.example
+@@ -12,0 +13,5 @@ TRUST_PROXY=false
++# Serverless hosts (Vercel) only. See docs/deployment.md.
++# DB_POOL_MAX=5
++# INTERNAL_SCHEDULER=false
++# CRON_SECRET=<16+ random characters>
++# PROXY_SECRET=<32+ random characters, same value in the web app>
+diff --git a/.github/workflows/migrate.yml b/.github/workflows/migrate.yml
+new file mode 100644
+index 0000000..171c18d
+--- /dev/null
++++ b/.github/workflows/migrate.yml
+@@ -0,0 +1,27 @@
++name: Migrate production database
++
++# Manual on purpose: run it after merging a migration and before (or right as) the new API
++# deploys. It applies pending migrations only; it never resets or creates anything.
++on:
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++jobs:
++  migrate:
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    env:
++      HUSKY: "0"
++      # Neon's DIRECT (not pooled) connection string. Add it under Settings > Secrets > Actions.
++      DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
++    steps:
++      - uses: actions/checkout@v4
++      - uses: pnpm/action-setup@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 24
++          cache: pnpm
++      - run: pnpm install --frozen-lockfile
++      - run: pnpm --filter api exec prisma migrate deploy
 diff --git a/AGENTS.md b/AGENTS.md
-index ae3d187..d907ac8 100644
+index ae3d187..51bfdcf 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -89,6 +89,8 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
- - App shell: the active tool comes from the pathname (`activeToolId` in `features/shell/navigation.ts`) and is set as `data-tool` on the shell root (repeat it on portals like Sheet). Sidebar links per context live in `navigation.ts`; flip `enabled: true` when a page ships.
- - **Tools are opt-in.** The sidebar switcher, command palette and dashboard read the user's added tools with `useUserTools()` / `useAddedToolIds()` (`features/tools/use-user-tools.ts`). `/tools` is the gallery with details and remove dialogs. Every tool's route folder has a `layout.tsx` wrapping its pages in `<ToolGate toolId="…">`, the web counterpart of the API's `@RequireTool`. A new tool needs `Tools.<id>.{name,tagline,description,features.*}` in all three message files.
- 
-+- **Welcome tour.** The first-login tour uses Driver.js and lives in `features/onboarding/`. Steps are listed in `tour-steps.ts` and point at `data-tour="..."` markers in the shell; a step whose target isn't on screen is skipped (phones, for instance). Completion is stored per user (`User.onboardingCompletedAt`, exposed as `onboardingCompleted`), and Settings can replay it. A new tool or major feature that changes the first steps a user takes should add or edit a step and its `Onboarding.steps.<key>` texts in all three message files. Tour CSS uses theme tokens only.
+@@ -91,0 +92,9 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
++## Deployment
 +
- ## Working style
- 
- - One tracker task at a time. Small commits using conventional messages (`feat:`, `fix:`, `chore:`).
-diff --git a/apps/api/src/users/users.controller.spec.ts b/apps/api/src/users/users.controller.spec.ts
++Vercel (web + API as two projects) and Neon; the runbook is `docs/deployment.md`.
++
++- The browser calls `/api/v1/*` on the web origin; `apps/web/src/proxy.ts` rewrites it to `API_ORIGIN`. Keep it that way: cookies are `SameSite=Lax`.
++- Vercel overwrites `X-Forwarded-For`, so the proxy sends the visitor IP in `x-lifeos-client-ip` with `PROXY_SECRET`. `common/client-key.ts` trusts that header only when the secret matches. Never trust it otherwise.
++- Serverless functions do not run `@Cron`. In production `INTERNAL_SCHEDULER=false` and Vercel Cron calls `GET /api/v1/cron/<job>` (bearer `CRON_SECRET`). A new scheduled job must register itself in `CronRegistry` and be added to `apps/api/vercel.json`.
++- Migrations are run by hand (`migrate.yml` workflow) with the direct Neon URL, never at deploy time.
++
+diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
+index 779f5e3..c0b1e36 100644
+--- a/apps/api/src/app.module.ts
++++ b/apps/api/src/app.module.ts
+@@ -12,0 +13 @@ import { ThrottleModule } from './common/throttle.module.js';
++import { CronModule } from './common/cron.js';
+@@ -26 +27,7 @@ import { ThrottleModule } from './common/throttle.module.js';
+-    ScheduleModule.forRoot(),
++    // Off on a serverless host (INTERNAL_SCHEDULER=false): nothing keeps running there, so the
++    // jobs are started by GET /api/v1/cron/<job> instead. Read here, after ConfigModule has
++    // loaded the .env files into process.env.
++    ...(process.env.INTERNAL_SCHEDULER === 'false'
++      ? []
++      : [ScheduleModule.forRoot()]),
++    CronModule,
+diff --git a/apps/api/src/common/client-key.spec.ts b/apps/api/src/common/client-key.spec.ts
 new file mode 100644
-index 0000000..38c7dc4
+index 0000000..a5e407d
 --- /dev/null
-+++ b/apps/api/src/users/users.controller.spec.ts
-@@ -0,0 +1,77 @@
-+import { describe, expect, it, vi } from 'vitest';
-+import { UsersController } from './users.controller';
-+import { UsersService } from './users.service';
++++ b/apps/api/src/common/client-key.spec.ts
+@@ -0,0 +1,72 @@
++import { describe, expect, it } from 'vitest';
++import { clientKey, CLIENT_IP_HEADER, PROXY_SECRET_HEADER } from './client-key';
 +
-+const row = {
-+  id: 'u1',
-+  email: 'a@b.co',
-+  name: 'Abdellah',
-+  locale: 'en',
-+  currency: 'MAD',
-+  onboardingCompletedAt: null as Date | null,
-+};
-+
-+function setup() {
-+  const prisma = { user: { update: vi.fn().mockResolvedValue(row) } };
-+  const service = new UsersService(prisma as never);
-+  return { prisma, controller: new UsersController(service) };
-+}
-+
-+describe('UsersService.toPublic', () => {
-+  const service = new UsersService({} as never);
-+
-+  it('reports the tour as not done until a completion date exists', () => {
-+    expect(service.toPublic(row).onboardingCompleted).toBe(false);
-+    expect(
-+      service.toPublic({ ...row, onboardingCompletedAt: undefined })
-+        .onboardingCompleted,
-+    ).toBe(false);
-+    expect(
-+      service.toPublic({ ...row, onboardingCompletedAt: new Date() })
-+        .onboardingCompleted,
-+    ).toBe(true);
-+  });
-+
-+  it('never exposes the completion date or a password hash', () => {
-+    const out = service.toPublic({
-+      ...row,
-+      onboardingCompletedAt: new Date(),
-+      passwordHash: 'secret',
-+    } as never);
-+    expect(Object.keys(out).sort()).toEqual(
-+      [
-+        'currency',
-+        'email',
-+        'id',
-+        'locale',
-+        'name',
-+        'onboardingCompleted',
-+      ].sort(),
-+    );
-+  });
++const SECRET = 's'.repeat(32);
++const req = (
++  headers: Record<string, string | string[]>,
++  ip = '76.76.21.9',
++) => ({
++  ip,
++  headers,
 +});
 +
-+describe('PATCH /users/me onboarding flag', () => {
-+  it('stores the completion time when the tour is finished', async () => {
-+    const { prisma, controller } = setup();
-+    await controller.updateMe({ id: 'u1' }, { onboardingCompleted: true });
-+    const call = prisma.user.update.mock.calls[0][0];
-+    expect(call.where).toEqual({ id: 'u1' });
-+    expect(call.data.onboardingCompletedAt).toBeInstanceOf(Date);
-+    expect(call.data).not.toHaveProperty('onboardingCompleted');
-+  });
-+
-+  it('clears it when set to false', async () => {
-+    const { prisma, controller } = setup();
-+    await controller.updateMe({ id: 'u1' }, { onboardingCompleted: false });
-+    expect(
-+      prisma.user.update.mock.calls[0][0].data.onboardingCompletedAt,
-+    ).toBeNull();
-+  });
-+
-+  it('leaves it alone for ordinary profile edits', async () => {
-+    const { prisma, controller } = setup();
-+    await controller.updateMe({ id: 'u1' }, { name: 'New' });
-+    expect(prisma.user.update.mock.calls[0][0].data).toEqual({ name: 'New' });
-+  });
-+});
-diff --git a/apps/api/src/users/users.controller.ts b/apps/api/src/users/users.controller.ts
-index fdbf202..d8d7c01 100644
---- a/apps/api/src/users/users.controller.ts
-+++ b/apps/api/src/users/users.controller.ts
-@@ -33,6 +33,13 @@ export class UsersController {
-     @CurrentUser() user: { id: string },
-     @Body(new ZodValidationPipe(updateProfileSchema)) body: UpdateProfileInput,
-   ) {
--    return this.users.toPublic(await this.users.update(user.id, body));
-+    const { onboardingCompleted, ...profile } = body;
-+    const updated = await this.users.update(user.id, {
-+      ...profile,
-+      ...(onboardingCompleted !== undefined && {
-+        onboardingCompletedAt: onboardingCompleted ? new Date() : null,
-+      }),
++describe('clientKey', () => {
++  it('uses the connection address when no proxy is involved', () => {
++    expect(clientKey(req({}), SECRET)).toEqual({
++      key: '76.76.21.9',
++      source: 'socket',
 +    });
-+    return this.users.toPublic(updated);
-   }
- }
-diff --git a/apps/api/src/users/users.service.ts b/apps/api/src/users/users.service.ts
-index 36b495e..04ac2af 100644
---- a/apps/api/src/users/users.service.ts
-+++ b/apps/api/src/users/users.service.ts
-@@ -34,6 +34,7 @@ export class UsersService {
-       locale?: string;
-       currency?: string;
-       them?: string;
-+      onboardingCompletedAt?: Date | null;
-     },
-   ) {
-     // Always scoped to the authenticated user's own id.
-@@ -51,6 +52,7 @@ export class UsersService {
-     name: string | null;
-     locale: string;
-     currency: string;
-+    onboardingCompletedAt?: Date | null;
-   }): PublicUser {
-     return userSchema.parse({
-       id: user.id,
-@@ -58,6 +60,7 @@ export class UsersService {
-       name: user.name,
-       locale: user.locale,
-       currency: user.currency,
-+      onboardingCompleted: Boolean(user.onboardingCompletedAt),
-     });
-   }
- }
-diff --git a/apps/web/e2e/auth.spec.ts b/apps/web/e2e/auth.spec.ts
-index a6a6db9..457e15a 100644
---- a/apps/web/e2e/auth.spec.ts
-+++ b/apps/web/e2e/auth.spec.ts
-@@ -1,6 +1,14 @@
- import { readFileSync } from "node:fs";
- import { expect, test } from "@playwright/test";
--import { PASSWORD, USER_FILE, readCode, registerUser, signOut, uniqueEmail } from "./helpers";
-+import {
-+  PASSWORD,
-+  USER_FILE,
-+  readCode,
-+  registerUser,
-+  signOut,
-+  skipTour,
-+  uniqueEmail,
-+} from "./helpers";
- 
- test.describe("authentication", () => {
-   test("signed-out visitors are sent to the login page", async ({ page }) => {
-@@ -31,6 +39,32 @@ test.describe("authentication", () => {
-     }
-   });
- 
-+  test("a new account gets the welcome tour once, and can replay it from Settings", async ({
-+    page,
-+  }) => {
-+    await registerUser(page, uniqueEmail("tour"), { keepTour: true });
-+
-+    const popover = page.locator(".driver-popover");
-+    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
-+    await expect(popover.getByText("1 / 7")).toBeVisible();
-+
-+    await popover.getByRole("button", { name: "Next" }).click();
-+    await expect(popover.getByText("Your tools")).toBeVisible();
-+    await popover.getByRole("button", { name: "Back" }).click();
-+    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
-+
-+    // Skipping counts as finishing: it must not come back after a reload.
-+    await skipTour(page);
-+    await page.reload();
-+    await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
-+    await page.waitForTimeout(1500);
-+    await expect(popover).toHaveCount(0);
-+
-+    await page.goto("/en/settings");
-+    await page.getByRole("button", { name: "Replay the tour" }).click();
-+    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
 +  });
 +
-   test("a forgotten password can be reset with the emailed code", async ({ page }) => {
-     // Uses its own user so the shared one keeps its password.
-     const email = uniqueEmail("reset");
-diff --git a/apps/web/e2e/helpers.ts b/apps/web/e2e/helpers.ts
-index e09ebb3..94e1f3e 100644
---- a/apps/web/e2e/helpers.ts
-+++ b/apps/web/e2e/helpers.ts
-@@ -39,8 +39,27 @@ export async function readCode(email: string): Promise<string> {
-   return code as string;
- }
- 
--/** Register through the UI (email, emailed code, password) and land on the dashboard. */
--export async function registerUser(page: Page, email: string, password = PASSWORD) {
-+/** A new account sees the welcome tour at once. Close it, and wait until that is saved. */
-+export async function skipTour(page: Page) {
-+  const close = page.locator(".driver-popover-close-btn");
-+  await expect(close).toBeVisible();
-+  await Promise.all([
-+    page.waitForResponse((r) => r.url().endsWith("/users/me") && r.request().method() === "PATCH"),
-+    close.click(),
-+  ]);
-+  await expect(page.locator(".driver-popover")).toHaveCount(0);
-+}
-+
-+/**
-+ * Register through the UI (email, emailed code, password) and land on the dashboard.
-+ * The welcome tour is closed unless `keepTour` is set.
-+ */
-+export async function registerUser(
-+  page: Page,
-+  email: string,
-+  options: { password?: string; keepTour?: boolean } = {},
-+) {
-+  const password = options.password ?? PASSWORD;
-   await page.goto("/en/register");
-   await page.getByLabel("Email").fill(email);
-   await page.getByRole("button", { name: "Continue" }).click();
-@@ -53,6 +72,7 @@ export async function registerUser(page: Page, email: string, password = PASSWOR
-   await page.getByRole("button", { name: "Create account" }).click();
- 
-   await page.waitForURL(/\/dashboard/);
-+  if (!options.keepTour) await skipTour(page);
- }
- 
- export async function signOut(page: Page) {
-diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 25b0445..06cd9f6 100644
---- a/apps/web/messages/ar.json
-+++ b/apps/web/messages/ar.json
-@@ -178,7 +178,45 @@
-     "expandSidebar": "توسيع الشريط الجانبي",
-     "addTool": "إضافة أداة"
-   },
-+  "Onboarding": {
-+    "next": "التالي",
-+    "back": "السابق",
-+    "done": "تم",
-+    "replay": "إعادة الجولة",
-+    "steps": {
-+      "welcome": {
-+        "title": "مرحبًا بك في LifeOS",
-+        "description": "جولة سريعة تستغرق نحو دقيقة. يمكنك إغلاقها في أي وقت وإعادتها من الإعدادات."
-+      },
-+      "switcher": {
-+        "title": "أدواتك",
-+        "description": "LifeOS مجموعة أدوات في مكان واحد. استخدم هذا المبدّل للتنقل بين الأدوات التي أضفتها."
-+      },
-+      "nav": {
-+        "title": "تنقّل بسهولة",
-+        "description": "لكل أداة صفحاتها الخاصة هنا. فأداة المال مثلًا تضم الحسابات والميزانيات والأهداف والتقارير."
-+      },
-+      "tools": {
-+        "title": "أضف أداة",
-+        "description": "يبدأ الحساب الجديد فارغًا. افتح الأدوات لإضافة المال، ثم المهام والتدريب لاحقًا عندما تريد. يمكنك إزالة أي أداة في أي وقت."
-+      },
-+      "search": {
-+        "title": "ابحث وانتقل",
-+        "description": "اضغط Ctrl K (أو ⌘ K) لفتح لوحة الأوامر والانتقال إلى أي صفحة أو إضافة معاملة بثوانٍ."
-+      },
-+      "profile": {
-+        "title": "حسابك",
-+        "description": "غيّر اسمك ولغتك وعملتك ومظهرك من الإعدادات، أو سجّل الخروج من هنا."
-+      },
-+      "done": {
-+        "title": "أنت جاهز",
-+        "description": "ابدأ بفتح الأدوات وإضافة المال، ثم أنشئ حسابك الأول. استمتع!"
-+      }
-+    }
-+  },
-   "Settings": {
-+    "tourTitle": "الجولة التعريفية",
-+    "tourDescription": "أعد الجولة الإرشادية في LifeOS.",
-     "title": "الإعدادات",
-     "profileTitle": "الملف الشخصي",
-     "profileDescription": "كيف تظهر في LifeOS.",
-diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 2798af9..2d4e2bf 100644
---- a/apps/web/messages/en.json
-+++ b/apps/web/messages/en.json
-@@ -178,7 +178,45 @@
-     "expandSidebar": "Expand sidebar",
-     "addTool": "Add a tool"
-   },
-+  "Onboarding": {
-+    "next": "Next",
-+    "back": "Back",
-+    "done": "Done",
-+    "replay": "Replay the tour",
-+    "steps": {
-+      "welcome": {
-+        "title": "Welcome to LifeOS",
-+        "description": "A quick tour, about a minute. You can close it at any time and replay it from Settings."
-+      },
-+      "switcher": {
-+        "title": "Your tools",
-+        "description": "LifeOS is a set of tools in one place. Use this switcher to move between the tools you have added."
-+      },
-+      "nav": {
-+        "title": "Find your way around",
-+        "description": "Each tool has its own pages here. Money, for example, has accounts, budgets, goals and reports."
-+      },
-+      "tools": {
-+        "title": "Add a tool",
-+        "description": "New accounts start empty. Open Tools to add Money, and later Tasks and Training, when you want them. You can remove a tool again at any time."
-+      },
-+      "search": {
-+        "title": "Search and jump",
-+        "description": "Press Ctrl K (or ⌘ K) to open the command palette and go to any page, or add a transaction, in seconds."
-+      },
-+      "profile": {
-+        "title": "Your account",
-+        "description": "Change your name, language, currency and theme in Settings, or sign out from here."
-+      },
-+      "done": {
-+        "title": "You’re all set",
-+        "description": "Start with Tools and add Money, then create your first account. Have fun!"
-+      }
-+    }
-+  },
-   "Settings": {
-+    "tourTitle": "Welcome tour",
-+    "tourDescription": "Take the guided tour of LifeOS again.",
-     "title": "Settings",
-     "profileTitle": "Profile",
-     "profileDescription": "How you appear in LifeOS.",
-diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index abedde1..9487458 100644
---- a/apps/web/messages/fr.json
-+++ b/apps/web/messages/fr.json
-@@ -178,7 +178,45 @@
-     "expandSidebar": "Développer la barre latérale",
-     "addTool": "Ajouter un outil"
-   },
-+  "Onboarding": {
-+    "next": "Suivant",
-+    "back": "Retour",
-+    "done": "Terminer",
-+    "replay": "Rejouer la visite",
-+    "steps": {
-+      "welcome": {
-+        "title": "Bienvenue dans LifeOS",
-+        "description": "Une visite rapide, environ une minute. Vous pouvez la fermer à tout moment et la rejouer depuis les Paramètres."
-+      },
-+      "switcher": {
-+        "title": "Vos outils",
-+        "description": "LifeOS réunit plusieurs outils au même endroit. Ce sélecteur permet de passer d’un outil ajouté à un autre."
-+      },
-+      "nav": {
-+        "title": "Repérez-vous",
-+        "description": "Chaque outil a ses propres pages ici. Argent, par exemple, propose comptes, budgets, objectifs et rapports."
-+      },
-+      "tools": {
-+        "title": "Ajouter un outil",
-+        "description": "Un nouveau compte démarre vide. Ouvrez Outils pour ajouter Argent, puis Tâches et Entraînement plus tard. Vous pouvez retirer un outil à tout moment."
-+      },
-+      "search": {
-+        "title": "Rechercher et naviguer",
-+        "description": "Appuyez sur Ctrl K (ou ⌘ K) pour ouvrir la palette de commandes, aller à une page ou ajouter une transaction en quelques secondes."
-+      },
-+      "profile": {
-+        "title": "Votre compte",
-+        "description": "Modifiez votre nom, votre langue, votre devise et votre thème dans les Paramètres, ou déconnectez-vous ici."
-+      },
-+      "done": {
-+        "title": "Tout est prêt",
-+        "description": "Commencez par Outils et ajoutez Argent, puis créez votre premier compte. Bonne découverte !"
-+      }
-+    }
-+  },
-   "Settings": {
-+    "tourTitle": "Visite guidée",
-+    "tourDescription": "Refaites la visite guidée de LifeOS.",
-     "title": "Paramètres",
-     "profileTitle": "Profil",
-     "profileDescription": "Comment vous apparaissez dans LifeOS.",
-diff --git a/apps/web/src/app/[locale]/(app)/settings/page.tsx b/apps/web/src/app/[locale]/(app)/settings/page.tsx
-index 8cfd3e9..8233094 100644
---- a/apps/web/src/app/[locale]/(app)/settings/page.tsx
-+++ b/apps/web/src/app/[locale]/(app)/settings/page.tsx
-@@ -3,6 +3,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
- import { PreferencesForm } from "@/features/settings/preferences-form";
- import { ProfileForm } from "@/features/settings/profile-form";
- import { SettingsSection } from "@/features/settings/settings-section";
-+import { ReplayTour } from "@/features/onboarding/replay-tour";
- import { DataSection } from "@/features/settings/data-section";
- 
- export default function SettingsPage() {
-@@ -21,6 +22,9 @@ export default function SettingsPage() {
-           <ThemeToggle />
-         </div>
-       </SettingsSection>
-+      <SettingsSection title={t("tourTitle")} description={t("tourDescription")}>
-+        <ReplayTour />
-+      </SettingsSection>
-       <DataSection />
-     </div>
-   );
-diff --git a/apps/web/src/features/onboarding/replay-tour.tsx b/apps/web/src/features/onboarding/replay-tour.tsx
-new file mode 100644
-index 0000000..0a25655
---- /dev/null
-+++ b/apps/web/src/features/onboarding/replay-tour.tsx
-@@ -0,0 +1,17 @@
-+"use client";
-+
-+import { Compass } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { Button } from "@/components/ui/button";
-+import { useTour } from "./tour-provider";
-+
-+export function ReplayTour() {
-+  const t = useTranslations("Onboarding");
-+  const { start } = useTour();
-+  return (
-+    <Button variant="outline" onClick={start}>
-+      <Compass aria-hidden />
-+      {t("replay")}
-+    </Button>
-+  );
-+}
-diff --git a/apps/web/src/features/onboarding/tour-provider.tsx b/apps/web/src/features/onboarding/tour-provider.tsx
-new file mode 100644
-index 0000000..d4a9a5c
---- /dev/null
-+++ b/apps/web/src/features/onboarding/tour-provider.tsx
-@@ -0,0 +1,94 @@
-+"use client";
-+
-+import { driver, type Driver } from "driver.js";
-+import "driver.js/dist/driver.css";
-+import "./tour.css";
-+import { useTranslations } from "next-intl";
-+import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
-+import { useMe } from "@/features/auth/use-auth";
-+import { useUpdateProfile } from "@/features/settings/use-update-profile";
-+import { availableSteps } from "./tour-steps";
-+
-+const TourContext = createContext<{ start: () => void }>({ start: () => {} });
-+
-+/** `const { start } = useTour()` replays the tour, for example from Settings. */
-+export function useTour() {
-+  return useContext(TourContext);
-+}
-+
-+/** Wait for the shell to paint before pointing at it. */
-+const AUTO_START_DELAY_MS = 700;
-+
-+export function TourProvider({ children }: { children: React.ReactNode }) {
-+  const t = useTranslations("Onboarding");
-+  const { data: user } = useMe();
-+  const { mutate: saveProfile } = useUpdateProfile();
-+  const active = useRef<Driver | null>(null);
-+  const unmounting = useRef(false);
-+  const autoStarted = useRef(false);
-+
-+  // The latest values, read when the tour ends, without restarting it on every render.
-+  const latest = useRef({ done: user?.onboardingCompleted ?? false, saveProfile });
-+  useEffect(() => {
-+    latest.current = { done: user?.onboardingCompleted ?? false, saveProfile };
-+  });
-+
-+  const start = useCallback(() => {
-+    if (active.current) return;
-+    const steps = availableSteps();
-+    if (steps.length < 2) return;
-+
-+    const tour = driver({
-+      showProgress: true,
-+      progressText: "{{current}} / {{total}}",
-+      nextBtnText: t("next"),
-+      prevBtnText: t("back"),
-+      doneBtnText: t("done"),
-+      popoverClass: "lifeos-tour",
-+      overlayOpacity: 0.55,
-+      stagePadding: 6,
-+      stageRadius: 14,
-+      allowClose: true,
-+      steps: steps.map((s) => ({
-+        element: s.selector,
-+        popover: {
-+          title: t(`steps.${s.key}.title`),
-+          description: t(`steps.${s.key}.description`),
-+        },
-+      })),
-+      // Closing, skipping and finishing all end here: the tour is skippable, so any exit counts.
-+      onDestroyed: () => {
-+        active.current = null;
-+        if (!unmounting.current && !latest.current.done) {
-+          latest.current.saveProfile({ onboardingCompleted: true });
-+        }
-+      },
++  it('believes the forwarded visitor IP when the proxy secret matches', () => {
++    const r = req({
++      [CLIENT_IP_HEADER]: '41.248.10.5',
++      [PROXY_SECRET_HEADER]: SECRET,
 +    });
-+    active.current = tour;
-+    tour.drive();
-+  }, [t]);
++    expect(clientKey(r, SECRET)).toEqual({
++      key: '41.248.10.5',
++      source: 'forwarded',
++    });
++  });
 +
-+  // First visit: start once, as soon as we know the user hasn't seen the tour.
-+  const needsTour = user ? !user.onboardingCompleted : false;
-+  useEffect(() => {
-+    if (!needsTour || autoStarted.current) return;
-+    // Marked when it really starts, not when it is scheduled: a re-render (or React strict mode)
-+    // clears the timer below, and the next run has to be able to schedule it again.
-+    const id = window.setTimeout(() => {
-+      autoStarted.current = true;
-+      start();
-+    }, AUTO_START_DELAY_MS);
-+    return () => window.clearTimeout(id);
-+  }, [needsTour, start]);
++  it('ignores a forwarded IP with the wrong or a missing secret', () => {
++    const wrong = req({
++      [CLIENT_IP_HEADER]: '1.2.3.4',
++      [PROXY_SECRET_HEADER]: 'x'.repeat(32),
++    });
++    const none = req({ [CLIENT_IP_HEADER]: '1.2.3.4' });
++    expect(clientKey(wrong, SECRET).key).toBe('76.76.21.9');
++    expect(clientKey(none, SECRET).key).toBe('76.76.21.9');
++  });
 +
-+  useEffect(() => {
-+    unmounting.current = false;
-+    return () => {
-+      unmounting.current = true;
-+      active.current?.destroy();
++  it('ignores the header entirely when no PROXY_SECRET is configured', () => {
++    const r = req({
++      [CLIENT_IP_HEADER]: '1.2.3.4',
++      [PROXY_SECRET_HEADER]: SECRET,
++    });
++    expect(clientKey(r, undefined).source).toBe('socket');
++    expect(clientKey(r, '').source).toBe('socket');
++  });
++
++  it('rejects a forwarded value that is not an IP address', () => {
++    const r = req({
++      [CLIENT_IP_HEADER]: 'not-an-ip, 1.2.3.4',
++      [PROXY_SECRET_HEADER]: SECRET,
++    });
++    expect(clientKey(r, SECRET)).toEqual({
++      key: '76.76.21.9',
++      source: 'socket',
++    });
++  });
++
++  it('copes with repeated headers and a missing connection address', () => {
++    const r = {
++      headers: {
++        [CLIENT_IP_HEADER]: ['9.9.9.9'],
++        [PROXY_SECRET_HEADER]: [SECRET],
++      },
 +    };
-+  }, []);
-+
-+  const value = useMemo(() => ({ start }), [start]);
-+  return <TourContext.Provider value={value}>{children}</TourContext.Provider>;
-+}
-diff --git a/apps/web/src/features/onboarding/tour-steps.ts b/apps/web/src/features/onboarding/tour-steps.ts
++    expect(clientKey(r, SECRET).key).toBe('9.9.9.9');
++    expect(clientKey({ headers: {} }, SECRET).key).toBe('unknown');
++  });
++});
+diff --git a/apps/api/src/common/client-key.ts b/apps/api/src/common/client-key.ts
 new file mode 100644
-index 0000000..b561200
+index 0000000..3fbf9ad
 --- /dev/null
-+++ b/apps/web/src/features/onboarding/tour-steps.ts
-@@ -0,0 +1,31 @@
-+/**
-+ * The welcome tour. To teach a new tool, add a step here and its texts under
-+ * `Onboarding.steps.<key>` in all three message files. A step with a `selector` is skipped
-+ * when that element isn't on screen (on a phone the sidebar is closed, for example), and a
-+ * step without one is shown as a centred card.
-+ */
-+export type TourStep = {
-+  key: "welcome" | "switcher" | "nav" | "tools" | "search" | "profile" | "done";
-+  selector?: string;
++++ b/apps/api/src/common/client-key.ts
+@@ -0,0 +1,48 @@
++import { timingSafeEqual } from 'node:crypto';
++import { isIP } from 'node:net';
++
++/** Set by the web app's proxy: the visitor's IP, and a shared secret proving the proxy sent it. */
++export const CLIENT_IP_HEADER = 'x-lifeos-client-ip';
++export const PROXY_SECRET_HEADER = 'x-lifeos-proxy-secret';
++
++type RequestLike = {
++  ip?: string;
++  headers: Record<string, string | string[] | undefined>;
 +};
 +
-+export const TOUR_STEPS: TourStep[] = [
-+  { key: "welcome" },
-+  { key: "switcher", selector: '[data-tour="tool-switcher"]' },
-+  { key: "nav", selector: '[data-tour="nav"]' },
-+  // Teaches how to add tools. Only the dashboard menu has this link, so it is skipped elsewhere.
-+  { key: "tools", selector: '[data-tour="tools-link"]' },
-+  { key: "search", selector: '[data-tour="search"]' },
-+  { key: "profile", selector: '[data-tour="user-menu"]' },
-+  { key: "done" },
-+];
-+
-+export function isOnScreen(selector: string): boolean {
-+  const el = document.querySelector(selector);
-+  return !!el && el.getClientRects().length > 0;
++function first(value: string | string[] | undefined): string | undefined {
++  return Array.isArray(value) ? value[0] : value;
 +}
 +
-+/** Steps whose target is missing or hidden are dropped. */
-+export function availableSteps(steps: TourStep[] = TOUR_STEPS): TourStep[] {
-+  return steps.filter((s) => !s.selector || isOnScreen(s.selector));
++export function safeEqual(a: string, b: string): boolean {
++  const left = Buffer.from(a);
++  const right = Buffer.from(b);
++  return left.length === right.length && timingSafeEqual(left, right);
 +}
-diff --git a/apps/web/src/features/onboarding/tour.css b/apps/web/src/features/onboarding/tour.css
++
++/**
++ * Who is calling, for rate limiting.
++ *
++ * When the web app proxies /api/v1 to this API (the Vercel setup), every request reaches us from
++ * the proxy, and Vercel overwrites X-Forwarded-For with the proxy's address, so all visitors
++ * would share one limit. The proxy therefore adds the visitor's IP plus PROXY_SECRET. The IP is
++ * only believed when the secret matches, so nobody else can choose their own rate-limit bucket.
++ * Everyone else (direct calls, mobile apps) is identified by the connection, as before.
++ */
++export function clientKey(
++  req: RequestLike,
++  proxySecret?: string,
++): { key: string; source: 'forwarded' | 'socket' } {
++  const secret = first(req.headers[PROXY_SECRET_HEADER]);
++  const forwarded = first(req.headers[CLIENT_IP_HEADER])?.trim();
++  if (
++    proxySecret &&
++    secret &&
++    safeEqual(secret, proxySecret) &&
++    forwarded &&
++    isIP(forwarded)
++  ) {
++    return { key: forwarded, source: 'forwarded' };
++  }
++  return { key: req.ip ?? 'unknown', source: 'socket' };
++}
+diff --git a/apps/api/src/common/cron.spec.ts b/apps/api/src/common/cron.spec.ts
 new file mode 100644
-index 0000000..6a1d913
+index 0000000..7fcd3c4
 --- /dev/null
-+++ b/apps/web/src/features/onboarding/tour.css
-@@ -0,0 +1,83 @@
-+/* Driver.js popover in the LifeOS look: flat card, 2px border, chunky buttons.
-+   Only theme tokens are used, so light, dark and the tool accent all work. */
-+.driver-popover.lifeos-tour {
-+  background: var(--card);
-+  color: var(--card-foreground);
-+  border: 2px solid var(--border);
-+  border-radius: 1.25rem;
-+  padding: 1.25rem;
-+  box-shadow: none;
-+  max-width: min(22rem, calc(100vw - 2rem));
-+  font-family: inherit;
++++ b/apps/api/src/common/cron.spec.ts
+@@ -0,0 +1,80 @@
++import { NotFoundException, UnauthorizedException } from '@nestjs/common';
++import { describe, expect, it, vi } from 'vitest';
++import { CronController, CronRegistry } from './cron';
++import { RecurringScheduler } from '../money/recurring/recurring.scheduler';
++import { ToolDataPurgeService } from '../users/tools/tool-data-purge.service';
++
++const SECRET = 'a-long-enough-secret';
++
++function setup(secret: string | null = SECRET) {
++  const registry = new CronRegistry();
++  const job = vi.fn().mockResolvedValue(undefined);
++  registry.register('demo', job);
++  const config = { get: () => secret ?? undefined };
++  return { job, controller: new CronController(registry, config as never) };
 +}
 +
-+.lifeos-tour .driver-popover-title {
-+  font-size: 1.125rem;
-+  font-weight: 800;
-+  line-height: 1.3;
-+}
++describe('GET /cron/:job', () => {
++  it('runs the job when the bearer token matches', async () => {
++    const { job, controller } = setup();
++    await expect(controller.run('demo', `Bearer ${SECRET}`)).resolves.toEqual({
++      job: 'demo',
++      ok: true,
++    });
++    expect(job).toHaveBeenCalledOnce();
++  });
 +
-+.lifeos-tour .driver-popover-description {
-+  margin-block-start: 0.5rem;
-+  color: var(--muted-foreground);
-+  font-size: 0.95rem;
-+  font-weight: 600;
-+  line-height: 1.5;
-+}
++  it('refuses a missing or wrong token without running anything', async () => {
++    const { job, controller } = setup();
++    await expect(controller.run('demo')).rejects.toBeInstanceOf(
++      UnauthorizedException,
++    );
++    await expect(controller.run('demo', 'Bearer nope')).rejects.toBeInstanceOf(
++      UnauthorizedException,
++    );
++    await expect(controller.run('demo', SECRET)).rejects.toBeInstanceOf(
++      UnauthorizedException,
++    );
++    expect(job).not.toHaveBeenCalled();
++  });
 +
-+.lifeos-tour .driver-popover-progress-text {
-+  color: var(--muted-foreground);
-+  font-size: 0.8rem;
-+  font-weight: 700;
-+  font-variant-numeric: tabular-nums;
-+}
++  it('is switched off when CRON_SECRET is not set', async () => {
++    const { job, controller } = setup(null);
++    await expect(
++      controller.run('demo', 'Bearer undefined'),
++    ).rejects.toBeInstanceOf(NotFoundException);
++    expect(job).not.toHaveBeenCalled();
++  });
 +
-+.lifeos-tour .driver-popover-footer {
-+  margin-block-start: 1rem;
-+  gap: 0.75rem;
-+}
++  it('answers 404 for a job nobody registered', async () => {
++    const { controller } = setup();
++    await expect(
++      controller.run('missing', `Bearer ${SECRET}`),
++    ).rejects.toBeInstanceOf(NotFoundException);
++  });
++});
 +
-+.lifeos-tour .driver-popover-footer button {
-+  border: 2px solid var(--border);
-+  border-radius: 0.875rem;
-+  background: var(--card);
-+  color: var(--card-foreground);
-+  padding: 0.5rem 1rem;
-+  font-family: inherit;
-+  font-size: 0.9rem;
-+  font-weight: 800;
-+  text-shadow: none;
-+}
++describe('jobs register themselves', () => {
++  it('recurring and the tool data purge are runnable by name', async () => {
++    const registry = new CronRegistry();
++    const recurring = { runAllDue: vi.fn().mockResolvedValue(0) };
++    new RecurringScheduler(recurring as never, registry).onModuleInit();
++    const prisma = { userTool: { findMany: vi.fn().mockResolvedValue([]) } };
++    new ToolDataPurgeService(
++      prisma as never,
++      {} as never,
++      registry,
++    ).onModuleInit();
 +
-+.lifeos-tour .driver-popover-footer .driver-popover-next-btn {
-+  background: var(--primary);
-+  border-color: var(--primary);
-+  border-block-end-color: var(--primary-edge);
-+  border-block-end-width: 4px;
-+  color: var(--primary-foreground);
-+}
++    await registry.get('recurring')!();
++    await registry.get('tool-data-purge')!();
++    expect(recurring.runAllDue).toHaveBeenCalledOnce();
++    expect(prisma.userTool.findMany).toHaveBeenCalledOnce();
++  });
 +
-+.lifeos-tour .driver-popover-footer button:focus-visible,
-+.lifeos-tour .driver-popover-close-btn:focus-visible {
-+  outline: 2px solid var(--primary);
-+  outline-offset: 2px;
-+}
++  it('still work without a registry (plain unit use)', () => {
++    expect(() =>
++      new RecurringScheduler({} as never).onModuleInit(),
++    ).not.toThrow();
++  });
++});
+diff --git a/apps/api/src/common/cron.ts b/apps/api/src/common/cron.ts
+new file mode 100644
+index 0000000..adac752
+--- /dev/null
++++ b/apps/api/src/common/cron.ts
+@@ -0,0 +1,72 @@
++import {
++  Controller,
++  Get,
++  Global,
++  Headers,
++  Injectable,
++  Module,
++  NotFoundException,
++  Param,
++  UnauthorizedException,
++} from '@nestjs/common';
++import { ConfigService } from '@nestjs/config';
++import { ApiExcludeController } from '@nestjs/swagger';
++import { Public } from '../auth/public.decorator';
++import type { Env } from '../config/env';
++import { safeEqual } from './client-key';
 +
-+.lifeos-tour .driver-popover-close-btn {
-+  color: var(--muted-foreground);
-+}
++export type CronJob = () => Promise<unknown>;
 +
-+.lifeos-tour .driver-popover-arrow-side-top.driver-popover-arrow,
-+.lifeos-tour .driver-popover-arrow-side-bottom.driver-popover-arrow,
-+.lifeos-tour .driver-popover-arrow-side-left.driver-popover-arrow,
-+.lifeos-tour .driver-popover-arrow-side-right.driver-popover-arrow {
-+  border-color: var(--card);
-+}
++/**
++ * Scheduled jobs, by name. A module registers its job here, and an outside scheduler
++ * (Vercel Cron on a serverless host) runs it with GET /api/v1/cron/<name>. On a server that stays
++ * up, the in-process @Cron decorators do the same work and this is simply unused.
++ */
++@Injectable()
++export class CronRegistry {
++  private readonly jobs = new Map<string, CronJob>();
 +
-+@media (prefers-reduced-motion: reduce) {
-+  .driver-fade .driver-overlay,
-+  .driver-popover {
-+    transition: none !important;
-+    animation: none !important;
++  register(name: string, job: CronJob) {
++    this.jobs.set(name, job);
++  }
++
++  get(name: string) {
++    return this.jobs.get(name);
 +  }
 +}
-diff --git a/apps/web/src/features/shell/app-shell.tsx b/apps/web/src/features/shell/app-shell.tsx
-index 56ab0e1..90076b7 100644
---- a/apps/web/src/features/shell/app-shell.tsx
-+++ b/apps/web/src/features/shell/app-shell.tsx
-@@ -3,6 +3,7 @@
- import { useEffect, useState } from "react";
- import { usePathname } from "@/i18n/navigation";
- import { cn } from "@/lib/utils";
-+import { TourProvider } from "@/features/onboarding/tour-provider";
- import { CommandPalette } from "./command-palette";
- import { activeToolId } from "./navigation";
- import { SidebarContent } from "./sidebar-content";
-@@ -49,32 +50,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
-   }, []);
- 
-   return (
--    <div
--      data-tool={activeTool ?? undefined}
--      className={cn(
--        "h-dvh overflow-hidden bg-background lg:grid lg:transition-[grid-template-columns] lg:duration-200 motion-reduce:transition-none",
--        collapsed ? "lg:grid-cols-[4.5rem_minmax(0,1fr)]" : "lg:grid-cols-[17rem_minmax(0,1fr)]",
--      )}
--    >
--      <aside
-+    <TourProvider>
-+      <div
-+        data-tool={activeTool ?? undefined}
-         className={cn(
--          "sticky top-0 hidden h-dvh overflow-x-hidden border-e-2 border-border bg-card lg:block",
--          collapsed ? "p-3" : "p-4",
-+          "h-dvh overflow-hidden bg-background lg:grid lg:transition-[grid-template-columns] lg:duration-200 motion-reduce:transition-none",
-+          collapsed ? "lg:grid-cols-[4.5rem_minmax(0,1fr)]" : "lg:grid-cols-[17rem_minmax(0,1fr)]",
-         )}
-       >
--        <SidebarContent
--          activeTool={activeTool}
--          collapsed={collapsed}
--          onToggleCollapsed={toggleCollapsed}
--        />
--      </aside>
--      <div className="flex h-dvh min-w-0 flex-col">
--        <Topbar activeTool={activeTool} onOpenPalette={() => setPaletteOpen(true)} />
--        <main className="min-h-0 flex-1 overflow-y-auto p-4 custom-scrollbar lg:p-8">
--          {children}
--        </main>
-+        <aside
-+          className={cn(
-+            "sticky top-0 hidden h-dvh overflow-x-hidden border-e-2 border-border bg-card lg:block",
-+            collapsed ? "p-3" : "p-4",
-+          )}
-+        >
-+          <SidebarContent
-+            activeTool={activeTool}
-+            collapsed={collapsed}
-+            onToggleCollapsed={toggleCollapsed}
-+          />
-+        </aside>
-+        <div className="flex h-dvh min-w-0 flex-col">
-+          <Topbar activeTool={activeTool} onOpenPalette={() => setPaletteOpen(true)} />
-+          <main className="min-h-0 flex-1 overflow-y-auto p-4 custom-scrollbar lg:p-8">
-+            {children}
-+          </main>
-+        </div>
-+        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
-       </div>
--      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
--    </div>
-+    </TourProvider>
-   );
- }
-diff --git a/apps/web/src/features/shell/sidebar-content.tsx b/apps/web/src/features/shell/sidebar-content.tsx
-index 31476a3..773aa26 100644
---- a/apps/web/src/features/shell/sidebar-content.tsx
-+++ b/apps/web/src/features/shell/sidebar-content.tsx
-@@ -90,7 +90,7 @@ export function SidebarContent({
- 
-       <ToolSwitcher activeTool={activeTool} collapsed={collapsed} />
- 
--      <nav aria-label={tool ? tt(`${tool.id}.name`) : ts("mainDashboard")}>
-+      <nav data-tour="nav" aria-label={tool ? tt(`${tool.id}.name`) : ts("mainDashboard")}>
-         <ul className="grid gap-1">
-           {items.map((item) => {
-             const Icon = item.icon;
-@@ -122,6 +122,7 @@ export function SidebarContent({
-               <li key={item.key}>
-                 <Link
-                   href={item.href}
-+                  data-tour={item.key === "tools" ? "tools-link" : undefined}
-                   onClick={onNavigate}
-                   title={collapsed ? label : undefined}
-                   aria-current={active ? "page" : undefined}
-diff --git a/apps/web/src/features/shell/tool-switcher.tsx b/apps/web/src/features/shell/tool-switcher.tsx
-index 159b38d..5724b69 100644
---- a/apps/web/src/features/shell/tool-switcher.tsx
-+++ b/apps/web/src/features/shell/tool-switcher.tsx
-@@ -33,6 +33,7 @@ export function ToolSwitcher({
-       <DropdownMenuTrigger asChild>
-         <button
-           type="button"
-+          data-tour="tool-switcher"
-           aria-label={`${ts("switchTool")}: ${label}`}
-           title={collapsed ? label : undefined}
-           className={cn(
-diff --git a/apps/web/src/features/shell/topbar.tsx b/apps/web/src/features/shell/topbar.tsx
-index b64cf1e..f5b00e1 100644
---- a/apps/web/src/features/shell/topbar.tsx
-+++ b/apps/web/src/features/shell/topbar.tsx
-@@ -61,7 +61,13 @@ export function Topbar({
-       <h1 className="text-2xl font-semibold">{title}</h1>
- 
-       <div className="ms-auto flex items-center gap-3">
--        <Button variant="outline" size="sm" onClick={onOpenPalette} aria-label={ts("search")}>
-+        <Button
-+          variant="outline"
-+          size="sm"
-+          data-tour="search"
-+          onClick={onOpenPalette}
-+          aria-label={ts("search")}
-+        >
-           <Search aria-hidden className="size-4" />
-           <span className="hidden sm:inline">{ts("search")}</span>
-           <kbd className="hidden rounded border-2 border-border px-1.5 text-xs text-muted-foreground md:inline">
-diff --git a/apps/web/src/features/shell/user-menu.tsx b/apps/web/src/features/shell/user-menu.tsx
-index a913a19..37bd6f4 100644
---- a/apps/web/src/features/shell/user-menu.tsx
-+++ b/apps/web/src/features/shell/user-menu.tsx
-@@ -48,6 +48,7 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
-         <DropdownMenuTrigger asChild>
-           <button
-             type="button"
-+            data-tour="user-menu"
-             aria-label={ts("userMenu")}
-             title={collapsed ? display : undefined}
-             className={cn(
-diff --git a/packages/shared/src/auth.ts b/packages/shared/src/auth.ts
-index 130c7a2..2b56eb6 100644
---- a/packages/shared/src/auth.ts
-+++ b/packages/shared/src/auth.ts
-@@ -22,6 +22,9 @@ export const userSchema = z.object({
-   name: z.string().nullable(),
-   locale: localeSchema,
-   currency: currencySchema,
-+  onboardingCompleted: z
-+    .boolean()
-+    .describe("True once the user finished or skipped the welcome tour"),
- });
- export type User = z.infer<typeof userSchema>;
- 
-diff --git a/packages/shared/src/users.ts b/packages/shared/src/users.ts
-index 5aa7c5e..271c96e 100644
---- a/packages/shared/src/users.ts
-+++ b/packages/shared/src/users.ts
-@@ -7,6 +7,8 @@ export const updateProfileSchema = z.object({
-   locale: localeSchema.optional(),
-   currency: currencySchema.optional(),
-   them: themSchema.optional(),
-+  // true when the welcome tour is finished or skipped, false to run it again
-+  onboardingCompleted: z.boolean().optional(),
- });
- 
- export type UpdateProfileInput = z.input<typeof updateProfileSchema>;
++
++@ApiExcludeController()
++@Controller('cron')
++export class CronController {
++  constructor(
++    private readonly registry: CronRegistry,
++    private readonly config: ConfigService<Env, true>,
++  ) {}
++
++  // Public for the JWT guard, protected by CRON_SECRET: Vercel sends it as "Authorization: Bearer ...".
++  @Public()
++  @Get(':job')
++  async run(
++    @Param('job') job: string,
++    @Headers('authorization') authorization?: string,
++  ) {
++    const secret = this.config.get('CRON_SECRET', { infer: true });
++    // No secret configured means the endpoints are switched off.
++    if (!secret) throw new NotFoundException();
++    if (!authorization || !safeEqual(authorization, `Bearer ${secret}`)) {
++      throw new UnauthorizedException();
++    }
++    const run = this.registry.get(job);
++    if (!run) throw new NotFoundException();
++    await run();
++    return { job, ok: true };
++  }
++}
++
++@Global()
++@Module({
++  providers: [CronRegistry],
++  controllers: [CronController],
++  exports: [CronRegistry],
++})
++export class CronModule {}
+diff --git a/apps/api/src/common/security.spec.ts b/apps/api/src/common/security.spec.ts
+index fb11e84..8ef266c 100644
+--- a/apps/api/src/common/security.spec.ts
++++ b/apps/api/src/common/security.spec.ts
+@@ -37,0 +38,6 @@ class DemoController {
++  @Throttle(strictLimit(2))
++  @Post('api/v1/proxied')
++  proxied() {
++    return { ok: true };
++  }
++
+@@ -156,0 +163,38 @@ describe('security', () => {
++
++  describe('behind the web app proxy', () => {
++    const SECRET = 'p'.repeat(32);
++    const call = (ip: string, secret = SECRET) =>
++      request(server)
++        .post('/api/v1/proxied')
++        .set('x-lifeos-client-ip', ip)
++        .set('x-lifeos-proxy-secret', secret)
++        .send({});
++
++    beforeAll(() => {
++      process.env.PROXY_SECRET = SECRET;
++    });
++    afterAll(() => {
++      delete process.env.PROXY_SECRET;
++    });
++
++    it('gives every visitor their own limit, not one shared by the proxy', async () => {
++      expect((await call('41.1.1.1')).status).toBe(201);
++      expect((await call('41.1.1.1')).status).toBe(201);
++      expect((await call('41.1.1.1')).status).toBe(429);
++      // A different visitor through the same proxy is unaffected.
++      const other = await call('41.2.2.2');
++      expect(other.status).toBe(201);
++      expect(other.headers['x-ratelimit-source']).toBe('forwarded');
++    });
++
++    it('does not let a caller without the secret pick its own bucket', async () => {
++      const statuses: number[] = [];
++      for (const ip of ['9.0.0.1', '9.0.0.2', '9.0.0.3']) {
++        const res = await call(ip, 'w'.repeat(32));
++        statuses.push(res.status);
++        expect(res.headers['x-ratelimit-source']).toBe('socket');
++      }
++      // Rotating the claimed IP changes nothing: they all share the real connection's limit.
++      expect(statuses).toEqual([201, 201, 429]);
++    });
++  });
+diff --git a/apps/api/src/common/throttle.module.ts b/apps/api/src/common/throttle.module.ts
+index 9cb37de..d08b511 100644
+--- a/apps/api/src/common/throttle.module.ts
++++ b/apps/api/src/common/throttle.module.ts
+@@ -3,0 +4,2 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
++import type { Response } from 'express';
++import { clientKey } from './client-key';
+@@ -25,0 +28,12 @@ export const strictLimit = (perMinute: number) => ({
++      getTracker: (req, context) => {
++        const { key, source } = clientKey(
++          req as Parameters<typeof clientKey>[0],
++          process.env.PROXY_SECRET,
++        );
++        // Lets a deployment check that the proxy's visitor IP really arrives (see docs/deployment.md).
++        context
++          .switchToHttp()
++          .getResponse<Response>()
++          .setHeader('x-ratelimit-source', source);
++        return key;
++      },
+diff --git a/apps/api/src/config/env.ts b/apps/api/src/config/env.ts
+index 8279620..4a8d19a 100644
+--- a/apps/api/src/config/env.ts
++++ b/apps/api/src/config/env.ts
+@@ -15,0 +16,14 @@ export const envSchema = z.object({
++  // Connections this process may open to Postgres. Keep it low behind a connection pooler.
++  DB_POOL_MAX: z.coerce.number().int().positive().default(10),
++  // true: @Cron jobs run inside this process. false: an outside scheduler calls /api/v1/cron/<job>.
++  INTERNAL_SCHEDULER: z.enum(['true', 'false']).default('true'),
++  // Bearer token the outside scheduler (Vercel Cron) sends. Unset switches /api/v1/cron/* off.
++  CRON_SECRET: z.preprocess(
++    (v) => (v === '' ? undefined : v),
++    z.string().min(16).optional(),
++  ),
++  // Shared with the web app's proxy so it can pass on the visitor's IP (see common/client-key.ts).
++  PROXY_SECRET: z.preprocess(
++    (v) => (v === '' ? undefined : v),
++    z.string().min(32).optional(),
++  ),
+diff --git a/apps/api/src/money/recurring/recurring.scheduler.ts b/apps/api/src/money/recurring/recurring.scheduler.ts
+index fa16d9f..8ea18a7 100644
+--- a/apps/api/src/money/recurring/recurring.scheduler.ts
++++ b/apps/api/src/money/recurring/recurring.scheduler.ts
+@@ -1 +1 @@
+-import { Injectable, Logger } from '@nestjs/common';
++import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+@@ -2,0 +3 @@ import { Cron } from '@nestjs/schedule';
++import { CronRegistry } from '../../common/cron';
+@@ -6 +7 @@ import { RecurringService } from './recurring.service';
+-export class RecurringScheduler {
++export class RecurringScheduler implements OnModuleInit {
+@@ -9 +10,9 @@ export class RecurringScheduler {
+-  constructor(private readonly recurring: RecurringService) {}
++  constructor(
++    private readonly recurring: RecurringService,
++    @Optional() private readonly cron?: CronRegistry,
++  ) {}
++
++  onModuleInit() {
++    // Also reachable as GET /api/v1/cron/recurring for hosts without a long-running process.
++    this.cron?.register('recurring', () => this.handleCron());
++  }
+diff --git a/apps/api/src/prisma/prisma.service.ts b/apps/api/src/prisma/prisma.service.ts
+index 5fdc854..df5d01e 100644
+--- a/apps/api/src/prisma/prisma.service.ts
++++ b/apps/api/src/prisma/prisma.service.ts
+@@ -15,0 +16 @@ export class PrismaService
++      max: config.get('DB_POOL_MAX', { infer: true }),
+diff --git a/apps/api/src/users/tools/tool-data-purge.service.ts b/apps/api/src/users/tools/tool-data-purge.service.ts
+index 7438b02..e18a0aa 100644
+--- a/apps/api/src/users/tools/tool-data-purge.service.ts
++++ b/apps/api/src/users/tools/tool-data-purge.service.ts
+@@ -1 +1 @@
+-import { Injectable, Logger } from '@nestjs/common';
++import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+@@ -3,0 +4 @@ import type { ToolId } from '@lifeos/shared';
++import { CronRegistry } from '../../common/cron';
+@@ -8 +9 @@ import { ToolDataRegistry } from './tool-data';
+-export class ToolDataPurgeService {
++export class ToolDataPurgeService implements OnModuleInit {
+@@ -13,0 +15 @@ export class ToolDataPurgeService {
++    @Optional() private readonly cron?: CronRegistry,
+@@ -15,0 +18,5 @@ export class ToolDataPurgeService {
++  onModuleInit() {
++    // Also reachable as GET /api/v1/cron/tool-data-purge for hosts without a long-running process.
++    this.cron?.register('tool-data-purge', () => this.handleCron());
++  }
++
+diff --git a/apps/api/vercel.json b/apps/api/vercel.json
+new file mode 100644
+index 0000000..0ea146b
+--- /dev/null
++++ b/apps/api/vercel.json
+@@ -0,0 +1,8 @@
++{
++  "$schema": "https://openapi.vercel.sh/vercel.json",
++  "buildCommand": "pnpm --filter @lifeos/shared build && DATABASE_URL=\"${DATABASE_URL:-postgresql://build:build@localhost:5432/build}\" pnpm --filter api db:generate && pnpm --filter api build",
++  "crons": [
++    { "path": "/api/v1/cron/recurring", "schedule": "5 0 * * *" },
++    { "path": "/api/v1/cron/tool-data-purge", "schedule": "0 3 * * *" }
++  ]
++}
+diff --git a/apps/web/.env.example b/apps/web/.env.example
+index 8869b1b..9fe70fe 100644
+--- a/apps/web/.env.example
++++ b/apps/web/.env.example
+@@ -1 +1,6 @@
+-NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
+\ No newline at end of file
++NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
++
++# Production on Vercel only: the browser calls /api/v1 on this app, which forwards to the API.
++# NEXT_PUBLIC_API_URL=/api/v1
++# API_ORIGIN=https://your-api.vercel.app
++# PROXY_SECRET=<same 32+ character secret as the API>
+diff --git a/apps/web/src/env.ts b/apps/web/src/env.ts
+index bce40fe..e029b5e 100644
+--- a/apps/web/src/env.ts
++++ b/apps/web/src/env.ts
+@@ -4 +4,7 @@ const schema = z.object({
+-  NEXT_PUBLIC_API_URL: z.string().url(),
++  // A full URL (local development) or a path such as /api/v1 (production, proxied by this app).
++  NEXT_PUBLIC_API_URL: z
++    .string()
++    .refine(
++      (v) => v.startsWith("/") || URL.canParse(v),
++      "Expected a URL or a path starting with /",
++    ),
+diff --git a/apps/web/src/proxy.ts b/apps/web/src/proxy.ts
+index e7394bb..8ff4b89 100644
+--- a/apps/web/src/proxy.ts
++++ b/apps/web/src/proxy.ts
+@@ -1,0 +2 @@ import createMiddleware from "next-intl/middleware";
++import { NextResponse, type NextRequest } from "next/server";
+@@ -4 +5,35 @@ import { routing } from "./i18n/routing";
+-export default createMiddleware(routing);
++const intl = createMiddleware(routing);
++
++/**
++ * On Vercel the API is a separate project with its own address. The browser only ever talks to
++ * this app (NEXT_PUBLIC_API_URL=/api/v1), and we forward those calls to API_ORIGIN, so the login
++ * cookies stay first-party. Without API_ORIGIN (local development, where the browser calls the API
++ * directly) nothing here applies.
++ *
++ * Vercel overwrites X-Forwarded-For with this app's own address on the way to the API, so the API
++ * could not tell visitors apart for rate limiting. We pass the visitor's IP along, signed with
++ * PROXY_SECRET, which the API only trusts when the secret matches.
++ */
++function forwardToApi(req: NextRequest) {
++  const origin = process.env.API_ORIGIN;
++  if (!origin) return NextResponse.next();
++
++  const headers = new Headers(req.headers);
++  // Never let the visitor choose these two.
++  headers.delete("x-lifeos-client-ip");
++  headers.delete("x-lifeos-proxy-secret");
++  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
++  const secret = process.env.PROXY_SECRET;
++  if (ip && secret) {
++    headers.set("x-lifeos-client-ip", ip);
++    headers.set("x-lifeos-proxy-secret", secret);
++  }
++
++  const target = new URL(`${req.nextUrl.pathname}${req.nextUrl.search}`, origin);
++  return NextResponse.rewrite(target, { request: { headers } });
++}
++
++export default function proxy(req: NextRequest) {
++  if (req.nextUrl.pathname.startsWith("/api/v1/")) return forwardToApi(req);
++  return intl(req);
++}
+@@ -7 +42 @@ export const config = {
+-  matcher: "/((?!api|trpc|_next|_vercel|.*\\..*).*)",
++  matcher: ["/api/v1/:path*", "/((?!api|trpc|_next|_vercel|.*\\..*).*)"],
+diff --git a/apps/web/vercel.json b/apps/web/vercel.json
+new file mode 100644
+index 0000000..c88ce25
+--- /dev/null
++++ b/apps/web/vercel.json
+@@ -0,0 +1,4 @@
++{
++  "$schema": "https://openapi.vercel.sh/vercel.json",
++  "buildCommand": "pnpm --filter @lifeos/shared build && pnpm --filter web build"
++}
+diff --git a/docs/deployment.md b/docs/deployment.md
+new file mode 100644
+index 0000000..f3cb36e
+--- /dev/null
++++ b/docs/deployment.md
+@@ -0,0 +1,108 @@
++# Deployment (Vercel + Neon)
++
++Two Vercel projects from this one repo, one Neon database. No custom domain is needed.
++
++```
++browser ──> web (Vercel, apps/web) ──/api/v1/*──> api (Vercel, apps/api) ──> Neon Postgres
++                     │                                   ▲
++                     └ adds visitor IP + PROXY_SECRET    └ Vercel Cron calls /api/v1/cron/<job>
++```
++
++The browser only ever talks to the web project. `src/proxy.ts` rewrites `/api/v1/*` to the API project, so
++auth cookies stay first-party (`SameSite=Lax` keeps working on the free `*.vercel.app` URLs). Mobile apps
++can call the API project URL directly.
++
++## 1. Secrets: never paste them in chats or issues
++
++Generate each value yourself and type it into the Vercel dashboard:
++
++```bash
++openssl rand -base64 48   # run once per secret
++```
++
++## 2. Neon
++
++1. Create a project (region close to your Vercel region).
++2. Copy two connection strings: **pooled** (host contains `-pooler`) and **direct**.
++3. Pooled goes into the API project as `DATABASE_URL`. Direct is only for migrations.
++
++## 3. API project
++
++Vercel > Add New > Project > import the repo.
++
++- Root Directory: `apps/api`
++- Node.js version: 24
++- Build settings come from `apps/api/vercel.json` (builds `@lifeos/shared`, generates the Prisma client, builds Nest).
++
++Environment variables:
++
++| Name                                                          | Value                                                                           |
++| ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
++| `DATABASE_URL`                                                | Neon **pooled** string                                                          |
++| `DB_POOL_MAX`                                                 | `5`                                                                             |
++| `WEB_ORIGIN`                                                  | the web project URL, e.g. `https://lifeos-web.vercel.app`                       |
++| `TRUST_PROXY`                                                 | `true`                                                                          |
++| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `CODE_HMAC_SECRET` | three different random secrets                                                  |
++| `MAIL_*`                                                      | a real SMTP account (see Mail)                                                  |
++| `INTERNAL_SCHEDULER`                                          | `false` (functions sleep, so Vercel Cron triggers the jobs instead)             |
++| `CRON_SECRET`                                                 | random, 16+ chars. Vercel sends it as `Authorization: Bearer` to the cron paths |
++| `PROXY_SECRET`                                                | random, 32+ chars. Same value as in the web project                             |
++| `VERCEL_SUPPORT_LARGE_REQUEST_BODY`                           | `1` (optional, see Limits)                                                      |
++
++## 4. Web project
++
++Second project from the same repo.
++
++- Root Directory: `apps/web`
++- Build settings come from `apps/web/vercel.json`.
++
++| Name                     | Value                                                     |
++| ------------------------ | --------------------------------------------------------- |
++| `NEXT_PUBLIC_API_URL`    | `/api/v1`                                                 |
++| `API_ORIGIN`             | the API project URL, e.g. `https://lifeos-api.vercel.app` |
++| `PROXY_SECRET`           | same value as the API project                             |
++| `NEXT_PUBLIC_SENTRY_DSN` | optional                                                  |
++
++`NEXT_PUBLIC_*` is baked in at build time, so redeploy the web project after changing it.
++
++## 5. Migrations
++
++Deploys never touch the schema. After merging a migration, run it once against Neon:
++
++- GitHub: add the secret `DATABASE_URL_DIRECT` (Neon **direct** string), then Actions > "Migrate production database" > Run workflow.
++- Or locally: `DATABASE_URL='<direct string>' pnpm --filter api exec prisma migrate deploy`
++
++Run it before promoting an API deploy that needs the new columns. Migrations here are additive; for a
++data-dropping one, back up first (Settings > Backup in the app).
++
++## 6. Smoke test
++
++```bash
++scripts/smoke.sh https://<web>.vercel.app            # public checks
++scripts/smoke.sh https://<web>.vercel.app '<CRON_SECRET>'   # also runs both cron jobs once
++```
++
++It checks the login page, `/api/v1/health` (database up), a 401 on `/auth/me`, that the API sees the
++visitor IP (`x-ratelimit-source: forwarded`), HSTS, and that cron refuses callers without the secret.
++If the "forwarded" check fails, `PROXY_SECRET` differs between the two projects (or is unset).
++
++## 7. Rollback
++
++Vercel > project > Deployments > pick the previous good one > Promote to Production (per project).
++Migrations are not rolled back; keep them backward-compatible with the previous API version.
++
++## Mail
++
++Register needs a 6-digit emailed code, so production needs real SMTP. Without a domain, use a provider that
++allows a verified single sender address (check its current free limits). Set `MAIL_HOST`, `MAIL_PORT`,
++`MAIL_USER`, `MAIL_PASSWORD`, `MAIL_FROM`.
++
++## Limits and caveats
++
++- **Request body 4.5 MB** on Vercel Functions. Backup restore accepts up to 25 MB in the API, so larger
++  files fail unless `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` (20 MiB, beta) is set on the API project.
++- **Cron on Hobby** runs at most once a day with up to ~15 minutes of jitter. Both jobs are daily, so this fits.
++- **Hobby is non-commercial.** Move to Pro before charging anyone.
++- **Cold starts** make the first request after idle slower; Neon also wakes from suspend on its free tier.
++- Rate limits are per visitor only while `x-ratelimit-source` is `forwarded`. If the secret is wrong the API
++  falls back to the proxy's IP and everyone shares one bucket.
+diff --git a/scripts/smoke.sh b/scripts/smoke.sh
+new file mode 100755
+index 0000000..d35c12b
+--- /dev/null
++++ b/scripts/smoke.sh
+@@ -0,0 +1,40 @@
++#!/usr/bin/env bash
++# Checks a deployed LifeOS from the outside. Usage:
++#   scripts/smoke.sh https://your-web.vercel.app [CRON_SECRET]
++# With CRON_SECRET it also runs both scheduled jobs once.
++set -u
++WEB="${1:?usage: smoke.sh <web url> [cron secret]}"
++WEB="${WEB%/}"
++CRON_SECRET="${2:-}"
++fail=0
++
++check() { # name, ok(0/1), detail
++  if [ "$2" -eq 0 ]; then echo "PASS  $1"; else echo "FAIL  $1  ($3)"; fail=1; fi
++}
++status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
++
++code=$(status "$WEB/en/login")
++[ "$code" = "200" ]; check "web serves the login page" $? "got $code"
++
++body=$(curl -s "$WEB/api/v1/health")
++echo "$body" | grep -q '"db":"up"'; check "API reachable through the web app, database up" $? "got: $body"
++
++headers=$(curl -s -D - -o /dev/null "$WEB/api/v1/auth/me")
++echo "$headers" | head -1 | grep -q " 401"; check "signed-out /auth/me answers 401" $? "$(echo "$headers" | head -1)"
++echo "$headers" | tr -d '\r' | grep -iq '^x-ratelimit-source: forwarded$'
++check "API sees each visitor's own IP (rate limits are per visitor)" $? "x-ratelimit-source was not 'forwarded': check PROXY_SECRET matches on both projects"
++echo "$headers" | tr -d '\r' | grep -iq '^strict-transport-security:'
++check "HSTS header present" $? "missing"
++
++code=$(status "$WEB/api/v1/cron/recurring")
++{ [ "$code" = "401" ] || [ "$code" = "404" ]; }; check "cron endpoint refuses callers without the secret" $? "got $code"
++
++if [ -n "$CRON_SECRET" ]; then
++  for job in recurring tool-data-purge; do
++    out=$(curl -s -H "Authorization: Bearer $CRON_SECRET" "$WEB/api/v1/cron/$job")
++    echo "$out" | grep -q '"ok":true'; check "cron job $job runs" $? "got: $out"
++  done
++fi
++
++[ "$fail" -eq 0 ] && echo "All checks passed." || echo "Some checks failed."
++exit "$fail"

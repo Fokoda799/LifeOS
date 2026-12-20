@@ -1,18 +1,24 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type { ToolId } from '@lifeos/shared';
+import { CronRegistry } from '../../common/cron';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ToolDataRegistry } from './tool-data';
 import { reportError } from '../../common/sentry';
 
 @Injectable()
-export class ToolDataPurgeService {
+export class ToolDataPurgeService implements OnModuleInit {
   private readonly logger = new Logger(ToolDataPurgeService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly registry: ToolDataRegistry,
+    @Optional() private readonly cron?: CronRegistry,
   ) {}
+  onModuleInit() {
+    // Also reachable as GET /api/v1/cron/tool-data-purge for hosts without a long-running process.
+    this.cron?.register('tool-data-purge', () => this.handleCron());
+  }
 
   // Every day at 03:00 UTC.
   @Cron('0 3 * * *', { name: 'tool-data-purge', timeZone: 'UTC' })

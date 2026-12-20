@@ -89,6 +89,16 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
 - Style: flat surfaces, 2px borders instead of shadows, rounded corners, chunky buttons with a darker bottom lip (`Button` in `components/ui/button.tsx`). Keep data tables and charts calm.
 - Fonts: Nunito (Latin) with Baloo Bhaijaan 2 (Arabic). Money uses `tabular-nums`.
 - UI components are shadcn/ui (Radix) in `apps/web/src/components/ui`.
+
+## Deployment
+
+Vercel (web + API as two projects) and Neon; the runbook is `docs/deployment.md`.
+
+- The browser calls `/api/v1/*` on the web origin; `apps/web/src/proxy.ts` rewrites it to `API_ORIGIN`. Keep it that way: cookies are `SameSite=Lax`.
+- Vercel overwrites `X-Forwarded-For`, so the proxy sends the visitor IP in `x-lifeos-client-ip` with `PROXY_SECRET`. `common/client-key.ts` trusts that header only when the secret matches. Never trust it otherwise.
+- Serverless functions do not run `@Cron`. In production `INTERNAL_SCHEDULER=false` and Vercel Cron calls `GET /api/v1/cron/<job>` (bearer `CRON_SECRET`). A new scheduled job must register itself in `CronRegistry` and be added to `apps/api/vercel.json`.
+- Migrations are run by hand (`migrate.yml` workflow) with the direct Neon URL, never at deploy time.
+
 - Planned stack: React Hook Form + Zod, TanStack Query, Recharts.
 - RTL: direction comes from `DirectionProvider` in the locale layout. Icons that point a direction (chevrons, arrows, "back") get `rtl:rotate-180` (or `rtl:-scale-x-100`). Never use `space-x-*`, use `gap-*`.
 - Money amounts (sign + currency + number) render inside `<bdi dir="ltr">` so signs and currency never reorder in RTL. User-written text (task titles, notes, names) gets `dir="auto"`.
