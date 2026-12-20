@@ -1,1095 +1,820 @@
-diff --git a/.env.example b/.env.example
-index 52960da..6a6f3e5 100644
---- a/.env.example
-+++ b/.env.example
-@@ -20,4 +20,12 @@ REFRESH_TTL_DAYS=30
- CODE_HMAC_SECRET=
- MAIL_HOST=localhost
- MAIL_PORT=1025
--MAIL_FROM="LifeOS <no-reply@lifeos.local>"
-\ No newline at end of file
-+MAIL_FROM="LifeOS <no-reply@lifeos.local>"
-+# Logging: LOG_LEVEL is fatal|error|warn|log|debug|verbose. LOG_FORMAT is json|pretty
-+# (default: json in production, pretty otherwise).
-+LOG_LEVEL=log
-+# LOG_FORMAT=pretty
-+
-+# Error tracking (optional). Leave empty to disable. Create a Node project in Sentry for the DSN.
-+SENTRY_DSN=
-+# SENTRY_RELEASE=
 diff --git a/AGENTS.md b/AGENTS.md
-index ae3d187..2c94d84 100644
+index ae3d187..d907ac8 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -65,6 +65,13 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
- - Cleanup of a tool's data goes through its ToolDataPurger. There is no database cascade for tool tables.
- - Code is grouped by feature (money/accounts, money/categories). A new tool is a folder with its own module and purger, plus a schema file.
+@@ -89,6 +89,8 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
+ - App shell: the active tool comes from the pathname (`activeToolId` in `features/shell/navigation.ts`) and is set as `data-tool` on the shell root (repeat it on portals like Sheet). Sidebar links per context live in `navigation.ts`; flip `enabled: true` when a page ships.
+ - **Tools are opt-in.** The sidebar switcher, command palette and dashboard read the user's added tools with `useUserTools()` / `useAddedToolIds()` (`features/tools/use-user-tools.ts`). `/tools` is the gallery with details and remove dialogs. Every tool's route folder has a `layout.tsx` wrapping its pages in `<ToolGate toolId="…">`, the web counterpart of the API's `@RequireTool`. A new tool needs `Tools.<id>.{name,tagline,description,features.*}` in all three message files.
  
-+## Logging and error tracking
++- **Welcome tour.** The first-login tour uses Driver.js and lives in `features/onboarding/`. Steps are listed in `tour-steps.ts` and point at `data-tour="..."` markers in the shell; a step whose target isn't on screen is skipped (phones, for instance). Completion is stored per user (`User.onboardingCompletedAt`, exposed as `onboardingCompleted`), and Settings can replay it. A new tool or major feature that changes the first steps a user takes should add or edit a step and its `Onboarding.steps.<key>` texts in all three message files. Tour CSS uses theme tokens only.
 +
-+- API logs go through Nest's `Logger` (never `console.log`). `LOG_FORMAT=json` (the production default) writes one JSON object per line; `pretty` is for a terminal. `LOG_LEVEL` picks the lowest level shown. Lines written while handling a request carry its `requestId` (also returned in the `X-Request-Id` response header) and `userId`, via `common/request-context.ts`.
-+- **Never log secrets or personal data**: passwords, tokens, verification codes, cookies, request bodies, notes, amounts. Log ids and counts. The per-request line logs only method, route pattern, status and duration.
-+- Sentry is optional and off without a DSN (`SENTRY_DSN` for the API, `NEXT_PUBLIC_SENTRY_DSN` for the web). It reports errors only (no tracing, no session replay). Every 5xx and failed background job goes through `reportError` (`common/sentry.ts`); 4xx never do. `scrubEvent` strips bodies, cookies, query strings and auth headers on both sides. Source map upload needs `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` in the deploy environment only.
-+- In `@sentry/nextjs` v11, `withSentryConfig` is imported from `@sentry/nextjs/config`.
-+
- ## Money rules (non-negotiable)
+ ## Working style
  
- - Store amounts as integer minor units (`BigInt` in Prisma), never floats. Amounts are positive; the transaction type (INCOME, EXPENSE, TRANSFER) gives the sign.
-diff --git a/apps/api/src/common/all-exceptions.filter.spec.ts b/apps/api/src/common/all-exceptions.filter.spec.ts
+ - One tracker task at a time. Small commits using conventional messages (`feat:`, `fix:`, `chore:`).
+diff --git a/apps/api/src/users/users.controller.spec.ts b/apps/api/src/users/users.controller.spec.ts
 new file mode 100644
-index 0000000..5199500
+index 0000000..38c7dc4
 --- /dev/null
-+++ b/apps/api/src/common/all-exceptions.filter.spec.ts
-@@ -0,0 +1,57 @@
-+import {
-+  BadRequestException,
-+  HttpException,
-+  InternalServerErrorException,
-+} from '@nestjs/common';
-+import type { ArgumentsHost } from '@nestjs/common';
-+import { beforeEach, describe, expect, it, vi } from 'vitest';
++++ b/apps/api/src/users/users.controller.spec.ts
+@@ -0,0 +1,77 @@
++import { describe, expect, it, vi } from 'vitest';
++import { UsersController } from './users.controller';
++import { UsersService } from './users.service';
 +
-+import { AllExceptionsFilter } from './all-exceptions.filter';
-+
-+const { reportError } = vi.hoisted(() => ({ reportError: vi.fn() }));
-+vi.mock('./sentry', () => ({ reportError }));
-+
-+function host() {
-+  const json = vi.fn();
-+  const res = { status: vi.fn().mockReturnValue({ json }) };
-+  const req = { method: 'GET', path: '/api/v1/x' };
-+  const argumentsHost = {
-+    switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
-+  } as unknown as ArgumentsHost;
-+  return { argumentsHost, res, json };
-+}
-+
-+describe('AllExceptionsFilter and Sentry', () => {
-+  beforeEach(() => reportError.mockClear());
-+
-+  it('reports an unexpected error and hides its details from the client', () => {
-+    const { argumentsHost, res, json } = host();
-+    const error = new Error('db password is hunter2');
-+    new AllExceptionsFilter().catch(error, argumentsHost);
-+    expect(reportError).toHaveBeenCalledWith(error, { route: 'GET /api/v1/x' });
-+    expect(res.status).toHaveBeenCalledWith(500);
-+    expect(JSON.stringify(json.mock.calls[0][0])).not.toContain('hunter2');
-+  });
-+
-+  it('reports a 5xx HttpException too', () => {
-+    const { argumentsHost } = host();
-+    new AllExceptionsFilter().catch(
-+      new InternalServerErrorException('x'),
-+      argumentsHost,
-+    );
-+    expect(reportError).toHaveBeenCalledTimes(1);
-+  });
-+
-+  it('does not report the caller’s mistakes (4xx)', () => {
-+    const { argumentsHost } = host();
-+    new AllExceptionsFilter().catch(
-+      new BadRequestException('bad'),
-+      argumentsHost,
-+    );
-+    new AllExceptionsFilter().catch(
-+      new HttpException('slow down', 429),
-+      argumentsHost,
-+    );
-+    expect(reportError).not.toHaveBeenCalled();
-+  });
-+});
-diff --git a/apps/api/src/common/all-exceptions.filter.ts b/apps/api/src/common/all-exceptions.filter.ts
-index 61f8e84..2f96fed 100644
---- a/apps/api/src/common/all-exceptions.filter.ts
-+++ b/apps/api/src/common/all-exceptions.filter.ts
-@@ -8,6 +8,7 @@ import {
- } from '@nestjs/common';
- import type { Request, Response } from 'express';
- import type { ApiError } from '@lifeos/shared';
-+import { reportError } from './sentry';
- 
- const STATUS_TEXT: Record<number, string> = {
-   400: 'Bad Request',
-@@ -56,6 +57,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
-       );
-     }
- 
-+    // Every 5xx is our fault, so it also goes to Sentry (a no-op unless SENTRY_DSN is set).
-+    // 4xx are the caller's mistakes and stay out of it.
-+    if (statusCode >= 500) {
-+      if (exception instanceof HttpException) {
-+        this.logger.error(`${req.method} ${req.path} failed: ${message}`);
-+      }
-+      reportError(exception, { route: `${req.method} ${req.path}` });
-+    }
-+
-     const payload: ApiError = {
-       statusCode,
-       error: error ?? STATUS_TEXT[statusCode] ?? 'Error',
-diff --git a/apps/api/src/common/logger.spec.ts b/apps/api/src/common/logger.spec.ts
-new file mode 100644
-index 0000000..a83e316
---- /dev/null
-+++ b/apps/api/src/common/logger.spec.ts
-@@ -0,0 +1,90 @@
-+import { describe, expect, it } from 'vitest';
-+import { JsonLogger, levelsUpTo } from './logger';
-+import { requestContext } from './request-context';
-+
-+function setup(level: Parameters<typeof levelsUpTo>[0] = 'log') {
-+  const lines: Record<string, unknown>[] = [];
-+  const logger = new JsonLogger(
-+    level,
-+    (line) => lines.push(JSON.parse(line)),
-+    () => new Date('2026-12-17T10:00:00.000Z'),
-+  );
-+  return { logger, lines };
-+}
-+
-+describe('levelsUpTo', () => {
-+  it('keeps every level at or above the chosen one', () => {
-+    expect(levelsUpTo('warn')).toEqual(['fatal', 'error', 'warn']);
-+    expect(levelsUpTo('verbose')).toHaveLength(6);
-+  });
-+});
-+
-+describe('JsonLogger', () => {
-+  it('writes one JSON object per line with level, time, context and message', () => {
-+    const { logger, lines } = setup();
-+    logger.log('Created 3 rules', 'RecurringScheduler');
-+    expect(lines).toEqual([
-+      {
-+        level: 'log',
-+        time: '2026-12-17T10:00:00.000Z',
-+        context: 'RecurringScheduler',
-+        msg: 'Created 3 rules',
-+      },
-+    ]);
-+  });
-+
-+  it('hides levels below the configured one', () => {
-+    const { logger, lines } = setup('warn');
-+    logger.log('quiet');
-+    logger.debug('quiet');
-+    logger.warn('loud');
-+    logger.error('louder');
-+    expect(lines.map((l) => l.level)).toEqual(['warn', 'error']);
-+  });
-+
-+  it('puts the stack of an error in its own field', () => {
-+    const { logger, lines } = setup();
-+    logger.error('Something broke', 'Error: x\n    at here', 'Ctx');
-+    expect(lines[0]).toMatchObject({
-+      msg: 'Something broke',
-+      stack: 'Error: x\n    at here',
-+      context: 'Ctx',
-+    });
-+  });
-+
-+  it('accepts an Error object and keeps its stack', () => {
-+    const { logger, lines } = setup();
-+    const error = new Error('boom');
-+    logger.error('Rule failed', error, 'Ctx');
-+    expect(lines[0]).toMatchObject({ msg: 'Rule failed', stack: error.stack });
-+    expect(logger).toBeDefined();
-+  });
-+
-+  it('spreads an object message into fields', () => {
-+    const { logger, lines } = setup();
-+    logger.log({ msg: 'request', status: 200 }, 'HTTP');
-+    expect(lines[0]).toMatchObject({
-+      msg: 'request',
-+      status: 200,
-+      context: 'HTTP',
-+    });
-+  });
-+
-+  it('adds the request id and user id while a request is handled', () => {
-+    const { logger, lines } = setup();
-+    requestContext.run({ requestId: 'req-12345678', userId: 'u1' }, () =>
-+      logger.log('inside'),
-+    );
-+    logger.log('outside');
-+    expect(lines[0]).toMatchObject({ requestId: 'req-12345678', userId: 'u1' });
-+    expect(lines[1]).not.toHaveProperty('requestId');
-+  });
-+
-+  it('does not let a logged field overwrite the level or the request id', () => {
-+    const { logger, lines } = setup();
-+    requestContext.run({ requestId: 'real-id-1234' }, () =>
-+      logger.log({ msg: 'x', level: 'fatal', requestId: 'forged' }),
-+    );
-+    expect(lines[0]).toMatchObject({ level: 'log', requestId: 'real-id-1234' });
-+  });
-+});
-diff --git a/apps/api/src/common/logger.ts b/apps/api/src/common/logger.ts
-new file mode 100644
-index 0000000..274be12
---- /dev/null
-+++ b/apps/api/src/common/logger.ts
-@@ -0,0 +1,104 @@
-+import { ConsoleLogger } from '@nestjs/common';
-+import type { LogLevel, LoggerService } from '@nestjs/common';
-+import { requestContext } from './request-context';
-+
-+export const LOG_LEVELS = [
-+  'fatal',
-+  'error',
-+  'warn',
-+  'log',
-+  'debug',
-+  'verbose',
-+] as const satisfies readonly LogLevel[];
-+export type AppLogLevel = (typeof LOG_LEVELS)[number];
-+export type LogFormat = 'json' | 'pretty';
-+
-+/** Nest's own order: a level shows everything at or before it in LOG_LEVELS. */
-+export function levelsUpTo(level: AppLogLevel): LogLevel[] {
-+  return LOG_LEVELS.slice(0, LOG_LEVELS.indexOf(level) + 1);
-+}
-+
-+/**
-+ * One JSON object per line on stdout, ready for any log collector. Lines written while a
-+ * request is handled carry its requestId (and userId once known), so one request can be traced
-+ * through every service it touched. Never pass secrets, passwords or tokens to a logger.
-+ */
-+export class JsonLogger implements LoggerService {
-+  private readonly enabled: ReadonlySet<LogLevel>;
-+
-+  constructor(
-+    level: AppLogLevel,
-+    private readonly write: (line: string) => void = (line) =>
-+      process.stdout.write(`${line}\n`),
-+    private readonly now: () => Date = () => new Date(),
-+  ) {
-+    this.enabled = new Set(levelsUpTo(level));
-+  }
-+
-+  log(message: unknown, ...params: unknown[]) {
-+    this.print('log', message, params);
-+  }
-+  error(message: unknown, ...params: unknown[]) {
-+    this.print('error', message, params);
-+  }
-+  warn(message: unknown, ...params: unknown[]) {
-+    this.print('warn', message, params);
-+  }
-+  debug(message: unknown, ...params: unknown[]) {
-+    this.print('debug', message, params);
-+  }
-+  verbose(message: unknown, ...params: unknown[]) {
-+    this.print('verbose', message, params);
-+  }
-+  fatal(message: unknown, ...params: unknown[]) {
-+    this.print('fatal', message, params);
-+  }
-+
-+  private print(level: LogLevel, message: unknown, params: unknown[]) {
-+    if (!this.enabled.has(level)) return;
-+
-+    // Nest appends the context last, and for errors a stack just before it.
-+    const rest = [...params];
-+    const context = typeof rest.at(-1) === 'string' ? rest.pop() : undefined;
-+    const last = rest.at(-1);
-+    let stack: string | undefined;
-+    if (last instanceof Error) {
-+      stack = last.stack;
-+      rest.pop();
-+    } else if (
-+      (level === 'error' || level === 'fatal') &&
-+      typeof last === 'string'
-+    ) {
-+      stack = last;
-+      rest.pop();
-+    }
-+
-+    const store = requestContext.getStore();
-+    const base: Record<string, unknown> = {
-+      level,
-+      time: this.now().toISOString(),
-+      ...(context !== undefined && { context }),
-+      ...(store && { requestId: store.requestId, userId: store.userId }),
-+    };
-+
-+    let body: Record<string, unknown>;
-+    if (message instanceof Error) {
-+      body = { msg: message.message, stack: stack ?? message.stack };
-+    } else if (message !== null && typeof message === 'object') {
-+      body = { ...(message as Record<string, unknown>) };
-+    } else {
-+      body = { msg: String(message), ...(stack && { stack }) };
-+    }
-+    // Plain fields can't overwrite the ones above.
-+    this.write(JSON.stringify({ ...body, ...base }));
-+  }
-+}
-+
-+export function createLogger(options: {
-+  level: AppLogLevel;
-+  format: LogFormat;
-+}): LoggerService {
-+  return options.format === 'json'
-+    ? new JsonLogger(options.level)
-+    : new ConsoleLogger({ logLevels: levelsUpTo(options.level) });
-+}
-diff --git a/apps/api/src/common/request-context.ts b/apps/api/src/common/request-context.ts
-new file mode 100644
-index 0000000..248e8b4
---- /dev/null
-+++ b/apps/api/src/common/request-context.ts
-@@ -0,0 +1,10 @@
-+import { AsyncLocalStorage } from 'node:async_hooks';
-+
-+/** What every log line written while handling a request should carry. */
-+export type RequestContext = {
-+  requestId: string;
-+  /** Filled in by the auth guard, so it is read lazily. */
-+  readonly userId?: string;
++const row = {
++  id: 'u1',
++  email: 'a@b.co',
++  name: 'Abdellah',
++  locale: 'en',
++  currency: 'MAD',
++  onboardingCompletedAt: null as Date | null,
 +};
 +
-+export const requestContext = new AsyncLocalStorage<RequestContext>();
-diff --git a/apps/api/src/common/request-logging.spec.ts b/apps/api/src/common/request-logging.spec.ts
-new file mode 100644
-index 0000000..40d9a23
---- /dev/null
-+++ b/apps/api/src/common/request-logging.spec.ts
-@@ -0,0 +1,112 @@
-+import { EventEmitter } from 'node:events';
-+import type { LoggerService } from '@nestjs/common';
-+import type { NextFunction, Request, Response } from 'express';
-+import { describe, expect, it, vi } from 'vitest';
-+import { requestContext } from './request-context';
-+import { requestLogging } from './request-logging';
-+
-+function run(
-+  options: { json: boolean },
-+  req: Record<string, unknown>,
-+  status = 200,
-+) {
-+  const logger = {
-+    log: vi.fn(),
-+    warn: vi.fn(),
-+    error: vi.fn(),
-+  } as unknown as LoggerService &
-+    Record<'log' | 'warn' | 'error', ReturnType<typeof vi.fn>>;
-+  const res = Object.assign(new EventEmitter(), {
-+    statusCode: status,
-+    setHeader: vi.fn(),
-+  }) as unknown as Response & { setHeader: ReturnType<typeof vi.fn> };
-+  let seen: string | undefined;
-+  const next: NextFunction = () => {
-+    seen = requestContext.getStore()?.requestId;
-+  };
-+  requestLogging(logger, options)(
-+    {
-+      method: 'GET',
-+      path: '/api/v1/x',
-+      header: () => undefined,
-+      ...req,
-+    } as unknown as Request,
-+    res,
-+    next,
-+  );
-+  res.emit('finish');
-+  return { logger, res, seen };
++function setup() {
++  const prisma = { user: { update: vi.fn().mockResolvedValue(row) } };
++  const service = new UsersService(prisma as never);
++  return { prisma, controller: new UsersController(service) };
 +}
 +
-+describe('requestLogging', () => {
-+  it('creates a request id, sends it back and exposes it downstream', () => {
-+    const { res, seen } = run({ json: true }, {});
-+    const id = res.setHeader.mock.calls[0][1] as string;
-+    expect(res.setHeader).toHaveBeenCalledWith('x-request-id', id);
-+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
-+    expect(seen).toBe(id);
-+  });
++describe('UsersService.toPublic', () => {
++  const service = new UsersService({} as never);
 +
-+  it('keeps a sane id from the caller and replaces a bad one', () => {
-+    const good = run({ json: true }, { header: () => 'trace-abc12345' });
-+    expect(good.res.setHeader).toHaveBeenCalledWith(
-+      'x-request-id',
-+      'trace-abc12345',
-+    );
-+    const bad = run({ json: true }, { header: () => 'x y\n<script>' });
-+    expect(bad.res.setHeader.mock.calls[0][1]).not.toContain('script');
-+  });
-+
-+  it('logs method, route pattern, status and duration, never the query', () => {
-+    const { logger } = run(
-+      { json: true },
-+      {
-+        method: 'POST',
-+        path: '/api/v1/money/accounts/abc',
-+        route: { path: '/api/v1/money/accounts/:id' },
-+        originalUrl: '/api/v1/money/accounts/abc?token=secret',
-+      },
-+      201,
-+    );
-+    const [line, context] = logger.log.mock.calls[0];
-+    expect(context).toBe('HTTP');
-+    expect(line).toMatchObject({
-+      msg: 'request',
-+      method: 'POST',
-+      route: '/api/v1/money/accounts/:id',
-+      status: 201,
-+    });
-+    expect(typeof line.durationMs).toBe('number');
-+    expect(JSON.stringify(line)).not.toContain('secret');
-+  });
-+
-+  it('uses warn for 4xx, error for 5xx and a plain sentence when not json', () => {
-+    expect(run({ json: true }, {}, 404).logger.warn).toHaveBeenCalled();
-+    expect(run({ json: true }, {}, 500).logger.error).toHaveBeenCalled();
-+    const { logger } = run({ json: false }, { method: 'GET', path: '/a' }, 200);
-+    expect(logger.log.mock.calls[0][0]).toMatch(/^GET \/a 200 [\d.]+ms$/);
-+  });
-+
-+  it('stays quiet for the health probe', () => {
-+    const { logger } = run({ json: true }, { path: '/api/v1/health' });
-+    expect(logger.log).not.toHaveBeenCalled();
-+  });
-+
-+  it('reads the user id lazily, after the auth guard has run', () => {
-+    const req = { path: '/p', header: () => undefined } as Partial<Request> & {
-+      user?: { id: string };
-+    };
-+    const logger = { log: vi.fn() } as unknown as LoggerService;
-+    const res = Object.assign(new EventEmitter(), {
-+      statusCode: 200,
-+      setHeader: vi.fn(),
-+    });
-+    let store: { userId?: string } | undefined;
-+    requestLogging(logger, { json: true })(req as Request, res as never, () => {
-+      store = requestContext.getStore();
-+    });
-+    expect(store?.userId).toBeUndefined();
-+    req.user = { id: 'u9' };
-+    expect(store?.userId).toBe('u9');
-+  });
-+});
-diff --git a/apps/api/src/common/request-logging.ts b/apps/api/src/common/request-logging.ts
-new file mode 100644
-index 0000000..7563da7
---- /dev/null
-+++ b/apps/api/src/common/request-logging.ts
-@@ -0,0 +1,57 @@
-+import { randomUUID } from 'node:crypto';
-+import type { LoggerService } from '@nestjs/common';
-+import type { NextFunction, Request, Response } from 'express';
-+import { requestContext } from './request-context';
-+
-+export const REQUEST_ID_HEADER = 'x-request-id';
-+const VALID_ID = /^[\w.-]{8,64}$/;
-+/** Probes run every few seconds and would drown out the real traffic. */
-+const QUIET_PATHS = new Set(['/api/v1/health']);
-+
-+type WithUser = Request & { user?: { id?: string } };
-+
-+/**
-+ * Gives every request an id (the caller's X-Request-Id when it looks sane, else a new one),
-+ * echoes it in the response, keeps it available to every log line, and logs one line per
-+ * request when it finishes: method, route, status and duration. It never logs bodies, query
-+ * strings, cookies or headers.
-+ */
-+export function requestLogging(
-+  logger: LoggerService,
-+  options: { json: boolean },
-+) {
-+  return (req: Request, res: Response, next: NextFunction) => {
-+    const incoming = req.header(REQUEST_ID_HEADER);
-+    const requestId =
-+      incoming && VALID_ID.test(incoming) ? incoming : randomUUID();
-+    res.setHeader(REQUEST_ID_HEADER, requestId);
-+    const start = process.hrtime.bigint();
-+
-+    res.on('finish', () => {
-+      if (QUIET_PATHS.has(req.path)) return;
-+      const durationMs =
-+        Math.round(Number(process.hrtime.bigint() - start) / 1e4) / 100;
-+      const status = res.statusCode;
-+      // The route pattern ("/accounts/:id") keeps ids out of the logs and the cardinality low.
-+      const route = req.route?.path ?? req.path;
-+      const level = status >= 500 ? 'error' : status >= 400 ? 'warn' : 'log';
-+      const line = options.json
-+        ? { msg: 'request', method: req.method, route, status, durationMs }
-+        : `${req.method} ${route} ${status} ${durationMs}ms`;
-+      requestContext.run(context(req, requestId), () =>
-+        logger[level](line, 'HTTP'),
-+      );
-+    });
-+
-+    requestContext.run(context(req, requestId), next);
-+  };
-+}
-+
-+function context(req: WithUser, requestId: string) {
-+  return {
-+    requestId,
-+    get userId() {
-+      return req.user?.id;
-+    },
-+  };
-+}
-diff --git a/apps/api/src/common/sentry.spec.ts b/apps/api/src/common/sentry.spec.ts
-new file mode 100644
-index 0000000..fe505b7
---- /dev/null
-+++ b/apps/api/src/common/sentry.spec.ts
-@@ -0,0 +1,79 @@
-+import type { Event } from '@sentry/node';
-+import { describe, expect, it, vi } from 'vitest';
-+
-+import { initSentry, reportError, scrubEvent } from './sentry';
-+import { requestContext } from './request-context';
-+
-+const { init, captureException, setTag, setUser } = vi.hoisted(() => ({
-+  init: vi.fn(),
-+  captureException: vi.fn(),
-+  setTag: vi.fn(),
-+  setUser: vi.fn(),
-+}));
-+vi.mock('@sentry/node', () => ({
-+  init,
-+  captureException,
-+  withScope: (fn: (scope: unknown) => void) => fn({ setTag, setUser }),
-+}));
-+
-+describe('initSentry', () => {
-+  it('does nothing without a DSN', () => {
-+    expect(initSentry({ environment: 'development' })).toBe(false);
-+    expect(init).not.toHaveBeenCalled();
-+  });
-+
-+  it('starts errors-only with no personal data when a DSN is set', () => {
++  it('reports the tour as not done until a completion date exists', () => {
++    expect(service.toPublic(row).onboardingCompleted).toBe(false);
 +    expect(
-+      initSentry({
-+        dsn: 'https://k@o0.ingest.sentry.io/1',
-+        environment: 'production',
-+      }),
++      service.toPublic({ ...row, onboardingCompletedAt: undefined })
++        .onboardingCompleted,
++    ).toBe(false);
++    expect(
++      service.toPublic({ ...row, onboardingCompletedAt: new Date() })
++        .onboardingCompleted,
 +    ).toBe(true);
-+    expect(init).toHaveBeenCalledWith(
-+      expect.objectContaining({
-+        tracesSampleRate: 0,
-+        environment: 'production',
-+        beforeSend: scrubEvent,
++  });
++
++  it('never exposes the completion date or a password hash', () => {
++    const out = service.toPublic({
++      ...row,
++      onboardingCompletedAt: new Date(),
++      passwordHash: 'secret',
++    } as never);
++    expect(Object.keys(out).sort()).toEqual(
++      [
++        'currency',
++        'email',
++        'id',
++        'locale',
++        'name',
++        'onboardingCompleted',
++      ].sort(),
++    );
++  });
++});
++
++describe('PATCH /users/me onboarding flag', () => {
++  it('stores the completion time when the tour is finished', async () => {
++    const { prisma, controller } = setup();
++    await controller.updateMe({ id: 'u1' }, { onboardingCompleted: true });
++    const call = prisma.user.update.mock.calls[0][0];
++    expect(call.where).toEqual({ id: 'u1' });
++    expect(call.data.onboardingCompletedAt).toBeInstanceOf(Date);
++    expect(call.data).not.toHaveProperty('onboardingCompleted');
++  });
++
++  it('clears it when set to false', async () => {
++    const { prisma, controller } = setup();
++    await controller.updateMe({ id: 'u1' }, { onboardingCompleted: false });
++    expect(
++      prisma.user.update.mock.calls[0][0].data.onboardingCompletedAt,
++    ).toBeNull();
++  });
++
++  it('leaves it alone for ordinary profile edits', async () => {
++    const { prisma, controller } = setup();
++    await controller.updateMe({ id: 'u1' }, { name: 'New' });
++    expect(prisma.user.update.mock.calls[0][0].data).toEqual({ name: 'New' });
++  });
++});
+diff --git a/apps/api/src/users/users.controller.ts b/apps/api/src/users/users.controller.ts
+index fdbf202..d8d7c01 100644
+--- a/apps/api/src/users/users.controller.ts
++++ b/apps/api/src/users/users.controller.ts
+@@ -33,6 +33,13 @@ export class UsersController {
+     @CurrentUser() user: { id: string },
+     @Body(new ZodValidationPipe(updateProfileSchema)) body: UpdateProfileInput,
+   ) {
+-    return this.users.toPublic(await this.users.update(user.id, body));
++    const { onboardingCompleted, ...profile } = body;
++    const updated = await this.users.update(user.id, {
++      ...profile,
++      ...(onboardingCompleted !== undefined && {
++        onboardingCompletedAt: onboardingCompleted ? new Date() : null,
 +      }),
-+    );
-+  });
-+});
++    });
++    return this.users.toPublic(updated);
+   }
+ }
+diff --git a/apps/api/src/users/users.service.ts b/apps/api/src/users/users.service.ts
+index 36b495e..04ac2af 100644
+--- a/apps/api/src/users/users.service.ts
++++ b/apps/api/src/users/users.service.ts
+@@ -34,6 +34,7 @@ export class UsersService {
+       locale?: string;
+       currency?: string;
+       them?: string;
++      onboardingCompletedAt?: Date | null;
+     },
+   ) {
+     // Always scoped to the authenticated user's own id.
+@@ -51,6 +52,7 @@ export class UsersService {
+     name: string | null;
+     locale: string;
+     currency: string;
++    onboardingCompletedAt?: Date | null;
+   }): PublicUser {
+     return userSchema.parse({
+       id: user.id,
+@@ -58,6 +60,7 @@ export class UsersService {
+       name: user.name,
+       locale: user.locale,
+       currency: user.currency,
++      onboardingCompleted: Boolean(user.onboardingCompletedAt),
+     });
+   }
+ }
+diff --git a/apps/web/e2e/auth.spec.ts b/apps/web/e2e/auth.spec.ts
+index a6a6db9..457e15a 100644
+--- a/apps/web/e2e/auth.spec.ts
++++ b/apps/web/e2e/auth.spec.ts
+@@ -1,6 +1,14 @@
+ import { readFileSync } from "node:fs";
+ import { expect, test } from "@playwright/test";
+-import { PASSWORD, USER_FILE, readCode, registerUser, signOut, uniqueEmail } from "./helpers";
++import {
++  PASSWORD,
++  USER_FILE,
++  readCode,
++  registerUser,
++  signOut,
++  skipTour,
++  uniqueEmail,
++} from "./helpers";
+ 
+ test.describe("authentication", () => {
+   test("signed-out visitors are sent to the login page", async ({ page }) => {
+@@ -31,6 +39,32 @@ test.describe("authentication", () => {
+     }
+   });
+ 
++  test("a new account gets the welcome tour once, and can replay it from Settings", async ({
++    page,
++  }) => {
++    await registerUser(page, uniqueEmail("tour"), { keepTour: true });
 +
-+describe('scrubEvent', () => {
-+  it('removes bodies, cookies, query strings and auth headers', () => {
-+    const event: Event = {
-+      request: {
-+        data: { password: 'hunter2' },
-+        cookies: { refresh_token: 'abc' },
-+        query_string: 'q=salary',
-+        headers: {
-+          Authorization: 'Bearer x',
-+          Cookie: 'a=b',
-+          'User-Agent': 'curl',
-+        },
-+      },
-+      user: { id: 'u1', email: 'a@b.c', ip_address: '1.2.3.4' },
-+    };
-+    const clean = scrubEvent(event);
-+    expect(clean.request).toEqual({ headers: { 'User-Agent': 'curl' } });
-+    expect(clean.user).toEqual({ id: 'u1' });
++    const popover = page.locator(".driver-popover");
++    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
++    await expect(popover.getByText("1 / 7")).toBeVisible();
++
++    await popover.getByRole("button", { name: "Next" }).click();
++    await expect(popover.getByText("Your tools")).toBeVisible();
++    await popover.getByRole("button", { name: "Back" }).click();
++    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
++
++    // Skipping counts as finishing: it must not come back after a reload.
++    await skipTour(page);
++    await page.reload();
++    await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
++    await page.waitForTimeout(1500);
++    await expect(popover).toHaveCount(0);
++
++    await page.goto("/en/settings");
++    await page.getByRole("button", { name: "Replay the tour" }).click();
++    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
 +  });
 +
-+  it('copes with an event that has no request', () => {
-+    expect(scrubEvent({ message: 'x' })).toEqual({ message: 'x' });
-+  });
-+});
-+
-+describe('reportError', () => {
-+  it('tags the request id and user, and skips empty tags', () => {
-+    const error = new Error('boom');
-+    requestContext.run({ requestId: 'req-12345678', userId: 'u1' }, () =>
-+      reportError(error, { route: 'GET /x', job: undefined }),
-+    );
-+    expect(setTag).toHaveBeenCalledWith('requestId', 'req-12345678');
-+    expect(setTag).toHaveBeenCalledWith('route', 'GET /x');
-+    expect(setTag).not.toHaveBeenCalledWith('job', undefined);
-+    expect(setUser).toHaveBeenCalledWith({ id: 'u1' });
-+    expect(captureException).toHaveBeenCalledWith(error);
-+  });
-+});
-diff --git a/apps/api/src/common/sentry.ts b/apps/api/src/common/sentry.ts
-new file mode 100644
-index 0000000..074a0ac
---- /dev/null
-+++ b/apps/api/src/common/sentry.ts
-@@ -0,0 +1,64 @@
-+import * as Sentry from '@sentry/node';
-+import { requestContext } from './request-context';
-+
-+const SENSITIVE_HEADERS = new Set([
-+  'authorization',
-+  'cookie',
-+  'set-cookie',
-+  'x-api-key',
-+]);
+   test("a forgotten password can be reset with the emailed code", async ({ page }) => {
+     // Uses its own user so the shared one keeps its password.
+     const email = uniqueEmail("reset");
+diff --git a/apps/web/e2e/helpers.ts b/apps/web/e2e/helpers.ts
+index e09ebb3..94e1f3e 100644
+--- a/apps/web/e2e/helpers.ts
++++ b/apps/web/e2e/helpers.ts
+@@ -39,8 +39,27 @@ export async function readCode(email: string): Promise<string> {
+   return code as string;
+ }
+ 
+-/** Register through the UI (email, emailed code, password) and land on the dashboard. */
+-export async function registerUser(page: Page, email: string, password = PASSWORD) {
++/** A new account sees the welcome tour at once. Close it, and wait until that is saved. */
++export async function skipTour(page: Page) {
++  const close = page.locator(".driver-popover-close-btn");
++  await expect(close).toBeVisible();
++  await Promise.all([
++    page.waitForResponse((r) => r.url().endsWith("/users/me") && r.request().method() === "PATCH"),
++    close.click(),
++  ]);
++  await expect(page.locator(".driver-popover")).toHaveCount(0);
++}
 +
 +/**
-+ * Last stop before an event leaves the server. Request bodies (they hold passwords and amounts),
-+ * cookies and the query string never go to Sentry, nor do auth headers or the client IP.
++ * Register through the UI (email, emailed code, password) and land on the dashboard.
++ * The welcome tour is closed unless `keepTour` is set.
 + */
-+export function scrubEvent<T extends Sentry.Event>(event: T): T {
-+  if (event.request) {
-+    delete event.request.data;
-+    delete event.request.cookies;
-+    delete event.request.query_string;
-+    if (event.request.headers) {
-+      for (const name of Object.keys(event.request.headers)) {
-+        if (SENSITIVE_HEADERS.has(name.toLowerCase())) {
-+          delete event.request.headers[name];
-+        }
-+      }
-+    }
-+  }
-+  if (event.user) event.user = { id: event.user.id };
-+  return event;
-+}
-+
-+/** Does nothing without a DSN, so development and CI never talk to Sentry. */
-+export function initSentry(options: {
-+  dsn?: string;
-+  environment: string;
-+  release?: string;
-+}): boolean {
-+  if (!options.dsn) return false;
-+  Sentry.init({
-+    dsn: options.dsn,
-+    environment: options.environment,
-+    release: options.release,
-+    // Errors only. Performance tracing needs Sentry to start before any other import.
-+    tracesSampleRate: 0,
-+    beforeSend: scrubEvent,
-+  });
-+  return true;
-+}
-+
-+/** Sends one unexpected error, tagged so it can be matched with the log lines of its request. */
-+export function reportError(
-+  exception: unknown,
-+  tags: Record<string, string | undefined> = {},
++export async function registerUser(
++  page: Page,
++  email: string,
++  options: { password?: string; keepTour?: boolean } = {},
 +) {
-+  const store = requestContext.getStore();
-+  Sentry.withScope((scope) => {
-+    if (store) scope.setTag('requestId', store.requestId);
-+    if (store?.userId) scope.setUser({ id: store.userId });
-+    for (const [key, value] of Object.entries(tags)) {
-+      if (value) scope.setTag(key, value);
-+    }
-+    Sentry.captureException(exception);
-+  });
-+}
-diff --git a/apps/api/src/config/env.ts b/apps/api/src/config/env.ts
-index 8279620..d388a5e 100644
---- a/apps/api/src/config/env.ts
-+++ b/apps/api/src/config/env.ts
-@@ -23,6 +23,20 @@ export const envSchema = z.object({
-   MAIL_USER: z.string().optional(),
-   MAIL_PASS: z.string().optional(),
-   MAIL_FROM: z.string().default('LifeOS <no-reply@lifeos.local>'),
-+  // Logging. json (one object per line) is for production, pretty for a terminal.
-+  LOG_LEVEL: z
-+    .enum(['fatal', 'error', 'warn', 'log', 'debug', 'verbose'])
-+    .default('log'),
-+  LOG_FORMAT: z.enum(['json', 'pretty']).optional(),
-+  // Error tracking. Leave SENTRY_DSN empty to turn it off.
-+  SENTRY_DSN: z.preprocess(
-+    (v) => (v === '' ? undefined : v),
-+    z.string().url().optional(),
-+  ),
-+  SENTRY_RELEASE: z.preprocess(
-+    (v) => (v === '' ? undefined : v),
-+    z.string().optional(),
-+  ),
- });
++  const password = options.password ?? PASSWORD;
+   await page.goto("/en/register");
+   await page.getByLabel("Email").fill(email);
+   await page.getByRole("button", { name: "Continue" }).click();
+@@ -53,6 +72,7 @@ export async function registerUser(page: Page, email: string, password = PASSWOR
+   await page.getByRole("button", { name: "Create account" }).click();
  
- export type Env = z.infer<typeof envSchema>;
-diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
-index a1ba05e..5a80aee 100644
---- a/apps/api/src/main.ts
-+++ b/apps/api/src/main.ts
-@@ -5,16 +5,37 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
- import cookieParser from 'cookie-parser';
- import { AppModule } from './app.module';
- import { AllExceptionsFilter } from './common/all-exceptions.filter';
-+import { createLogger } from './common/logger';
-+import { requestLogging } from './common/request-logging';
- import { applySecurity } from './common/security';
-+import { initSentry } from './common/sentry';
- import type { Env } from './config/env';
+   await page.waitForURL(/\/dashboard/);
++  if (!options.keepTour) await skipTour(page);
+ }
  
- async function bootstrap() {
-   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-     // Parsers and their size limits are set in applySecurity.
-     bodyParser: false,
-+    // Held until the real logger below is configured, so early lines aren't lost.
-+    bufferLogs: true,
-   });
-   const config = app.get<ConfigService<Env, true>>(ConfigService);
--  const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
-+  const nodeEnv = config.get('NODE_ENV', { infer: true });
-+  const isProd = nodeEnv === 'production';
-+
-+  const logFormat =
-+    config.get('LOG_FORMAT', { infer: true }) ?? (isProd ? 'json' : 'pretty');
-+  const logger = createLogger({
-+    level: config.get('LOG_LEVEL', { infer: true }),
-+    format: logFormat,
-+  });
-+  app.useLogger(logger);
-+  initSentry({
-+    dsn: config.get('SENTRY_DSN', { infer: true }),
-+    environment: nodeEnv,
-+    release: config.get('SENTRY_RELEASE', { infer: true }),
-+  });
-+  // First, so every response (even a rejected body) has a request id and gets logged.
-+  app.use(requestLogging(logger, { json: logFormat === 'json' }));
- 
-   applySecurity(app, {
-     isProd,
-diff --git a/apps/api/src/money/recurring/recurring.service.ts b/apps/api/src/money/recurring/recurring.service.ts
-index d554605..4c5e462 100644
---- a/apps/api/src/money/recurring/recurring.service.ts
-+++ b/apps/api/src/money/recurring/recurring.service.ts
-@@ -25,6 +25,7 @@ import {
-   todayUtc,
-   type Schedule,
- } from './recurring-schedule';
-+import { reportError } from '../../common/sentry';
- 
- const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
- 
-@@ -178,6 +179,7 @@ export class RecurringService {
-         created += await this.processRule(rule, today);
-       } catch (error) {
-         this.logger.error(`Recurring rule ${rule.id} failed`, error as Error);
-+        reportError(error, { job: 'recurring' });
-       }
-     }
-     return created;
-diff --git a/apps/api/src/users/tools/tool-data-purge.service.ts b/apps/api/src/users/tools/tool-data-purge.service.ts
-index 7438b02..f5b8647 100644
---- a/apps/api/src/users/tools/tool-data-purge.service.ts
-+++ b/apps/api/src/users/tools/tool-data-purge.service.ts
-@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
- import type { ToolId } from '@lifeos/shared';
- import { PrismaService } from '../../prisma/prisma.service';
- import { ToolDataRegistry } from './tool-data';
-+import { reportError } from '../../common/sentry';
- 
- @Injectable()
- export class ToolDataPurgeService {
-@@ -50,6 +51,7 @@ export class ToolDataPurgeService {
-           `Erasing "${toolId}" data failed for user ${userId}`,
-           error instanceof Error ? error.stack : String(error),
-         );
-+        reportError(error, { job: 'tool-data-purge', tool: toolId });
-       }
-     }
-     return purged;
-diff --git a/apps/web/.env.example b/apps/web/.env.example
-index 8869b1b..70de35b 100644
---- a/apps/web/.env.example
-+++ b/apps/web/.env.example
-@@ -1 +1,3 @@
--NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
-\ No newline at end of file
-+NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
-+# Error tracking (optional). Leave empty to disable.
-+NEXT_PUBLIC_SENTRY_DSN=
+ export async function signOut(page: Page) {
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 25b0445..5996664 100644
+index 25b0445..06cd9f6 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -16,6 +16,13 @@
-   "Language": {
-     "label": "اللغة"
+@@ -178,7 +178,45 @@
+     "expandSidebar": "توسيع الشريط الجانبي",
+     "addTool": "إضافة أداة"
    },
-+  "Errors": {
-+    "title": "حدث خطأ ما",
-+    "description": "واجهت هذه الصفحة مشكلة غير متوقعة. بياناتك في أمان. حاول مرة أخرى أو ارجع إلى لوحة التحكم.",
-+    "reference": "المرجع:",
-+    "retry": "حاول مرة أخرى",
-+    "home": "الذهاب إلى لوحة التحكم"
-+  },
-   "Common": {
-     "loading": "جارٍ التحميل…",
-     "retry": "حاول مرة أخرى"
-diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 2798af9..a2644bc 100644
---- a/apps/web/messages/en.json
-+++ b/apps/web/messages/en.json
-@@ -16,6 +16,13 @@
-   "Language": {
-     "label": "Language"
-   },
-+  "Errors": {
-+    "title": "Something went wrong",
-+    "description": "This page hit an unexpected problem. Your data is safe. Try again, or go back to the dashboard.",
-+    "reference": "Reference:",
-+    "retry": "Try again",
-+    "home": "Go to dashboard"
-+  },
-   "Common": {
-     "loading": "Loading…",
-     "retry": "Try again"
-diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index abedde1..1f51aab 100644
---- a/apps/web/messages/fr.json
-+++ b/apps/web/messages/fr.json
-@@ -16,6 +16,13 @@
-   "Language": {
-     "label": "Langue"
-   },
-+  "Errors": {
-+    "title": "Une erreur s’est produite",
-+    "description": "Cette page a rencontré un problème inattendu. Vos données sont en sécurité. Réessayez ou retournez au tableau de bord.",
-+    "reference": "Référence :",
-+    "retry": "Réessayer",
-+    "home": "Aller au tableau de bord"
-+  },
-   "Common": {
-     "loading": "Chargement…",
-     "retry": "Réessayer"
-diff --git a/apps/web/next.config.mjs b/apps/web/next.config.mjs
-index a28b85a..9549422 100644
---- a/apps/web/next.config.mjs
-+++ b/apps/web/next.config.mjs
-@@ -1,4 +1,5 @@
- import createNextIntlPlugin from "next-intl/plugin";
-+import { withSentryConfig } from "@sentry/nextjs/config";
- 
- /** @type {import('next').NextConfig} */
- const nextConfig = {
-@@ -6,4 +7,13 @@ const nextConfig = {
- };
- 
- const withNextIntl = createNextIntlPlugin();
--export default withNextIntl(nextConfig);
-+
-+export default withSentryConfig(withNextIntl(nextConfig), {
-+  // Source maps are uploaded only when SENTRY_AUTH_TOKEN, SENTRY_ORG and SENTRY_PROJECT are set
-+  // (in the deploy environment, never in a committed file). Without them the build is unchanged.
-+  org: process.env.SENTRY_ORG,
-+  project: process.env.SENTRY_PROJECT,
-+  authToken: process.env.SENTRY_AUTH_TOKEN,
-+  silent: !process.env.CI,
-+  telemetry: false,
-+});
-diff --git a/apps/web/src/app/[locale]/error.tsx b/apps/web/src/app/[locale]/error.tsx
-new file mode 100644
-index 0000000..61c81e0
---- /dev/null
-+++ b/apps/web/src/app/[locale]/error.tsx
-@@ -0,0 +1,40 @@
-+"use client";
-+
-+import * as Sentry from "@sentry/nextjs";
-+import { useTranslations } from "next-intl";
-+import { useEffect } from "react";
-+import { Button } from "@/components/ui/button";
-+import { Link } from "@/i18n/navigation";
-+
-+/** Shown when a page crashes. The rest of the app keeps working. */
-+export default function ErrorPage({
-+  error,
-+  reset,
-+}: {
-+  error: Error & { digest?: string };
-+  reset: () => void;
-+}) {
-+  const t = useTranslations("Errors");
-+
-+  useEffect(() => {
-+    Sentry.captureException(error);
-+  }, [error]);
-+
-+  return (
-+    <main className="mx-auto grid min-h-dvh max-w-md content-center justify-items-center gap-4 p-6 text-center">
-+      <h1 className="text-2xl font-extrabold">{t("title")}</h1>
-+      <p className="text-muted-foreground">{t("description")}</p>
-+      {error.digest && (
-+        <p className="text-xs text-muted-foreground">
-+          {t("reference")} <bdi dir="ltr">{error.digest}</bdi>
-+        </p>
-+      )}
-+      <div className="flex gap-2">
-+        <Button onClick={reset}>{t("retry")}</Button>
-+        <Button asChild variant="outline">
-+          <Link href="/dashboard">{t("home")}</Link>
-+        </Button>
-+      </div>
-+    </main>
-+  );
-+}
-diff --git a/apps/web/src/app/global-error.tsx b/apps/web/src/app/global-error.tsx
-new file mode 100644
-index 0000000..bcf1712
---- /dev/null
-+++ b/apps/web/src/app/global-error.tsx
-@@ -0,0 +1,56 @@
-+"use client";
-+
-+import * as Sentry from "@sentry/nextjs";
-+import { useEffect } from "react";
-+
-+// This page replaces the whole layout, so the translation provider is not there. A tiny
-+// dictionary is the only way to still answer in the visitor's language.
-+const TEXT = {
-+  en: { title: "Something went wrong", retry: "Try again" },
-+  fr: { title: "Une erreur s’est produite", retry: "Réessayer" },
-+  ar: { title: "حدث خطأ ما", retry: "حاول مرة أخرى" },
-+} as const;
-+
-+function pick() {
-+  const lang = typeof navigator === "undefined" ? "en" : navigator.language.slice(0, 2);
-+  return lang in TEXT ? TEXT[lang as keyof typeof TEXT] : TEXT.en;
-+}
-+
-+export default function GlobalError({
-+  error,
-+  reset,
-+}: {
-+  error: Error & { digest?: string };
-+  reset: () => void;
-+}) {
-+  useEffect(() => {
-+    Sentry.captureException(error);
-+  }, [error]);
-+  const text = pick();
-+
-+  return (
-+    <html>
-+      <body
-+        style={{
-+          fontFamily: "system-ui, sans-serif",
-+          display: "grid",
-+          placeItems: "center",
-+          minHeight: "100dvh",
-+          margin: 0,
-+          textAlign: "center",
-+        }}
-+      >
-+        <div>
-+          <h1>{text.title}</h1>
-+          <button
-+            type="button"
-+            onClick={reset}
-+            style={{ padding: "0.6rem 1.2rem", fontSize: "1rem" }}
-+          >
-+            {text.retry}
-+          </button>
-+        </div>
-+      </body>
-+    </html>
-+  );
-+}
-diff --git a/apps/web/src/env.ts b/apps/web/src/env.ts
-index bce40fe..1e8dcbf 100644
---- a/apps/web/src/env.ts
-+++ b/apps/web/src/env.ts
-@@ -2,9 +2,15 @@ import { z } from "zod";
- 
- const schema = z.object({
-   NEXT_PUBLIC_API_URL: z.string().url(),
-+  // Leave empty to turn error tracking off.
-+  NEXT_PUBLIC_SENTRY_DSN: z.preprocess(
-+    (v) => (v === "" ? undefined : v),
-+    z.string().url().optional(),
-+  ),
- });
- 
- // Each variable must be written out literally so Next.js can inline it.
- export const env = schema.parse({
-   NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
-+  NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
- });
-diff --git a/apps/web/src/instrumentation-client.ts b/apps/web/src/instrumentation-client.ts
-new file mode 100644
-index 0000000..78d40b3
---- /dev/null
-+++ b/apps/web/src/instrumentation-client.ts
-@@ -0,0 +1,6 @@
-+import * as Sentry from "@sentry/nextjs";
-+import { sentryOptions } from "@/lib/sentry";
-+
-+Sentry.init(sentryOptions);
-+
-+export const onRouterTransitionStart = Sentry.captureRouterTransitionStart;
-diff --git a/apps/web/src/instrumentation.ts b/apps/web/src/instrumentation.ts
-new file mode 100644
-index 0000000..2c76ee0
---- /dev/null
-+++ b/apps/web/src/instrumentation.ts
-@@ -0,0 +1,10 @@
-+import * as Sentry from "@sentry/nextjs";
-+import { sentryOptions } from "@/lib/sentry";
-+
-+// Runs once when the server starts, for both the Node and the edge runtime.
-+export function register() {
-+  Sentry.init(sentryOptions);
-+}
-+
-+// Errors thrown while rendering on the server or in route handlers.
-+export const onRequestError = Sentry.captureRequestError;
-diff --git a/apps/web/src/lib/sentry.ts b/apps/web/src/lib/sentry.ts
-new file mode 100644
-index 0000000..e53d1e1
---- /dev/null
-+++ b/apps/web/src/lib/sentry.ts
-@@ -0,0 +1,50 @@
-+import type { Breadcrumb, ErrorEvent } from "@sentry/nextjs";
-+
-+/** Never leave the query string behind: it can hold search text or ids. */
-+function withoutQuery(url: string): string {
-+  const cut = url.search(/[?#]/);
-+  return cut === -1 ? url : url.slice(0, cut);
-+}
-+
-+/** Last stop before an event leaves the app: no request bodies, cookies, query strings or auth headers. */
-+export function scrubEvent<T extends ErrorEvent>(event: T): T {
-+  if (event.request) {
-+    delete event.request.data;
-+    delete event.request.cookies;
-+    delete event.request.query_string;
-+    if (event.request.url) event.request.url = withoutQuery(event.request.url);
-+    if (event.request.headers) {
-+      for (const name of Object.keys(event.request.headers)) {
-+        if (["authorization", "cookie", "set-cookie"].includes(name.toLowerCase())) {
-+          delete event.request.headers[name];
-+        }
++  "Onboarding": {
++    "next": "التالي",
++    "back": "السابق",
++    "done": "تم",
++    "replay": "إعادة الجولة",
++    "steps": {
++      "welcome": {
++        "title": "مرحبًا بك في LifeOS",
++        "description": "جولة سريعة تستغرق نحو دقيقة. يمكنك إغلاقها في أي وقت وإعادتها من الإعدادات."
++      },
++      "switcher": {
++        "title": "أدواتك",
++        "description": "LifeOS مجموعة أدوات في مكان واحد. استخدم هذا المبدّل للتنقل بين الأدوات التي أضفتها."
++      },
++      "nav": {
++        "title": "تنقّل بسهولة",
++        "description": "لكل أداة صفحاتها الخاصة هنا. فأداة المال مثلًا تضم الحسابات والميزانيات والأهداف والتقارير."
++      },
++      "tools": {
++        "title": "أضف أداة",
++        "description": "يبدأ الحساب الجديد فارغًا. افتح الأدوات لإضافة المال، ثم المهام والتدريب لاحقًا عندما تريد. يمكنك إزالة أي أداة في أي وقت."
++      },
++      "search": {
++        "title": "ابحث وانتقل",
++        "description": "اضغط Ctrl K (أو ⌘ K) لفتح لوحة الأوامر والانتقال إلى أي صفحة أو إضافة معاملة بثوانٍ."
++      },
++      "profile": {
++        "title": "حسابك",
++        "description": "غيّر اسمك ولغتك وعملتك ومظهرك من الإعدادات، أو سجّل الخروج من هنا."
++      },
++      "done": {
++        "title": "أنت جاهز",
++        "description": "ابدأ بفتح الأدوات وإضافة المال، ثم أنشئ حسابك الأول. استمتع!"
 +      }
 +    }
-+  }
-+  if (event.user) event.user = { id: event.user.id };
-+  return event;
++  },
+   "Settings": {
++    "tourTitle": "الجولة التعريفية",
++    "tourDescription": "أعد الجولة الإرشادية في LifeOS.",
+     "title": "الإعدادات",
+     "profileTitle": "الملف الشخصي",
+     "profileDescription": "كيف تظهر في LifeOS.",
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index 2798af9..2d4e2bf 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -178,7 +178,45 @@
+     "expandSidebar": "Expand sidebar",
+     "addTool": "Add a tool"
+   },
++  "Onboarding": {
++    "next": "Next",
++    "back": "Back",
++    "done": "Done",
++    "replay": "Replay the tour",
++    "steps": {
++      "welcome": {
++        "title": "Welcome to LifeOS",
++        "description": "A quick tour, about a minute. You can close it at any time and replay it from Settings."
++      },
++      "switcher": {
++        "title": "Your tools",
++        "description": "LifeOS is a set of tools in one place. Use this switcher to move between the tools you have added."
++      },
++      "nav": {
++        "title": "Find your way around",
++        "description": "Each tool has its own pages here. Money, for example, has accounts, budgets, goals and reports."
++      },
++      "tools": {
++        "title": "Add a tool",
++        "description": "New accounts start empty. Open Tools to add Money, and later Tasks and Training, when you want them. You can remove a tool again at any time."
++      },
++      "search": {
++        "title": "Search and jump",
++        "description": "Press Ctrl K (or ⌘ K) to open the command palette and go to any page, or add a transaction, in seconds."
++      },
++      "profile": {
++        "title": "Your account",
++        "description": "Change your name, language, currency and theme in Settings, or sign out from here."
++      },
++      "done": {
++        "title": "You’re all set",
++        "description": "Start with Tools and add Money, then create your first account. Have fun!"
++      }
++    }
++  },
+   "Settings": {
++    "tourTitle": "Welcome tour",
++    "tourDescription": "Take the guided tour of LifeOS again.",
+     "title": "Settings",
+     "profileTitle": "Profile",
+     "profileDescription": "How you appear in LifeOS.",
+diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
+index abedde1..9487458 100644
+--- a/apps/web/messages/fr.json
++++ b/apps/web/messages/fr.json
+@@ -178,7 +178,45 @@
+     "expandSidebar": "Développer la barre latérale",
+     "addTool": "Ajouter un outil"
+   },
++  "Onboarding": {
++    "next": "Suivant",
++    "back": "Retour",
++    "done": "Terminer",
++    "replay": "Rejouer la visite",
++    "steps": {
++      "welcome": {
++        "title": "Bienvenue dans LifeOS",
++        "description": "Une visite rapide, environ une minute. Vous pouvez la fermer à tout moment et la rejouer depuis les Paramètres."
++      },
++      "switcher": {
++        "title": "Vos outils",
++        "description": "LifeOS réunit plusieurs outils au même endroit. Ce sélecteur permet de passer d’un outil ajouté à un autre."
++      },
++      "nav": {
++        "title": "Repérez-vous",
++        "description": "Chaque outil a ses propres pages ici. Argent, par exemple, propose comptes, budgets, objectifs et rapports."
++      },
++      "tools": {
++        "title": "Ajouter un outil",
++        "description": "Un nouveau compte démarre vide. Ouvrez Outils pour ajouter Argent, puis Tâches et Entraînement plus tard. Vous pouvez retirer un outil à tout moment."
++      },
++      "search": {
++        "title": "Rechercher et naviguer",
++        "description": "Appuyez sur Ctrl K (ou ⌘ K) pour ouvrir la palette de commandes, aller à une page ou ajouter une transaction en quelques secondes."
++      },
++      "profile": {
++        "title": "Votre compte",
++        "description": "Modifiez votre nom, votre langue, votre devise et votre thème dans les Paramètres, ou déconnectez-vous ici."
++      },
++      "done": {
++        "title": "Tout est prêt",
++        "description": "Commencez par Outils et ajoutez Argent, puis créez votre premier compte. Bonne découverte !"
++      }
++    }
++  },
+   "Settings": {
++    "tourTitle": "Visite guidée",
++    "tourDescription": "Refaites la visite guidée de LifeOS.",
+     "title": "Paramètres",
+     "profileTitle": "Profil",
+     "profileDescription": "Comment vous apparaissez dans LifeOS.",
+diff --git a/apps/web/src/app/[locale]/(app)/settings/page.tsx b/apps/web/src/app/[locale]/(app)/settings/page.tsx
+index 8cfd3e9..8233094 100644
+--- a/apps/web/src/app/[locale]/(app)/settings/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/settings/page.tsx
+@@ -3,6 +3,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
+ import { PreferencesForm } from "@/features/settings/preferences-form";
+ import { ProfileForm } from "@/features/settings/profile-form";
+ import { SettingsSection } from "@/features/settings/settings-section";
++import { ReplayTour } from "@/features/onboarding/replay-tour";
+ import { DataSection } from "@/features/settings/data-section";
+ 
+ export default function SettingsPage() {
+@@ -21,6 +22,9 @@ export default function SettingsPage() {
+           <ThemeToggle />
+         </div>
+       </SettingsSection>
++      <SettingsSection title={t("tourTitle")} description={t("tourDescription")}>
++        <ReplayTour />
++      </SettingsSection>
+       <DataSection />
+     </div>
+   );
+diff --git a/apps/web/src/features/onboarding/replay-tour.tsx b/apps/web/src/features/onboarding/replay-tour.tsx
+new file mode 100644
+index 0000000..0a25655
+--- /dev/null
++++ b/apps/web/src/features/onboarding/replay-tour.tsx
+@@ -0,0 +1,17 @@
++"use client";
++
++import { Compass } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { Button } from "@/components/ui/button";
++import { useTour } from "./tour-provider";
++
++export function ReplayTour() {
++  const t = useTranslations("Onboarding");
++  const { start } = useTour();
++  return (
++    <Button variant="outline" onClick={start}>
++      <Compass aria-hidden />
++      {t("replay")}
++    </Button>
++  );
++}
+diff --git a/apps/web/src/features/onboarding/tour-provider.tsx b/apps/web/src/features/onboarding/tour-provider.tsx
+new file mode 100644
+index 0000000..d4a9a5c
+--- /dev/null
++++ b/apps/web/src/features/onboarding/tour-provider.tsx
+@@ -0,0 +1,94 @@
++"use client";
++
++import { driver, type Driver } from "driver.js";
++import "driver.js/dist/driver.css";
++import "./tour.css";
++import { useTranslations } from "next-intl";
++import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
++import { useMe } from "@/features/auth/use-auth";
++import { useUpdateProfile } from "@/features/settings/use-update-profile";
++import { availableSteps } from "./tour-steps";
++
++const TourContext = createContext<{ start: () => void }>({ start: () => {} });
++
++/** `const { start } = useTour()` replays the tour, for example from Settings. */
++export function useTour() {
++  return useContext(TourContext);
 +}
 +
-+export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {
-+  const url = breadcrumb.data?.url;
-+  if (breadcrumb.data && typeof url === "string") {
-+    breadcrumb.data = { ...breadcrumb.data, url: withoutQuery(url) };
-+  }
-+  return breadcrumb;
++/** Wait for the shell to paint before pointing at it. */
++const AUTO_START_DELAY_MS = 700;
++
++export function TourProvider({ children }: { children: React.ReactNode }) {
++  const t = useTranslations("Onboarding");
++  const { data: user } = useMe();
++  const { mutate: saveProfile } = useUpdateProfile();
++  const active = useRef<Driver | null>(null);
++  const unmounting = useRef(false);
++  const autoStarted = useRef(false);
++
++  // The latest values, read when the tour ends, without restarting it on every render.
++  const latest = useRef({ done: user?.onboardingCompleted ?? false, saveProfile });
++  useEffect(() => {
++    latest.current = { done: user?.onboardingCompleted ?? false, saveProfile };
++  });
++
++  const start = useCallback(() => {
++    if (active.current) return;
++    const steps = availableSteps();
++    if (steps.length < 2) return;
++
++    const tour = driver({
++      showProgress: true,
++      progressText: "{{current}} / {{total}}",
++      nextBtnText: t("next"),
++      prevBtnText: t("back"),
++      doneBtnText: t("done"),
++      popoverClass: "lifeos-tour",
++      overlayOpacity: 0.55,
++      stagePadding: 6,
++      stageRadius: 14,
++      allowClose: true,
++      steps: steps.map((s) => ({
++        element: s.selector,
++        popover: {
++          title: t(`steps.${s.key}.title`),
++          description: t(`steps.${s.key}.description`),
++        },
++      })),
++      // Closing, skipping and finishing all end here: the tour is skippable, so any exit counts.
++      onDestroyed: () => {
++        active.current = null;
++        if (!unmounting.current && !latest.current.done) {
++          latest.current.saveProfile({ onboardingCompleted: true });
++        }
++      },
++    });
++    active.current = tour;
++    tour.drive();
++  }, [t]);
++
++  // First visit: start once, as soon as we know the user hasn't seen the tour.
++  const needsTour = user ? !user.onboardingCompleted : false;
++  useEffect(() => {
++    if (!needsTour || autoStarted.current) return;
++    // Marked when it really starts, not when it is scheduled: a re-render (or React strict mode)
++    // clears the timer below, and the next run has to be able to schedule it again.
++    const id = window.setTimeout(() => {
++      autoStarted.current = true;
++      start();
++    }, AUTO_START_DELAY_MS);
++    return () => window.clearTimeout(id);
++  }, [needsTour, start]);
++
++  useEffect(() => {
++    unmounting.current = false;
++    return () => {
++      unmounting.current = true;
++      active.current?.destroy();
++    };
++  }, []);
++
++  const value = useMemo(() => ({ start }), [start]);
++  return <TourContext.Provider value={value}>{children}</TourContext.Provider>;
 +}
-+
-+const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN || undefined;
-+
+diff --git a/apps/web/src/features/onboarding/tour-steps.ts b/apps/web/src/features/onboarding/tour-steps.ts
+new file mode 100644
+index 0000000..b561200
+--- /dev/null
++++ b/apps/web/src/features/onboarding/tour-steps.ts
+@@ -0,0 +1,31 @@
 +/**
-+ * Shared by the browser, the Node server and the edge runtime. With no
-+ * NEXT_PUBLIC_SENTRY_DSN, Sentry is off. Errors only: no performance tracing and no session
-+ * replay, because this app shows people's money.
++ * The welcome tour. To teach a new tool, add a step here and its texts under
++ * `Onboarding.steps.<key>` in all three message files. A step with a `selector` is skipped
++ * when that element isn't on screen (on a phone the sidebar is closed, for example), and a
++ * step without one is shown as a centred card.
 + */
-+export const sentryOptions = {
-+  dsn,
-+  enabled: Boolean(dsn),
-+  environment: process.env.NODE_ENV,
-+  tracesSampleRate: 0,
-+  beforeSend: scrubEvent,
-+  beforeBreadcrumb: scrubBreadcrumb,
++export type TourStep = {
++  key: "welcome" | "switcher" | "nav" | "tools" | "search" | "profile" | "done";
++  selector?: string;
 +};
++
++export const TOUR_STEPS: TourStep[] = [
++  { key: "welcome" },
++  { key: "switcher", selector: '[data-tour="tool-switcher"]' },
++  { key: "nav", selector: '[data-tour="nav"]' },
++  // Teaches how to add tools. Only the dashboard menu has this link, so it is skipped elsewhere.
++  { key: "tools", selector: '[data-tour="tools-link"]' },
++  { key: "search", selector: '[data-tour="search"]' },
++  { key: "profile", selector: '[data-tour="user-menu"]' },
++  { key: "done" },
++];
++
++export function isOnScreen(selector: string): boolean {
++  const el = document.querySelector(selector);
++  return !!el && el.getClientRects().length > 0;
++}
++
++/** Steps whose target is missing or hidden are dropped. */
++export function availableSteps(steps: TourStep[] = TOUR_STEPS): TourStep[] {
++  return steps.filter((s) => !s.selector || isOnScreen(s.selector));
++}
+diff --git a/apps/web/src/features/onboarding/tour.css b/apps/web/src/features/onboarding/tour.css
+new file mode 100644
+index 0000000..6a1d913
+--- /dev/null
++++ b/apps/web/src/features/onboarding/tour.css
+@@ -0,0 +1,83 @@
++/* Driver.js popover in the LifeOS look: flat card, 2px border, chunky buttons.
++   Only theme tokens are used, so light, dark and the tool accent all work. */
++.driver-popover.lifeos-tour {
++  background: var(--card);
++  color: var(--card-foreground);
++  border: 2px solid var(--border);
++  border-radius: 1.25rem;
++  padding: 1.25rem;
++  box-shadow: none;
++  max-width: min(22rem, calc(100vw - 2rem));
++  font-family: inherit;
++}
++
++.lifeos-tour .driver-popover-title {
++  font-size: 1.125rem;
++  font-weight: 800;
++  line-height: 1.3;
++}
++
++.lifeos-tour .driver-popover-description {
++  margin-block-start: 0.5rem;
++  color: var(--muted-foreground);
++  font-size: 0.95rem;
++  font-weight: 600;
++  line-height: 1.5;
++}
++
++.lifeos-tour .driver-popover-progress-text {
++  color: var(--muted-foreground);
++  font-size: 0.8rem;
++  font-weight: 700;
++  font-variant-numeric: tabular-nums;
++}
++
++.lifeos-tour .driver-popover-footer {
++  margin-block-start: 1rem;
++  gap: 0.75rem;
++}
++
++.lifeos-tour .driver-popover-footer button {
++  border: 2px solid var(--border);
++  border-radius: 0.875rem;
++  background: var(--card);
++  color: var(--card-foreground);
++  padding: 0.5rem 1rem;
++  font-family: inherit;
++  font-size: 0.9rem;
++  font-weight: 800;
++  text-shadow: none;
++}
++
++.lifeos-tour .driver-popover-footer .driver-popover-next-btn {
++  background: var(--primary);
++  border-color: var(--primary);
++  border-block-end-color: var(--primary-edge);
++  border-block-end-width: 4px;
++  color: var(--primary-foreground);
++}
++
++.lifeos-tour .driver-popover-footer button:focus-visible,
++.lifeos-tour .driver-popover-close-btn:focus-visible {
++  outline: 2px solid var(--primary);
++  outline-offset: 2px;
++}
++
++.lifeos-tour .driver-popover-close-btn {
++  color: var(--muted-foreground);
++}
++
++.lifeos-tour .driver-popover-arrow-side-top.driver-popover-arrow,
++.lifeos-tour .driver-popover-arrow-side-bottom.driver-popover-arrow,
++.lifeos-tour .driver-popover-arrow-side-left.driver-popover-arrow,
++.lifeos-tour .driver-popover-arrow-side-right.driver-popover-arrow {
++  border-color: var(--card);
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .driver-fade .driver-overlay,
++  .driver-popover {
++    transition: none !important;
++    animation: none !important;
++  }
++}
+diff --git a/apps/web/src/features/shell/app-shell.tsx b/apps/web/src/features/shell/app-shell.tsx
+index 56ab0e1..90076b7 100644
+--- a/apps/web/src/features/shell/app-shell.tsx
++++ b/apps/web/src/features/shell/app-shell.tsx
+@@ -3,6 +3,7 @@
+ import { useEffect, useState } from "react";
+ import { usePathname } from "@/i18n/navigation";
+ import { cn } from "@/lib/utils";
++import { TourProvider } from "@/features/onboarding/tour-provider";
+ import { CommandPalette } from "./command-palette";
+ import { activeToolId } from "./navigation";
+ import { SidebarContent } from "./sidebar-content";
+@@ -49,32 +50,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
+   }, []);
+ 
+   return (
+-    <div
+-      data-tool={activeTool ?? undefined}
+-      className={cn(
+-        "h-dvh overflow-hidden bg-background lg:grid lg:transition-[grid-template-columns] lg:duration-200 motion-reduce:transition-none",
+-        collapsed ? "lg:grid-cols-[4.5rem_minmax(0,1fr)]" : "lg:grid-cols-[17rem_minmax(0,1fr)]",
+-      )}
+-    >
+-      <aside
++    <TourProvider>
++      <div
++        data-tool={activeTool ?? undefined}
+         className={cn(
+-          "sticky top-0 hidden h-dvh overflow-x-hidden border-e-2 border-border bg-card lg:block",
+-          collapsed ? "p-3" : "p-4",
++          "h-dvh overflow-hidden bg-background lg:grid lg:transition-[grid-template-columns] lg:duration-200 motion-reduce:transition-none",
++          collapsed ? "lg:grid-cols-[4.5rem_minmax(0,1fr)]" : "lg:grid-cols-[17rem_minmax(0,1fr)]",
+         )}
+       >
+-        <SidebarContent
+-          activeTool={activeTool}
+-          collapsed={collapsed}
+-          onToggleCollapsed={toggleCollapsed}
+-        />
+-      </aside>
+-      <div className="flex h-dvh min-w-0 flex-col">
+-        <Topbar activeTool={activeTool} onOpenPalette={() => setPaletteOpen(true)} />
+-        <main className="min-h-0 flex-1 overflow-y-auto p-4 custom-scrollbar lg:p-8">
+-          {children}
+-        </main>
++        <aside
++          className={cn(
++            "sticky top-0 hidden h-dvh overflow-x-hidden border-e-2 border-border bg-card lg:block",
++            collapsed ? "p-3" : "p-4",
++          )}
++        >
++          <SidebarContent
++            activeTool={activeTool}
++            collapsed={collapsed}
++            onToggleCollapsed={toggleCollapsed}
++          />
++        </aside>
++        <div className="flex h-dvh min-w-0 flex-col">
++          <Topbar activeTool={activeTool} onOpenPalette={() => setPaletteOpen(true)} />
++          <main className="min-h-0 flex-1 overflow-y-auto p-4 custom-scrollbar lg:p-8">
++            {children}
++          </main>
++        </div>
++        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+       </div>
+-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+-    </div>
++    </TourProvider>
+   );
+ }
+diff --git a/apps/web/src/features/shell/sidebar-content.tsx b/apps/web/src/features/shell/sidebar-content.tsx
+index 31476a3..773aa26 100644
+--- a/apps/web/src/features/shell/sidebar-content.tsx
++++ b/apps/web/src/features/shell/sidebar-content.tsx
+@@ -90,7 +90,7 @@ export function SidebarContent({
+ 
+       <ToolSwitcher activeTool={activeTool} collapsed={collapsed} />
+ 
+-      <nav aria-label={tool ? tt(`${tool.id}.name`) : ts("mainDashboard")}>
++      <nav data-tour="nav" aria-label={tool ? tt(`${tool.id}.name`) : ts("mainDashboard")}>
+         <ul className="grid gap-1">
+           {items.map((item) => {
+             const Icon = item.icon;
+@@ -122,6 +122,7 @@ export function SidebarContent({
+               <li key={item.key}>
+                 <Link
+                   href={item.href}
++                  data-tour={item.key === "tools" ? "tools-link" : undefined}
+                   onClick={onNavigate}
+                   title={collapsed ? label : undefined}
+                   aria-current={active ? "page" : undefined}
+diff --git a/apps/web/src/features/shell/tool-switcher.tsx b/apps/web/src/features/shell/tool-switcher.tsx
+index 159b38d..5724b69 100644
+--- a/apps/web/src/features/shell/tool-switcher.tsx
++++ b/apps/web/src/features/shell/tool-switcher.tsx
+@@ -33,6 +33,7 @@ export function ToolSwitcher({
+       <DropdownMenuTrigger asChild>
+         <button
+           type="button"
++          data-tour="tool-switcher"
+           aria-label={`${ts("switchTool")}: ${label}`}
+           title={collapsed ? label : undefined}
+           className={cn(
+diff --git a/apps/web/src/features/shell/topbar.tsx b/apps/web/src/features/shell/topbar.tsx
+index b64cf1e..f5b00e1 100644
+--- a/apps/web/src/features/shell/topbar.tsx
++++ b/apps/web/src/features/shell/topbar.tsx
+@@ -61,7 +61,13 @@ export function Topbar({
+       <h1 className="text-2xl font-semibold">{title}</h1>
+ 
+       <div className="ms-auto flex items-center gap-3">
+-        <Button variant="outline" size="sm" onClick={onOpenPalette} aria-label={ts("search")}>
++        <Button
++          variant="outline"
++          size="sm"
++          data-tour="search"
++          onClick={onOpenPalette}
++          aria-label={ts("search")}
++        >
+           <Search aria-hidden className="size-4" />
+           <span className="hidden sm:inline">{ts("search")}</span>
+           <kbd className="hidden rounded border-2 border-border px-1.5 text-xs text-muted-foreground md:inline">
+diff --git a/apps/web/src/features/shell/user-menu.tsx b/apps/web/src/features/shell/user-menu.tsx
+index a913a19..37bd6f4 100644
+--- a/apps/web/src/features/shell/user-menu.tsx
++++ b/apps/web/src/features/shell/user-menu.tsx
+@@ -48,6 +48,7 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
+         <DropdownMenuTrigger asChild>
+           <button
+             type="button"
++            data-tour="user-menu"
+             aria-label={ts("userMenu")}
+             title={collapsed ? display : undefined}
+             className={cn(
+diff --git a/packages/shared/src/auth.ts b/packages/shared/src/auth.ts
+index 130c7a2..2b56eb6 100644
+--- a/packages/shared/src/auth.ts
++++ b/packages/shared/src/auth.ts
+@@ -22,6 +22,9 @@ export const userSchema = z.object({
+   name: z.string().nullable(),
+   locale: localeSchema,
+   currency: currencySchema,
++  onboardingCompleted: z
++    .boolean()
++    .describe("True once the user finished or skipped the welcome tour"),
+ });
+ export type User = z.infer<typeof userSchema>;
+ 
+diff --git a/packages/shared/src/users.ts b/packages/shared/src/users.ts
+index 5aa7c5e..271c96e 100644
+--- a/packages/shared/src/users.ts
++++ b/packages/shared/src/users.ts
+@@ -7,6 +7,8 @@ export const updateProfileSchema = z.object({
+   locale: localeSchema.optional(),
+   currency: currencySchema.optional(),
+   them: themSchema.optional(),
++  // true when the welcome tour is finished or skipped, false to run it again
++  onboardingCompleted: z.boolean().optional(),
+ });
+ 
+ export type UpdateProfileInput = z.input<typeof updateProfileSchema>;

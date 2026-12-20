@@ -1,6 +1,14 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { PASSWORD, USER_FILE, readCode, registerUser, signOut, uniqueEmail } from "./helpers";
+import {
+  PASSWORD,
+  USER_FILE,
+  readCode,
+  registerUser,
+  signOut,
+  skipTour,
+  uniqueEmail,
+} from "./helpers";
 
 test.describe("authentication", () => {
   test("signed-out visitors are sent to the login page", async ({ page }) => {
@@ -29,6 +37,32 @@ test.describe("authentication", () => {
       await page.waitForURL(/\/dashboard/);
       await signOut(page);
     }
+  });
+
+  test("a new account gets the welcome tour once, and can replay it from Settings", async ({
+    page,
+  }) => {
+    await registerUser(page, uniqueEmail("tour"), { keepTour: true });
+
+    const popover = page.locator(".driver-popover");
+    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
+    await expect(popover.getByText("1 / 7")).toBeVisible();
+
+    await popover.getByRole("button", { name: "Next" }).click();
+    await expect(popover.getByText("Your tools")).toBeVisible();
+    await popover.getByRole("button", { name: "Back" }).click();
+    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
+
+    // Skipping counts as finishing: it must not come back after a reload.
+    await skipTour(page);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    await page.waitForTimeout(1500);
+    await expect(popover).toHaveCount(0);
+
+    await page.goto("/en/settings");
+    await page.getByRole("button", { name: "Replay the tour" }).click();
+    await expect(popover.getByText("Welcome to LifeOS")).toBeVisible();
   });
 
   test("a forgotten password can be reset with the emailed code", async ({ page }) => {

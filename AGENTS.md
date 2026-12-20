@@ -96,6 +96,8 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
 - App shell: the active tool comes from the pathname (`activeToolId` in `features/shell/navigation.ts`) and is set as `data-tool` on the shell root (repeat it on portals like Sheet). Sidebar links per context live in `navigation.ts`; flip `enabled: true` when a page ships.
 - **Tools are opt-in.** The sidebar switcher, command palette and dashboard read the user's added tools with `useUserTools()` / `useAddedToolIds()` (`features/tools/use-user-tools.ts`). `/tools` is the gallery with details and remove dialogs. Every tool's route folder has a `layout.tsx` wrapping its pages in `<ToolGate toolId="…">`, the web counterpart of the API's `@RequireTool`. A new tool needs `Tools.<id>.{name,tagline,description,features.*}` in all three message files.
 
+- **Welcome tour.** The first-login tour uses Driver.js and lives in `features/onboarding/`. Steps are listed in `tour-steps.ts` and point at `data-tour="..."` markers in the shell; a step whose target isn't on screen is skipped (phones, for instance). Completion is stored per user (`User.onboardingCompletedAt`, exposed as `onboardingCompleted`), and Settings can replay it. A new tool or major feature that changes the first steps a user takes should add or edit a step and its `Onboarding.steps.<key>` texts in all three message files. Tour CSS uses theme tokens only.
+
 ## Working style
 
 - One tracker task at a time. Small commits using conventional messages (`feat:`, `fix:`, `chore:`).

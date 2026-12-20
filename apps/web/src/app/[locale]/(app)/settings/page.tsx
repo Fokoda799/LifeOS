@@ -3,6 +3,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { PreferencesForm } from "@/features/settings/preferences-form";
 import { ProfileForm } from "@/features/settings/profile-form";
 import { SettingsSection } from "@/features/settings/settings-section";
+import { ReplayTour } from "@/features/onboarding/replay-tour";
 import { DataSection } from "@/features/settings/data-section";
 
 export default function SettingsPage() {
@@ -20,6 +21,9 @@ export default function SettingsPage() {
         <div className="flex justify-center">
           <ThemeToggle />
         </div>
+      </SettingsSection>
+      <SettingsSection title={t("tourTitle")} description={t("tourDescription")}>
+        <ReplayTour />
       </SettingsSection>
       <DataSection />
     </div>

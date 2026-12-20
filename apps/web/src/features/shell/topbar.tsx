@@ -61,7 +61,13 @@ export function Topbar({
       <h1 className="text-2xl font-semibold">{title}</h1>
 
       <div className="ms-auto flex items-center gap-3">
-        <Button variant="outline" size="sm" onClick={onOpenPalette} aria-label={ts("search")}>
+        <Button
+          variant="outline"
+          size="sm"
+          data-tour="search"
+          onClick={onOpenPalette}
+          aria-label={ts("search")}
+        >
           <Search aria-hidden className="size-4" />
           <span className="hidden sm:inline">{ts("search")}</span>
           <kbd className="hidden rounded border-2 border-border px-1.5 text-xs text-muted-foreground md:inline">

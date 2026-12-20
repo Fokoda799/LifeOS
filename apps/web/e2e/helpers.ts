@@ -39,8 +39,27 @@ export async function readCode(email: string): Promise<string> {
   return code as string;
 }
 
-/** Register through the UI (email, emailed code, password) and land on the dashboard. */
-export async function registerUser(page: Page, email: string, password = PASSWORD) {
+/** A new account sees the welcome tour at once. Close it, and wait until that is saved. */
+export async function skipTour(page: Page) {
+  const close = page.locator(".driver-popover-close-btn");
+  await expect(close).toBeVisible();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/users/me") && r.request().method() === "PATCH"),
+    close.click(),
+  ]);
+  await expect(page.locator(".driver-popover")).toHaveCount(0);
+}
+
+/**
+ * Register through the UI (email, emailed code, password) and land on the dashboard.
+ * The welcome tour is closed unless `keepTour` is set.
+ */
+export async function registerUser(
+  page: Page,
+  email: string,
+  options: { password?: string; keepTour?: boolean } = {},
+) {
+  const password = options.password ?? PASSWORD;
   await page.goto("/en/register");
   await page.getByLabel("Email").fill(email);
   await page.getByRole("button", { name: "Continue" }).click();
@@ -53,6 +72,7 @@ export async function registerUser(page: Page, email: string, password = PASSWOR
   await page.getByRole("button", { name: "Create account" }).click();
 
   await page.waitForURL(/\/dashboard/);
+  if (!options.keepTour) await skipTour(page);
 }
 
 export async function signOut(page: Page) {

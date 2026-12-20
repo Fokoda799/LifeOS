@@ -22,6 +22,9 @@ export const userSchema = z.object({
   name: z.string().nullable(),
   locale: localeSchema,
   currency: currencySchema,
+  onboardingCompleted: z
+    .boolean()
+    .describe("True once the user finished or skipped the welcome tour"),
 });
 export type User = z.infer<typeof userSchema>;
 

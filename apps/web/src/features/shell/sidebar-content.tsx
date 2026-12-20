@@ -90,7 +90,7 @@ export function SidebarContent({
 
       <ToolSwitcher activeTool={activeTool} collapsed={collapsed} />
 
-      <nav aria-label={tool ? tt(`${tool.id}.name`) : ts("mainDashboard")}>
+      <nav data-tour="nav" aria-label={tool ? tt(`${tool.id}.name`) : ts("mainDashboard")}>
         <ul className="grid gap-1">
           {items.map((item) => {
             const Icon = item.icon;
@@ -122,6 +122,7 @@ export function SidebarContent({
               <li key={item.key}>
                 <Link
                   href={item.href}
+                  data-tour={item.key === "tools" ? "tools-link" : undefined}
                   onClick={onNavigate}
                   title={collapsed ? label : undefined}
                   aria-current={active ? "page" : undefined}
