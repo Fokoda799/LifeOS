@@ -23,6 +23,20 @@ export const envSchema = z.object({
   MAIL_USER: z.string().optional(),
   MAIL_PASS: z.string().optional(),
   MAIL_FROM: z.string().default('LifeOS <no-reply@lifeos.local>'),
+  // Logging. json (one object per line) is for production, pretty for a terminal.
+  LOG_LEVEL: z
+    .enum(['fatal', 'error', 'warn', 'log', 'debug', 'verbose'])
+    .default('log'),
+  LOG_FORMAT: z.enum(['json', 'pretty']).optional(),
+  // Error tracking. Leave SENTRY_DSN empty to turn it off.
+  SENTRY_DSN: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.string().url().optional(),
+  ),
+  SENTRY_RELEASE: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.string().optional(),
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;

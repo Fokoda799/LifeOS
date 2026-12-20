@@ -65,6 +65,13 @@ API docs (development only): http://localhost:4000/docs, spec at /docs-json.
 - Cleanup of a tool's data goes through its ToolDataPurger. There is no database cascade for tool tables.
 - Code is grouped by feature (money/accounts, money/categories). A new tool is a folder with its own module and purger, plus a schema file.
 
+## Logging and error tracking
+
+- API logs go through Nest's `Logger` (never `console.log`). `LOG_FORMAT=json` (the production default) writes one JSON object per line; `pretty` is for a terminal. `LOG_LEVEL` picks the lowest level shown. Lines written while handling a request carry its `requestId` (also returned in the `X-Request-Id` response header) and `userId`, via `common/request-context.ts`.
+- **Never log secrets or personal data**: passwords, tokens, verification codes, cookies, request bodies, notes, amounts. Log ids and counts. The per-request line logs only method, route pattern, status and duration.
+- Sentry is optional and off without a DSN (`SENTRY_DSN` for the API, `NEXT_PUBLIC_SENTRY_DSN` for the web). It reports errors only (no tracing, no session replay). Every 5xx and failed background job goes through `reportError` (`common/sentry.ts`); 4xx never do. `scrubEvent` strips bodies, cookies, query strings and auth headers on both sides. Source map upload needs `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` in the deploy environment only.
+- In `@sentry/nextjs` v11, `withSentryConfig` is imported from `@sentry/nextjs/config`.
+
 ## Money rules (non-negotiable)
 
 - Store amounts as integer minor units (`BigInt` in Prisma), never floats. Amounts are positive; the transaction type (INCOME, EXPENSE, TRANSFER) gives the sign.

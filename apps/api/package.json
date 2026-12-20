@@ -5,7 +5,7 @@
   "author": "",
   "private": true,
   "license": "UNLICENSED",
-  "packageManager": "pnpm@11.20.0",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "nest build",
     "deploy": "nest deploy",
@@ -39,6 +39,7 @@
     "@nestjs/throttler": "^6.8.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@sentry/node": "^11.27.0",
     "argon2": "^0.45.2",
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.10",

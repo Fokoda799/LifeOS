@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import type { ToolId } from '@lifeos/shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ToolDataRegistry } from './tool-data';
+import { reportError } from '../../common/sentry';
 
 @Injectable()
 export class ToolDataPurgeService {
@@ -50,6 +51,7 @@ export class ToolDataPurgeService {
           `Erasing "${toolId}" data failed for user ${userId}`,
           error instanceof Error ? error.stack : String(error),
         );
+        reportError(error, { job: 'tool-data-purge', tool: toolId });
       }
     }
     return purged;

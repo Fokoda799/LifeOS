@@ -5,16 +5,37 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
+import { createLogger } from './common/logger';
+import { requestLogging } from './common/request-logging';
 import { applySecurity } from './common/security';
+import { initSentry } from './common/sentry';
 import type { Env } from './config/env';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     // Parsers and their size limits are set in applySecurity.
     bodyParser: false,
+    // Held until the real logger below is configured, so early lines aren't lost.
+    bufferLogs: true,
   });
   const config = app.get<ConfigService<Env, true>>(ConfigService);
-  const isProd = config.get('NODE_ENV', { infer: true }) === 'production';
+  const nodeEnv = config.get('NODE_ENV', { infer: true });
+  const isProd = nodeEnv === 'production';
+
+  const logFormat =
+    config.get('LOG_FORMAT', { infer: true }) ?? (isProd ? 'json' : 'pretty');
+  const logger = createLogger({
+    level: config.get('LOG_LEVEL', { infer: true }),
+    format: logFormat,
+  });
+  app.useLogger(logger);
+  initSentry({
+    dsn: config.get('SENTRY_DSN', { infer: true }),
+    environment: nodeEnv,
+    release: config.get('SENTRY_RELEASE', { infer: true }),
+  });
+  // First, so every response (even a rejected body) has a request id and gets logged.
+  app.use(requestLogging(logger, { json: logFormat === 'json' }));
 
   applySecurity(app, {
     isProd,

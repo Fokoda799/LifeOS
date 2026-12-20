@@ -25,6 +25,7 @@ import {
   todayUtc,
   type Schedule,
 } from './recurring-schedule';
+import { reportError } from '../../common/sentry';
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
@@ -178,6 +179,7 @@ export class RecurringService {
         created += await this.processRule(rule, today);
       } catch (error) {
         this.logger.error(`Recurring rule ${rule.id} failed`, error as Error);
+        reportError(error, { job: 'recurring' });
       }
     }
     return created;
