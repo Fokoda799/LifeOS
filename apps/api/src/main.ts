@@ -10,7 +10,6 @@ import { requestLogging } from './common/request-logging';
 import { applySecurity } from './common/security';
 import { initSentry } from './common/sentry';
 import type { Env } from './config/env';
-import dns from 'node:dns/promises';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -65,22 +64,6 @@ async function bootstrap() {
         .build(),
     );
     SwaggerModule.setup('docs', app, document);
-  }
-
-  try {
-    const addresses = await dns.lookup('sandbox.smtp.mailtrap.io', {
-      all: true,
-    });
-
-    logger.log({
-      message: 'Mailtrap DNS lookup successful',
-      addresses,
-    });
-  } catch (error) {
-    logger.error({
-      message: 'Mailtrap DNS lookup failed',
-      error,
-    });
   }
 
   await app.listen(config.get('PORT', { infer: true }));
