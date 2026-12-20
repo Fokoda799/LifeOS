@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { UsersController } from './users.controller';
+import { AccountService } from './account.service';
 import { UsersService } from './users.service';
 import { UserToolsService } from './tools/user-tools.service';
 import { UserToolsController } from './tools/user-tools.controller';
@@ -10,6 +11,7 @@ import { ToolDataPurgeService } from './tools/tool-data-purge.service';
   controllers: [UsersController, UserToolsController],
   providers: [
     UsersService,
+    AccountService,
     UserToolsService,
     ToolDataRegistry,
     ToolDataPurgeService,

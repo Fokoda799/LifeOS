@@ -80,6 +80,20 @@ export function RegisterEmailForm() {
         <Button type="submit" size="lg" disabled={start.isPending}>
           {start.isPending ? t("submitting") : t("continue")}
         </Button>
+        <p className="text-center text-xs text-muted-foreground">
+          {t.rich("agree", {
+            terms: (chunks) => (
+              <Link href="/terms" className="font-bold text-primary hover:underline">
+                {chunks}
+              </Link>
+            ),
+            privacy: (chunks) => (
+              <Link href="/privacy" className="font-bold text-primary hover:underline">
+                {chunks}
+              </Link>
+            ),
+          })}
+        </p>
       </form>
     </AuthCard>
   );

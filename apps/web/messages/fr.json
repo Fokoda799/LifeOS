@@ -73,7 +73,8 @@
       "generic": "Une erreur est survenue. Réessayez.",
       "invalidCode": "Code incorrect ou expiré.",
       "sessionExpired": "Votre vérification a expiré. Recommencez."
-    }
+    },
+    "agree": "En créant un compte, vous acceptez les <terms>Conditions d'utilisation</terms> et la <privacy>Politique de confidentialité</privacy>."
   },
   "Validation": {
     "required": "Ce champ est obligatoire",
@@ -221,6 +222,15 @@
       }
     }
   },
+  "Legal": {
+    "privacyLink": "Politique de confidentialité",
+    "termsLink": "Conditions d'utilisation",
+    "home": "Retour à LifeOS",
+    "updated": "Dernière mise à jour : {date}",
+    "contactTitle": "Contact",
+    "contact": "Une question ou une demande sur vos données ? Écrivez à",
+    "contactMissing": "Une question ou une demande sur vos données ? Contactez la personne qui gère ce site LifeOS."
+  },
   "Settings": {
     "tourTitle": "Visite guidée",
     "tourDescription": "Refaites la visite guidée de LifeOS.",
@@ -252,7 +262,24 @@
     "dataSupport": "Besoin d'une suppression immédiate ? Contactez le support.",
     "toastScheduled": "Suppression programmée pour le {date}.",
     "toastCancelled": "Suppression annulée. Vos données sont conservées.",
-    "dataError": "Impossible de mettre à jour vos données. Réessayez."
+    "dataError": "Impossible de mettre à jour vos données. Réessayez.",
+    "accountTitle": "Compte",
+    "accountDescription": "Emportez vos données, ou supprimez définitivement votre compte.",
+    "exportTitle": "Télécharger mes données",
+    "exportDescription": "Un fichier JSON avec votre profil et tout ce que vous avez enregistré dans vos outils.",
+    "exportButton": "Télécharger",
+    "exportDone": "Vos données ont été téléchargées.",
+    "exportError": "Impossible de préparer vos données. Réessayez.",
+    "deleteAccountTitle": "Supprimer mon compte",
+    "deleteAccountDescription": "Efface immédiatement votre profil et toutes vos données. Cette action est irréversible.",
+    "deleteAccountButton": "Supprimer le compte",
+    "deleteAccountDialogTitle": "Supprimer votre compte ?",
+    "deleteAccountDialogDescription": "Tout ce que vous avez enregistré dans LifeOS est effacé immédiatement et ne peut pas être récupéré. Téléchargez d'abord vos données si vous en voulez une copie.",
+    "deleteAccountPassword": "Votre mot de passe",
+    "deleteAccountWrongPassword": "Ce mot de passe n'est pas correct.",
+    "deleteAccountConfirm": "Tout supprimer",
+    "deleteAccountDone": "Votre compte a été supprimé.",
+    "deleteAccountError": "Impossible de supprimer votre compte. Réessayez."
   },
   "Money": {
     "accounts": {

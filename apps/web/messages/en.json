@@ -73,7 +73,8 @@
       "generic": "Something went wrong. Try again.",
       "invalidCode": "Wrong or expired code.",
       "sessionExpired": "Your verification expired. Please start again."
-    }
+    },
+    "agree": "By creating an account you agree to the <terms>Terms of Use</terms> and the <privacy>Privacy Policy</privacy>."
   },
   "Validation": {
     "required": "This field is required",
@@ -221,6 +222,15 @@
       }
     }
   },
+  "Legal": {
+    "privacyLink": "Privacy Policy",
+    "termsLink": "Terms of Use",
+    "home": "Back to LifeOS",
+    "updated": "Last updated: {date}",
+    "contactTitle": "Contact",
+    "contact": "Questions or requests about your data? Write to",
+    "contactMissing": "Questions or requests about your data? Contact the person who runs this LifeOS site."
+  },
   "Settings": {
     "tourTitle": "Welcome tour",
     "tourDescription": "Take the guided tour of LifeOS again.",
@@ -252,7 +262,24 @@
     "dataSupport": "Need it deleted right away? Contact support.",
     "toastScheduled": "Deletion scheduled for {date}.",
     "toastCancelled": "Deletion cancelled. Your data is kept.",
-    "dataError": "Couldn't update your data. Try again."
+    "dataError": "Couldn't update your data. Try again.",
+    "accountTitle": "Account",
+    "accountDescription": "Take your data with you, or erase your account for good.",
+    "exportTitle": "Download my data",
+    "exportDescription": "A JSON file with your profile and everything you stored in your tools.",
+    "exportButton": "Download",
+    "exportDone": "Your data was downloaded.",
+    "exportError": "Couldn't prepare your data. Try again.",
+    "deleteAccountTitle": "Delete my account",
+    "deleteAccountDescription": "Erases your profile and all of your data right away. This cannot be undone.",
+    "deleteAccountButton": "Delete account",
+    "deleteAccountDialogTitle": "Delete your account?",
+    "deleteAccountDialogDescription": "Everything you stored in LifeOS is erased immediately and cannot be recovered. Download your data first if you want a copy.",
+    "deleteAccountPassword": "Your password",
+    "deleteAccountWrongPassword": "That password is not right.",
+    "deleteAccountConfirm": "Delete everything",
+    "deleteAccountDone": "Your account was deleted.",
+    "deleteAccountError": "Couldn't delete your account. Try again."
   },
   "Money": {
     "accounts": {

@@ -43,11 +43,8 @@ import { AuthService } from './auth.service';
 import type { ClientMeta, Tokens } from './auth.types';
 import { CurrentUser } from './current-user.decorator';
 import { Public } from './public.decorator';
+import { ACCESS_COOKIE, REFRESH_COOKIE, REFRESH_PATH } from './auth-cookies';
 import { VerificationService } from './verification.service';
-
-const ACCESS_COOKIE = 'access_token';
-const REFRESH_COOKIE = 'refresh_token';
-const REFRESH_PATH = '/api/v1/auth';
 
 const metaOf = (req: Request): ClientMeta => ({
   userAgent: req.headers['user-agent'],

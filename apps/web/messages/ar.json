@@ -73,7 +73,8 @@
       "generic": "حدث خطأ ما. حاول مرة أخرى.",
       "invalidCode": "الرمز غير صحيح أو منتهي الصلاحية.",
       "sessionExpired": "انتهت صلاحية التحقق. ابدأ من جديد."
-    }
+    },
+    "agree": "بإنشاء حساب فإنك توافق على <terms>شروط الاستخدام</terms> و<privacy>سياسة الخصوصية</privacy>."
   },
   "Validation": {
     "required": "هذا الحقل مطلوب",
@@ -221,6 +222,15 @@
       }
     }
   },
+  "Legal": {
+    "privacyLink": "سياسة الخصوصية",
+    "termsLink": "شروط الاستخدام",
+    "home": "العودة إلى LifeOS",
+    "updated": "آخر تحديث: {date}",
+    "contactTitle": "التواصل",
+    "contact": "لديك سؤال أو طلب بخصوص بياناتك؟ راسلنا على",
+    "contactMissing": "لديك سؤال أو طلب بخصوص بياناتك؟ تواصل مع الشخص الذي يدير موقع LifeOS هذا."
+  },
   "Settings": {
     "tourTitle": "الجولة التعريفية",
     "tourDescription": "أعد الجولة الإرشادية في LifeOS.",
@@ -252,7 +262,24 @@
     "dataSupport": "تحتاج إلى حذف فوري؟ تواصل مع الدعم.",
     "toastScheduled": "تمت جدولة الحذف في {date}.",
     "toastCancelled": "أُلغي الحذف. بياناتك محفوظة.",
-    "dataError": "تعذّر تحديث بياناتك. حاول مرة أخرى."
+    "dataError": "تعذّر تحديث بياناتك. حاول مرة أخرى.",
+    "accountTitle": "الحساب",
+    "accountDescription": "خذ بياناتك معك، أو احذف حسابك نهائيًا.",
+    "exportTitle": "تنزيل بياناتي",
+    "exportDescription": "ملف JSON يحتوي على ملفك الشخصي وكل ما خزّنته في أدواتك.",
+    "exportButton": "تنزيل",
+    "exportDone": "تم تنزيل بياناتك.",
+    "exportError": "تعذّر تجهيز بياناتك. حاول مرة أخرى.",
+    "deleteAccountTitle": "حذف حسابي",
+    "deleteAccountDescription": "يمحو ملفك الشخصي وكل بياناتك فورًا. لا يمكن التراجع عن ذلك.",
+    "deleteAccountButton": "حذف الحساب",
+    "deleteAccountDialogTitle": "حذف حسابك؟",
+    "deleteAccountDialogDescription": "سيُمحى كل ما خزّنته في LifeOS فورًا ولا يمكن استرجاعه. نزّل بياناتك أولًا إذا أردت نسخة منها.",
+    "deleteAccountPassword": "كلمة المرور",
+    "deleteAccountWrongPassword": "كلمة المرور غير صحيحة.",
+    "deleteAccountConfirm": "احذف كل شيء",
+    "deleteAccountDone": "تم حذف حسابك.",
+    "deleteAccountError": "تعذّر حذف حسابك. حاول مرة أخرى."
   },
   "Money": {
     "accounts": {

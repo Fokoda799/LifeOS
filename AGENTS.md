@@ -108,6 +108,11 @@ Vercel (web + API as two projects) and Neon; the runbook is `docs/deployment.md`
 
 - **Welcome tour.** The first-login tour uses Driver.js and lives in `features/onboarding/`. Steps are listed in `tour-steps.ts` and point at `data-tour="..."` markers in the shell; a step whose target isn't on screen is skipped (phones, for instance). Completion is stored per user (`User.onboardingCompletedAt`, exposed as `onboardingCompleted`), and Settings can replay it. A new tool or major feature that changes the first steps a user takes should add or edit a step and its `Onboarding.steps.<key>` texts in all three message files. Tour CSS uses theme tokens only.
 
+## Privacy and user data
+
+- Every tool that stores user data registers a `ToolDataPurger` (`users/tools/tool-data.ts`) with `purge` and `export`. "Download my data" (`GET /users/me/export`) and "Delete account" (`DELETE /users/me`, password required) loop over the registry, so a tool that skips it leaks data on export and survives deletion.
+- The privacy policy and terms live in `apps/web/src/features/legal/` (en/fr/ar). Change them whenever we start storing something new or add a processor, and bump `LEGAL_UPDATED`.
+
 ## Working style
 
 - One tracker task at a time. Small commits using conventional messages (`feat:`, `fix:`, `chore:`).

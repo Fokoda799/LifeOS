@@ -13,10 +13,16 @@ const schema = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().url().optional(),
   ),
+  // Shown on the privacy policy and terms pages as the place to write to.
+  NEXT_PUBLIC_CONTACT_EMAIL: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().email().optional(),
+  ),
 });
 
 // Each variable must be written out literally so Next.js can inline it.
 export const env = schema.parse({
   NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
   NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  NEXT_PUBLIC_CONTACT_EMAIL: process.env.NEXT_PUBLIC_CONTACT_EMAIL,
 });

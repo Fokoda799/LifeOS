@@ -19,10 +19,12 @@ describe('MoneyDataPurger', () => {
       step('recurring') as never,
       step('goals') as never,
       step('rates') as never,
+      { export: vi.fn().mockResolvedValue({ ok: 1 }) } as never,
     );
     purger.onModuleInit();
     expect(registry.register).toHaveBeenCalledWith(purger);
 
+    await expect(purger.export('u1')).resolves.toEqual({ ok: 1 });
     await purger.purge('u1');
     expect(order).toHaveLength(7);
     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));

@@ -1,223 +1,1608 @@
-diff --git a/.github/workflows/db-backup.yml b/.github/workflows/db-backup.yml
+diff --git a/AGENTS.md b/AGENTS.md
+index 6b85d40..6c96ff8 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -108,6 +108,11 @@ Vercel (web + API as two projects) and Neon; the runbook is `docs/deployment.md`
+ 
+ - **Welcome tour.** The first-login tour uses Driver.js and lives in `features/onboarding/`. Steps are listed in `tour-steps.ts` and point at `data-tour="..."` markers in the shell; a step whose target isn't on screen is skipped (phones, for instance). Completion is stored per user (`User.onboardingCompletedAt`, exposed as `onboardingCompleted`), and Settings can replay it. A new tool or major feature that changes the first steps a user takes should add or edit a step and its `Onboarding.steps.<key>` texts in all three message files. Tour CSS uses theme tokens only.
+ 
++## Privacy and user data
++
++- Every tool that stores user data registers a `ToolDataPurger` (`users/tools/tool-data.ts`) with `purge` and `export`. "Download my data" (`GET /users/me/export`) and "Delete account" (`DELETE /users/me`, password required) loop over the registry, so a tool that skips it leaks data on export and survives deletion.
++- The privacy policy and terms live in `apps/web/src/features/legal/` (en/fr/ar). Change them whenever we start storing something new or add a processor, and bump `LEGAL_UPDATED`.
++
+ ## Working style
+ 
+ - One tracker task at a time. Small commits using conventional messages (`feat:`, `fix:`, `chore:`).
+diff --git a/apps/api/src/auth/auth-cookies.ts b/apps/api/src/auth/auth-cookies.ts
 new file mode 100644
-index 0000000..34a3804
+index 0000000..ea561b6
 --- /dev/null
-+++ b/.github/workflows/db-backup.yml
-@@ -0,0 +1,77 @@
-+name: Database backup
++++ b/apps/api/src/auth/auth-cookies.ts
+@@ -0,0 +1,3 @@
++export const ACCESS_COOKIE = 'access_token';
++export const REFRESH_COOKIE = 'refresh_token';
++export const REFRESH_PATH = '/api/v1/auth';
+diff --git a/apps/api/src/auth/auth.controller.ts b/apps/api/src/auth/auth.controller.ts
+index 0606dd0..153a1e4 100644
+--- a/apps/api/src/auth/auth.controller.ts
++++ b/apps/api/src/auth/auth.controller.ts
+@@ -43,12 +43,9 @@ import { AuthService } from './auth.service';
+ import type { ClientMeta, Tokens } from './auth.types';
+ import { CurrentUser } from './current-user.decorator';
+ import { Public } from './public.decorator';
++import { ACCESS_COOKIE, REFRESH_COOKIE, REFRESH_PATH } from './auth-cookies';
+ import { VerificationService } from './verification.service';
+ 
+-const ACCESS_COOKIE = 'access_token';
+-const REFRESH_COOKIE = 'refresh_token';
+-const REFRESH_PATH = '/api/v1/auth';
+-
+ const metaOf = (req: Request): ClientMeta => ({
+   userAgent: req.headers['user-agent'],
+   ip: req.ip,
+diff --git a/apps/api/src/money/money-data-purger.spec.ts b/apps/api/src/money/money-data-purger.spec.ts
+index db0e9b2..5fac738 100644
+--- a/apps/api/src/money/money-data-purger.spec.ts
++++ b/apps/api/src/money/money-data-purger.spec.ts
+@@ -19,10 +19,12 @@ describe('MoneyDataPurger', () => {
+       step('recurring') as never,
+       step('goals') as never,
+       step('rates') as never,
++      { export: vi.fn().mockResolvedValue({ ok: 1 }) } as never,
+     );
+     purger.onModuleInit();
+     expect(registry.register).toHaveBeenCalledWith(purger);
+ 
++    await expect(purger.export('u1')).resolves.toEqual({ ok: 1 });
+     await purger.purge('u1');
+     expect(order).toHaveLength(7);
+     expect(order.indexOf('recurring')).toBeLessThan(order.indexOf('accounts'));
+diff --git a/apps/api/src/money/money-data-purger.ts b/apps/api/src/money/money-data-purger.ts
+index 2c4b77f..8866f1b 100644
+--- a/apps/api/src/money/money-data-purger.ts
++++ b/apps/api/src/money/money-data-purger.ts
+@@ -3,6 +3,7 @@ import {
+   ToolDataRegistry,
+   type ToolDataPurger,
+ } from '../users/tools/tool-data';
++import { BackupService } from './backup/backup.service';
+ import { AccountsService } from './accounts/accounts.service';
+ import { CategoriesService } from './categories/categories.service';
+ import { BudgetsService } from './budgets/budgets.service';
+@@ -24,12 +25,18 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
+     private readonly recurring: RecurringService,
+     private readonly goals: GoalsService,
+     private readonly rates: RatesService,
++    private readonly backup: BackupService,
+   ) {}
+ 
+   onModuleInit() {
+     this.registry.register(this);
+   }
+ 
++  /** The same file as Money's own backup, so one format covers both. */
++  export(userId: string) {
++    return this.backup.export(userId);
++  }
 +
-+# Nightly encrypted dump of the production database, then a real restore of that
-+# dump into a throwaway Postgres to prove it works. A failed run emails the repo owner.
-+on:
-+  schedule:
-+    - cron: "30 2 * * *"
-+  workflow_dispatch:
-+
-+permissions:
-+  contents: read
-+
-+env:
-+  PG_VERSION: "17"
-+
-+jobs:
-+  backup:
-+    runs-on: ubuntu-latest
-+    timeout-minutes: 20
-+    outputs:
-+      artifact: ${{ steps.name.outputs.artifact }}
-+    steps:
-+      - uses: actions/checkout@v4
-+      - name: Install the Postgres client (same or newer than Neon)
-+        run: |
-+          sudo apt-get update -qq
-+          sudo apt-get install -y -qq postgresql-common
-+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-+          sudo apt-get install -y -qq "postgresql-client-${PG_VERSION}"
-+      - name: Dump and encrypt
-+        env:
-+          # Neon DIRECT connection string (same secret the migrate workflow uses).
-+          DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
-+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
-+        run: scripts/db-backup.sh backups
-+      - id: name
-+        run: echo "artifact=lifeos-db-$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
-+      # The file is AES-256 encrypted, so it is safe as a private artifact.
-+      - uses: actions/upload-artifact@v4
-+        with:
-+          name: ${{ steps.name.outputs.artifact }}
-+          path: backups/*.dump.gpg
-+          retention-days: 30
-+          if-no-files-found: error
-+
-+  restore-test:
-+    needs: backup
-+    runs-on: ubuntu-latest
-+    timeout-minutes: 20
-+    services:
-+      postgres:
-+        image: postgres:17-alpine
-+        env:
-+          POSTGRES_USER: scratch
-+          POSTGRES_PASSWORD: scratch
-+          POSTGRES_DB: scratch
-+        ports: ["5432:5432"]
-+        options: >-
-+          --health-cmd "pg_isready -U scratch" --health-interval 5s --health-timeout 5s --health-retries 10
-+    steps:
-+      - uses: actions/checkout@v4
-+      - name: Install the Postgres client
-+        run: |
-+          sudo apt-get update -qq
-+          sudo apt-get install -y -qq postgresql-common
-+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-+          sudo apt-get install -y -qq "postgresql-client-${PG_VERSION}"
-+      - uses: actions/download-artifact@v4
-+        with:
-+          name: ${{ needs.backup.outputs.artifact }}
-+          path: backups
-+      - name: Restore into the scratch database and verify
-+        env:
-+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
-+          TARGET_DATABASE_URL: postgresql://scratch:scratch@localhost:5432/scratch
-+          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
-+        run: scripts/db-restore-test.sh backups/*.dump.gpg
-diff --git a/docs/backups.md b/docs/backups.md
+   /** Erases everything the user stored in Money. New Money tables go here (children first). */
+   async purge(userId: string) {
+     // Children first: transactions and recurring rules reference both accounts and categories.
+diff --git a/apps/api/src/users/account.service.spec.ts b/apps/api/src/users/account.service.spec.ts
 new file mode 100644
-index 0000000..738bbf5
+index 0000000..18ebb7d
 --- /dev/null
-+++ b/docs/backups.md
-@@ -0,0 +1,59 @@
-+# Database backups and restore test
++++ b/apps/api/src/users/account.service.spec.ts
+@@ -0,0 +1,108 @@
++import { BadRequestException } from '@nestjs/common';
++import * as argon2 from 'argon2';
++import { describe, expect, it, vi } from 'vitest';
++import { AccountService } from './account.service';
++import { ToolDataRegistry } from './tools/tool-data';
++import { UsersController } from './users.controller';
 +
-+## What runs
++async function setup() {
++  const passwordHash = await argon2.hash('correct horse');
++  const user = {
++    id: 'u1',
++    email: 'a@b.co',
++    name: 'Abdellah',
++    locale: 'en',
++    currency: 'MAD',
++    createdAt: new Date('2026-01-02T03:04:05Z'),
++    passwordHash,
++  };
++  const prisma = {
++    user: {
++      findUniqueOrThrow: vi.fn().mockResolvedValue(user),
++      delete: vi.fn().mockResolvedValue(user),
++    },
++    verificationCode: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
++  };
++  const order: string[] = [];
++  const registry = new ToolDataRegistry();
++  registry.register({
++    toolId: 'money',
++    export: vi.fn().mockResolvedValue({ accounts: [{ id: 'a1' }] }),
++    purge: vi.fn().mockImplementation(async () => void order.push('money')),
++  });
++  // A tool that has nothing to export must not break the file.
++  registry.register({
++    toolId: 'tasks',
++    purge: vi.fn().mockImplementation(async () => void order.push('tasks')),
++  });
++  prisma.user.delete.mockImplementation(async () => void order.push('user'));
++  return {
++    prisma,
++    registry,
++    order,
++    service: new AccountService(prisma as never, registry),
++  };
++}
 +
-+`.github/workflows/db-backup.yml` runs every night at 02:30 UTC (and on demand: Actions > "Database backup" > Run workflow).
++describe('AccountService.export', () => {
++  it('returns the profile and one entry per tool that can export, never the password hash', async () => {
++    const { service } = await setup();
++    const out = await service.export('u1');
++    expect(out.formatVersion).toBe(1);
++    expect(out.user).toEqual({
++      id: 'u1',
++      email: 'a@b.co',
++      name: 'Abdellah',
++      locale: 'en',
++      currency: 'MAD',
++      createdAt: '2026-01-02T03:04:05.000Z',
++    });
++    expect(out.tools).toEqual({ money: { accounts: [{ id: 'a1' }] } });
++    expect(JSON.stringify(out)).not.toContain('argon2');
++  });
++});
 +
-+1. **backup**: `scripts/db-backup.sh` dumps the whole Neon database (`pg_dump`, custom format) and encrypts it
-+   with AES-256 (`gpg --symmetric`). The file is kept as a workflow artifact for **30 days**.
-+2. **restore-test**: restores that exact file into a throwaway Postgres 17 container with
-+   `scripts/db-restore-test.sh`, checks that tables and migration history are there, that the table list
-+   matches production, and prints row counts. If anything fails the run goes red and GitHub emails you.
++describe('AccountService.delete', () => {
++  it('rejects a wrong password and deletes nothing', async () => {
++    const { service, prisma, order } = await setup();
++    await expect(service.delete('u1', 'nope')).rejects.toBeInstanceOf(
++      BadRequestException,
++    );
++    expect(order).toEqual([]);
++    expect(prisma.user.delete).not.toHaveBeenCalled();
++  });
 +
-+So a green run means: a backup exists **and** it has been restored successfully today.
++  it('erases every tool first, then the user and their pending codes', async () => {
++    const { service, prisma, order } = await setup();
++    await service.delete('u1', 'correct horse');
++    expect(order).toEqual(['money', 'tasks', 'user']);
++    expect(prisma.verificationCode.deleteMany).toHaveBeenCalledWith({
++      where: { email: 'a@b.co' },
++    });
++    expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'u1' } });
++  });
 +
-+## One-time setup
++  it('keeps the user when a tool fails, so the request can be retried', async () => {
++    const { service, prisma, registry } = await setup();
++    vi.mocked(registry.get('money')!.purge).mockRejectedValue(new Error('db'));
++    await expect(service.delete('u1', 'correct horse')).rejects.toThrow('db');
++    expect(prisma.user.delete).not.toHaveBeenCalled();
++  });
++});
 +
-+GitHub repo > Settings > Secrets and variables > Actions:
-+
-+| Secret                | Value                                                                      |
-+| --------------------- | -------------------------------------------------------------------------- |
-+| `DATABASE_URL_DIRECT` | Neon **direct** connection string (already added for the migrate workflow) |
-+| `BACKUP_PASSPHRASE`   | a long random passphrase you generate (`openssl rand -base64 48`)          |
-+
-+**Also keep `BACKUP_PASSPHRASE` in your password manager.** If you lose it, every backup is unreadable.
-+Do not paste it in chats or issues.
-+
-+## Restore for real (disaster recovery)
-+
-+1. Download the newest artifact from the Actions run (a `.dump.gpg` file).
-+2. Create a **new, empty** Neon database (or branch) to restore into. Never restore over a live database.
-+3. Restore (needs `psql`, `pg_restore` and `gpg` installed):
-+
-+```bash
-+export BACKUP_PASSPHRASE='<your passphrase>'
-+gpg --batch --pinentry-mode loopback --passphrase-fd 3 -d lifeos-2026….dump.gpg 3<<<"$BACKUP_PASSPHRASE" \
-+  | pg_restore --no-owner --no-privileges --exit-on-error --dbname "<direct url of the NEW database>"
-+```
-+
-+4. Point the API project's `DATABASE_URL` at the new database (pooled string) and redeploy.
-+5. Run `scripts/smoke.sh` against the web URL.
-+
-+To rehearse this without CI, create a scratch database locally and run:
-+
-+```bash
-+TARGET_DATABASE_URL=postgresql://user:pass@localhost:5432/scratch \
-+BACKUP_PASSPHRASE=… scripts/db-restore-test.sh path/to/file.dump.gpg
-+```
-+
-+It refuses non-local targets unless `ALLOW_REMOTE_RESTORE=1`, and the target database must be empty.
-+
-+## Limits
-+
-+- The dump is a snapshot, so you can lose up to a day of data. For finer recovery, Neon's own point-in-time
-+  restore (history window depends on your plan, see the Neon console) complements this; this workflow is
-+  the copy that lives outside Neon.
-+- GitHub disables scheduled workflows after 60 days without repository activity. If the repo goes quiet,
-+  re-enable it in the Actions tab (or push anything).
-+- Artifacts are stored by GitHub, private to people with access to the repo. They are encrypted anyway.
-+- The per-user backup in Settings (P2-13) is separate: it exports one user's money data as JSON.
-diff --git a/scripts/db-backup.sh b/scripts/db-backup.sh
-new file mode 100755
-index 0000000..4f3f413
++describe('DELETE /users/me', () => {
++  it('signs the browser out by clearing both cookies', async () => {
++    const { service } = await setup();
++    const res = { clearCookie: vi.fn() };
++    const controller = new UsersController({} as never, service);
++    await controller.deleteMe(
++      { id: 'u1' },
++      { password: 'correct horse' },
++      res as never,
++    );
++    expect(res.clearCookie).toHaveBeenCalledWith('access_token', { path: '/' });
++    expect(res.clearCookie).toHaveBeenCalledWith('refresh_token', {
++      path: '/api/v1/auth',
++    });
++  });
++});
+diff --git a/apps/api/src/users/account.service.ts b/apps/api/src/users/account.service.ts
+new file mode 100644
+index 0000000..3ebdb96
 --- /dev/null
-+++ b/scripts/db-backup.sh
-@@ -0,0 +1,19 @@
-+#!/usr/bin/env bash
-+# Encrypted logical backup of the whole database.
-+#   DATABASE_URL=<direct url> BACKUP_PASSPHRASE=<secret> scripts/db-backup.sh [out-dir]
-+# Writes <out-dir>/lifeos-YYYYMMDD-HHMMSS.dump.gpg and prints its path.
-+# pg_dump must be the same major version as the server or newer.
-+set -euo pipefail
++++ b/apps/api/src/users/account.service.ts
+@@ -0,0 +1,60 @@
++import { BadRequestException, Injectable, Logger } from '@nestjs/common';
++import * as argon2 from 'argon2';
++import type { AccountExport } from '@lifeos/shared';
++import { PrismaService } from '../prisma/prisma.service';
++import { ToolDataRegistry } from './tools/tool-data';
 +
-+: "${DATABASE_URL:?set DATABASE_URL (use the direct, not the pooled, Neon string)}"
-+: "${BACKUP_PASSPHRASE:?set BACKUP_PASSPHRASE}"
-+OUT_DIR="${1:-backups}"
-+mkdir -p "$OUT_DIR"
-+FILE="$OUT_DIR/lifeos-$(date -u +%Y%m%d-%H%M%S).dump.gpg"
++/** Whole-account rights: download everything, erase everything. */
++@Injectable()
++export class AccountService {
++  private readonly logger = new Logger(AccountService.name);
 +
-+pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" \
-+  | gpg --batch --yes --symmetric --cipher-algo AES256 \
-+        --pinentry-mode loopback --passphrase-fd 3 -o "$FILE" 3<<<"$BACKUP_PASSPHRASE"
++  constructor(
++    private readonly prisma: PrismaService,
++    private readonly registry: ToolDataRegistry,
++  ) {}
 +
-+[ -s "$FILE" ] || { echo "backup is empty" >&2; rm -f "$FILE"; exit 1; }
-+echo "$FILE"
-diff --git a/scripts/db-restore-test.sh b/scripts/db-restore-test.sh
-new file mode 100755
-index 0000000..5432ea8
++  async export(userId: string): Promise<AccountExport> {
++    const user = await this.prisma.user.findUniqueOrThrow({
++      where: { id: userId },
++    });
++    const tools: Record<string, unknown> = {};
++    for (const purger of this.registry.all()) {
++      if (purger.export) tools[purger.toolId] = await purger.export(userId);
++    }
++    return {
++      formatVersion: 1,
++      exportedAt: new Date().toISOString(),
++      user: {
++        id: user.id,
++        email: user.email,
++        name: user.name,
++        locale: user.locale,
++        currency: user.currency,
++        createdAt: user.createdAt.toISOString(),
++      },
++      tools,
++    };
++  }
++
++  /**
++   * Erases the account and everything in every tool, immediately. Tool data goes first: if it fails
++   * halfway the user still exists and can simply try again (purging is safe to run twice).
++   */
++  async delete(userId: string, password: string) {
++    const user = await this.prisma.user.findUniqueOrThrow({
++      where: { id: userId },
++    });
++    if (!(await argon2.verify(user.passwordHash, password))) {
++      // 400, not 401: a 401 would make the web app try to refresh the session.
++      throw new BadRequestException('Wrong password');
++    }
++    for (const purger of this.registry.all()) await purger.purge(userId);
++    await this.prisma.verificationCode.deleteMany({
++      where: { email: user.email },
++    });
++    // Refresh tokens and tool rows go with it (onDelete: Cascade).
++    await this.prisma.user.delete({ where: { id: userId } });
++    this.logger.log(`Account ${userId} deleted by its owner`);
++  }
++}
+diff --git a/apps/api/src/users/tools/tool-data.ts b/apps/api/src/users/tools/tool-data.ts
+index 69e78d9..b74d632 100644
+--- a/apps/api/src/users/tools/tool-data.ts
++++ b/apps/api/src/users/tools/tool-data.ts
+@@ -6,6 +6,8 @@ export interface ToolDataPurger {
+   readonly toolId: ToolId;
+   /** Permanently erases everything this user stored in the tool. Must be safe to run twice. */
+   purge(userId: string): Promise<void>;
++  /** Everything this user stored in the tool, as plain JSON, for "download my data". */
++  export?(userId: string): Promise<unknown>;
+ }
+ 
+ @Injectable()
+@@ -16,6 +18,10 @@ export class ToolDataRegistry {
+     this.purgers.set(purger.toolId, purger);
+   }
+ 
++  all(): ToolDataPurger[] {
++    return [...this.purgers.values()];
++  }
++
+   get(toolId: ToolId): ToolDataPurger | undefined {
+     return this.purgers.get(toolId);
+   }
+diff --git a/apps/api/src/users/users.controller.spec.ts b/apps/api/src/users/users.controller.spec.ts
+index 38c7dc4..548695f 100644
+--- a/apps/api/src/users/users.controller.spec.ts
++++ b/apps/api/src/users/users.controller.spec.ts
+@@ -14,7 +14,7 @@ const row = {
+ function setup() {
+   const prisma = { user: { update: vi.fn().mockResolvedValue(row) } };
+   const service = new UsersService(prisma as never);
+-  return { prisma, controller: new UsersController(service) };
++  return { prisma, controller: new UsersController(service, {} as never) };
+ }
+ 
+ describe('UsersService.toPublic', () => {
+diff --git a/apps/api/src/users/users.controller.ts b/apps/api/src/users/users.controller.ts
+index d8d7c01..08f4854 100644
+--- a/apps/api/src/users/users.controller.ts
++++ b/apps/api/src/users/users.controller.ts
+@@ -1,4 +1,14 @@
+-import { Body, Controller, Patch } from '@nestjs/common';
++import {
++  Body,
++  Controller,
++  Delete,
++  Get,
++  HttpCode,
++  Patch,
++  Res,
++} from '@nestjs/common';
++import { Throttle } from '@nestjs/throttler';
++import type { Response } from 'express';
+ import {
+   ApiBearerAuth,
+   ApiCookieAuth,
+@@ -6,19 +16,32 @@ import {
+   ApiTags,
+ } from '@nestjs/swagger';
+ import {
++  accountExportSchema,
++  deleteAccountSchema,
+   updateProfileSchema,
+   userSchema,
++  type DeleteAccountInput,
+   type UpdateProfileInput,
+ } from '@lifeos/shared';
++import {
++  ACCESS_COOKIE,
++  REFRESH_COOKIE,
++  REFRESH_PATH,
++} from '../auth/auth-cookies';
+ import { CurrentUser } from '../auth/current-user.decorator';
+ import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
++import { strictLimit } from '../common/throttle.module';
+ import { ZodValidationPipe } from '../common/zod-validation.pipe';
++import { AccountService } from './account.service';
+ import { UsersService } from './users.service';
+ 
+ @ApiTags('users')
+ @Controller('users')
+ export class UsersController {
+-  constructor(private readonly users: UsersService) {}
++  constructor(
++    private readonly users: UsersService,
++    private readonly account: AccountService,
++  ) {}
+ 
+   @Patch('me')
+   @ApiOperation({
+@@ -42,4 +65,37 @@ export class UsersController {
+     });
+     return this.users.toPublic(updated);
+   }
++
++  @Get('me/export')
++  @Throttle(strictLimit(5))
++  @ApiOperation({
++    summary: 'Download everything stored about the signed-in user as JSON',
++  })
++  @ApiBearerAuth()
++  @ApiCookieAuth('access_token')
++  @ZodResponse(200, accountExportSchema)
++  @ApiErrors(401, 429)
++  exportMe(@CurrentUser() user: { id: string }) {
++    return this.account.export(user.id);
++  }
++
++  @Delete('me')
++  @HttpCode(204)
++  @Throttle(strictLimit(3))
++  @ApiOperation({
++    summary: 'Permanently delete the account and all of its data',
++  })
++  @ApiBearerAuth()
++  @ApiCookieAuth('access_token')
++  @ZodBody(deleteAccountSchema)
++  @ApiErrors(400, 401, 429)
++  async deleteMe(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(deleteAccountSchema)) body: DeleteAccountInput,
++    @Res({ passthrough: true }) res: Response,
++  ) {
++    await this.account.delete(user.id, body.password);
++    res.clearCookie(ACCESS_COOKIE, { path: '/' });
++    res.clearCookie(REFRESH_COOKIE, { path: REFRESH_PATH });
++  }
+ }
+diff --git a/apps/api/src/users/users.module.ts b/apps/api/src/users/users.module.ts
+index 25f1fe9..d993682 100644
+--- a/apps/api/src/users/users.module.ts
++++ b/apps/api/src/users/users.module.ts
+@@ -1,5 +1,6 @@
+ import { Module } from '@nestjs/common';
+ import { UsersController } from './users.controller';
++import { AccountService } from './account.service';
+ import { UsersService } from './users.service';
+ import { UserToolsService } from './tools/user-tools.service';
+ import { UserToolsController } from './tools/user-tools.controller';
+@@ -10,6 +11,7 @@ import { ToolDataPurgeService } from './tools/tool-data-purge.service';
+   controllers: [UsersController, UserToolsController],
+   providers: [
+     UsersService,
++    AccountService,
+     UserToolsService,
+     ToolDataRegistry,
+     ToolDataPurgeService,
+diff --git a/apps/web/.env.example b/apps/web/.env.example
+index eb83d72..a953578 100644
+--- a/apps/web/.env.example
++++ b/apps/web/.env.example
+@@ -6,3 +6,6 @@ NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
+ # PROXY_SECRET=<same 32+ character secret as the API>
+ # Error tracking (optional). Leave empty to disable.
+ NEXT_PUBLIC_SENTRY_DSN=
++
++# Shown on the privacy policy and terms pages. Set it to the address people can write to.
++NEXT_PUBLIC_CONTACT_EMAIL=
+diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
+index 7792f4d..ecf1361 100644
+--- a/apps/web/messages/ar.json
++++ b/apps/web/messages/ar.json
+@@ -73,7 +73,8 @@
+       "generic": "حدث خطأ ما. حاول مرة أخرى.",
+       "invalidCode": "الرمز غير صحيح أو منتهي الصلاحية.",
+       "sessionExpired": "انتهت صلاحية التحقق. ابدأ من جديد."
+-    }
++    },
++    "agree": "بإنشاء حساب فإنك توافق على <terms>شروط الاستخدام</terms> و<privacy>سياسة الخصوصية</privacy>."
+   },
+   "Validation": {
+     "required": "هذا الحقل مطلوب",
+@@ -221,6 +222,15 @@
+       }
+     }
+   },
++  "Legal": {
++    "privacyLink": "سياسة الخصوصية",
++    "termsLink": "شروط الاستخدام",
++    "home": "العودة إلى LifeOS",
++    "updated": "آخر تحديث: {date}",
++    "contactTitle": "التواصل",
++    "contact": "لديك سؤال أو طلب بخصوص بياناتك؟ راسلنا على",
++    "contactMissing": "لديك سؤال أو طلب بخصوص بياناتك؟ تواصل مع الشخص الذي يدير موقع LifeOS هذا."
++  },
+   "Settings": {
+     "tourTitle": "الجولة التعريفية",
+     "tourDescription": "أعد الجولة الإرشادية في LifeOS.",
+@@ -252,7 +262,24 @@
+     "dataSupport": "تحتاج إلى حذف فوري؟ تواصل مع الدعم.",
+     "toastScheduled": "تمت جدولة الحذف في {date}.",
+     "toastCancelled": "أُلغي الحذف. بياناتك محفوظة.",
+-    "dataError": "تعذّر تحديث بياناتك. حاول مرة أخرى."
++    "dataError": "تعذّر تحديث بياناتك. حاول مرة أخرى.",
++    "accountTitle": "الحساب",
++    "accountDescription": "خذ بياناتك معك، أو احذف حسابك نهائيًا.",
++    "exportTitle": "تنزيل بياناتي",
++    "exportDescription": "ملف JSON يحتوي على ملفك الشخصي وكل ما خزّنته في أدواتك.",
++    "exportButton": "تنزيل",
++    "exportDone": "تم تنزيل بياناتك.",
++    "exportError": "تعذّر تجهيز بياناتك. حاول مرة أخرى.",
++    "deleteAccountTitle": "حذف حسابي",
++    "deleteAccountDescription": "يمحو ملفك الشخصي وكل بياناتك فورًا. لا يمكن التراجع عن ذلك.",
++    "deleteAccountButton": "حذف الحساب",
++    "deleteAccountDialogTitle": "حذف حسابك؟",
++    "deleteAccountDialogDescription": "سيُمحى كل ما خزّنته في LifeOS فورًا ولا يمكن استرجاعه. نزّل بياناتك أولًا إذا أردت نسخة منها.",
++    "deleteAccountPassword": "كلمة المرور",
++    "deleteAccountWrongPassword": "كلمة المرور غير صحيحة.",
++    "deleteAccountConfirm": "احذف كل شيء",
++    "deleteAccountDone": "تم حذف حسابك.",
++    "deleteAccountError": "تعذّر حذف حسابك. حاول مرة أخرى."
+   },
+   "Money": {
+     "accounts": {
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index b1a7168..ecc2e7f 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -73,7 +73,8 @@
+       "generic": "Something went wrong. Try again.",
+       "invalidCode": "Wrong or expired code.",
+       "sessionExpired": "Your verification expired. Please start again."
+-    }
++    },
++    "agree": "By creating an account you agree to the <terms>Terms of Use</terms> and the <privacy>Privacy Policy</privacy>."
+   },
+   "Validation": {
+     "required": "This field is required",
+@@ -221,6 +222,15 @@
+       }
+     }
+   },
++  "Legal": {
++    "privacyLink": "Privacy Policy",
++    "termsLink": "Terms of Use",
++    "home": "Back to LifeOS",
++    "updated": "Last updated: {date}",
++    "contactTitle": "Contact",
++    "contact": "Questions or requests about your data? Write to",
++    "contactMissing": "Questions or requests about your data? Contact the person who runs this LifeOS site."
++  },
+   "Settings": {
+     "tourTitle": "Welcome tour",
+     "tourDescription": "Take the guided tour of LifeOS again.",
+@@ -252,7 +262,24 @@
+     "dataSupport": "Need it deleted right away? Contact support.",
+     "toastScheduled": "Deletion scheduled for {date}.",
+     "toastCancelled": "Deletion cancelled. Your data is kept.",
+-    "dataError": "Couldn't update your data. Try again."
++    "dataError": "Couldn't update your data. Try again.",
++    "accountTitle": "Account",
++    "accountDescription": "Take your data with you, or erase your account for good.",
++    "exportTitle": "Download my data",
++    "exportDescription": "A JSON file with your profile and everything you stored in your tools.",
++    "exportButton": "Download",
++    "exportDone": "Your data was downloaded.",
++    "exportError": "Couldn't prepare your data. Try again.",
++    "deleteAccountTitle": "Delete my account",
++    "deleteAccountDescription": "Erases your profile and all of your data right away. This cannot be undone.",
++    "deleteAccountButton": "Delete account",
++    "deleteAccountDialogTitle": "Delete your account?",
++    "deleteAccountDialogDescription": "Everything you stored in LifeOS is erased immediately and cannot be recovered. Download your data first if you want a copy.",
++    "deleteAccountPassword": "Your password",
++    "deleteAccountWrongPassword": "That password is not right.",
++    "deleteAccountConfirm": "Delete everything",
++    "deleteAccountDone": "Your account was deleted.",
++    "deleteAccountError": "Couldn't delete your account. Try again."
+   },
+   "Money": {
+     "accounts": {
+diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
+index f21bb9c..9e0d9ce 100644
+--- a/apps/web/messages/fr.json
++++ b/apps/web/messages/fr.json
+@@ -73,7 +73,8 @@
+       "generic": "Une erreur est survenue. Réessayez.",
+       "invalidCode": "Code incorrect ou expiré.",
+       "sessionExpired": "Votre vérification a expiré. Recommencez."
+-    }
++    },
++    "agree": "En créant un compte, vous acceptez les <terms>Conditions d'utilisation</terms> et la <privacy>Politique de confidentialité</privacy>."
+   },
+   "Validation": {
+     "required": "Ce champ est obligatoire",
+@@ -221,6 +222,15 @@
+       }
+     }
+   },
++  "Legal": {
++    "privacyLink": "Politique de confidentialité",
++    "termsLink": "Conditions d'utilisation",
++    "home": "Retour à LifeOS",
++    "updated": "Dernière mise à jour : {date}",
++    "contactTitle": "Contact",
++    "contact": "Une question ou une demande sur vos données ? Écrivez à",
++    "contactMissing": "Une question ou une demande sur vos données ? Contactez la personne qui gère ce site LifeOS."
++  },
+   "Settings": {
+     "tourTitle": "Visite guidée",
+     "tourDescription": "Refaites la visite guidée de LifeOS.",
+@@ -252,7 +262,24 @@
+     "dataSupport": "Besoin d'une suppression immédiate ? Contactez le support.",
+     "toastScheduled": "Suppression programmée pour le {date}.",
+     "toastCancelled": "Suppression annulée. Vos données sont conservées.",
+-    "dataError": "Impossible de mettre à jour vos données. Réessayez."
++    "dataError": "Impossible de mettre à jour vos données. Réessayez.",
++    "accountTitle": "Compte",
++    "accountDescription": "Emportez vos données, ou supprimez définitivement votre compte.",
++    "exportTitle": "Télécharger mes données",
++    "exportDescription": "Un fichier JSON avec votre profil et tout ce que vous avez enregistré dans vos outils.",
++    "exportButton": "Télécharger",
++    "exportDone": "Vos données ont été téléchargées.",
++    "exportError": "Impossible de préparer vos données. Réessayez.",
++    "deleteAccountTitle": "Supprimer mon compte",
++    "deleteAccountDescription": "Efface immédiatement votre profil et toutes vos données. Cette action est irréversible.",
++    "deleteAccountButton": "Supprimer le compte",
++    "deleteAccountDialogTitle": "Supprimer votre compte ?",
++    "deleteAccountDialogDescription": "Tout ce que vous avez enregistré dans LifeOS est effacé immédiatement et ne peut pas être récupéré. Téléchargez d'abord vos données si vous en voulez une copie.",
++    "deleteAccountPassword": "Votre mot de passe",
++    "deleteAccountWrongPassword": "Ce mot de passe n'est pas correct.",
++    "deleteAccountConfirm": "Tout supprimer",
++    "deleteAccountDone": "Votre compte a été supprimé.",
++    "deleteAccountError": "Impossible de supprimer votre compte. Réessayez."
+   },
+   "Money": {
+     "accounts": {
+diff --git a/apps/web/src/app/[locale]/(app)/settings/page.tsx b/apps/web/src/app/[locale]/(app)/settings/page.tsx
+index 8233094..b0058f1 100644
+--- a/apps/web/src/app/[locale]/(app)/settings/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/settings/page.tsx
+@@ -4,6 +4,7 @@ import { PreferencesForm } from "@/features/settings/preferences-form";
+ import { ProfileForm } from "@/features/settings/profile-form";
+ import { SettingsSection } from "@/features/settings/settings-section";
+ import { ReplayTour } from "@/features/onboarding/replay-tour";
++import { AccountSection } from "@/features/settings/account-section";
+ import { DataSection } from "@/features/settings/data-section";
+ 
+ export default function SettingsPage() {
+@@ -26,6 +27,7 @@ export default function SettingsPage() {
+         <ReplayTour />
+       </SettingsSection>
+       <DataSection />
++      <AccountSection />
+     </div>
+   );
+ }
+diff --git a/apps/web/src/app/[locale]/(auth)/layout.tsx b/apps/web/src/app/[locale]/(auth)/layout.tsx
+index 638702b..c916f72 100644
+--- a/apps/web/src/app/[locale]/(auth)/layout.tsx
++++ b/apps/web/src/app/[locale]/(auth)/layout.tsx
+@@ -1,3 +1,4 @@
++import { useTranslations } from "next-intl";
+ import { LanguageSwitcher } from "@/components/language-switcher";
+ import { ThemeToggle } from "@/components/theme-toggle";
+ // import { GuestRedirect } from "@/features/auth/guest-redirect";
+@@ -5,6 +6,7 @@ import { ToolShowcase } from "@/features/tools/tool-showcase";
+ import { Link } from "@/i18n/navigation";
+ 
+ export default function AuthLayout({ children }: { children: React.ReactNode }) {
++  const t = useTranslations("Legal");
+   return (
+     <div className="mx-auto grid min-h-dvh max-w-[96rem] gap-6 p-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-12 lg:p-6">
+       <main className="flex flex-col gap-8 ">
+@@ -20,6 +22,14 @@ export default function AuthLayout({ children }: { children: React.ReactNode })
+         <div className="flex flex-1 items-center justify-center">
+           <div className="w-full max-w-md">{children}</div>
+         </div>
++        <footer className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted-foreground">
++          <Link href="/privacy" className="hover:text-primary hover:underline">
++            {t("privacyLink")}
++          </Link>
++          <Link href="/terms" className="hover:text-primary hover:underline">
++            {t("termsLink")}
++          </Link>
++        </footer>
+       </main>
+       <ToolShowcase />
+     </div>
+diff --git a/apps/web/src/app/[locale]/(legal)/layout.tsx b/apps/web/src/app/[locale]/(legal)/layout.tsx
+new file mode 100644
+index 0000000..47e7c3f
 --- /dev/null
-+++ b/scripts/db-restore-test.sh
-@@ -0,0 +1,44 @@
-+#!/usr/bin/env bash
-+# Restores an encrypted backup into a SCRATCH database and checks it.
-+#   TARGET_DATABASE_URL=postgresql://.../scratch BACKUP_PASSPHRASE=<secret> \
-+#   [SOURCE_DATABASE_URL=<url of the database the backup came from>] \
-+#   scripts/db-restore-test.sh <file.dump.gpg>
-+# Refuses to touch a non-local target unless ALLOW_REMOTE_RESTORE=1, so it can never overwrite production by accident.
-+# With SOURCE_DATABASE_URL it also checks that the restored tables match the source.
-+set -euo pipefail
++++ b/apps/web/src/app/[locale]/(legal)/layout.tsx
+@@ -0,0 +1,34 @@
++import { useTranslations } from "next-intl";
++import { LanguageSwitcher } from "@/components/language-switcher";
++import { ThemeToggle } from "@/components/theme-toggle";
++import { Link } from "@/i18n/navigation";
 +
-+FILE="${1:?usage: db-restore-test.sh <file.dump.gpg>}"
-+: "${TARGET_DATABASE_URL:?set TARGET_DATABASE_URL (a scratch database)}"
-+: "${BACKUP_PASSPHRASE:?set BACKUP_PASSPHRASE}"
++export default function LegalLayout({ children }: { children: React.ReactNode }) {
++  const t = useTranslations("Legal");
 +
-+host=$(printf '%s' "$TARGET_DATABASE_URL" | sed -E 's#^[a-z]+://([^@/]*@)?([^:/?]+).*#\2#')
-+case "$host" in
-+  localhost|127.0.0.1|::1) ;;
-+  *) [ "${ALLOW_REMOTE_RESTORE:-}" = "1" ] || { echo "refusing to restore into '$host' (set ALLOW_REMOTE_RESTORE=1 if it really is a scratch database)" >&2; exit 2; } ;;
-+esac
++  return (
++    <div className="mx-auto grid min-h-dvh max-w-3xl content-start gap-10 p-4 sm:p-6">
++      <header className="flex flex-wrap items-center justify-between gap-4">
++        <Link href="/" className="text-2xl font-extrabold text-primary">
++          LifeOS
++        </Link>
++        <div className="flex flex-wrap items-center gap-3">
++          <LanguageSwitcher />
++          <ThemeToggle />
++        </div>
++      </header>
++      <main>{children}</main>
++      <footer className="flex flex-wrap gap-x-6 gap-y-2 border-t-2 border-border pt-6 text-sm">
++        <Link href="/privacy" className="font-bold text-primary hover:underline">
++          {t("privacyLink")}
++        </Link>
++        <Link href="/terms" className="font-bold text-primary hover:underline">
++          {t("termsLink")}
++        </Link>
++        <Link href="/" className="text-muted-foreground hover:underline">
++          {t("home")}
++        </Link>
++      </footer>
++    </div>
++  );
++}
+diff --git a/apps/web/src/app/[locale]/(legal)/privacy/page.tsx b/apps/web/src/app/[locale]/(legal)/privacy/page.tsx
+new file mode 100644
+index 0000000..064dba9
+--- /dev/null
++++ b/apps/web/src/app/[locale]/(legal)/privacy/page.tsx
+@@ -0,0 +1,21 @@
++import type { Metadata } from "next";
++import { hasLocale } from "next-intl";
++import { setRequestLocale } from "next-intl/server";
++import { notFound } from "next/navigation";
++import { legalContent } from "@/features/legal";
++import { LegalPage } from "@/features/legal/legal-page";
++import { routing } from "@/i18n/routing";
 +
-+psqlq() { psql "$1" -X -A -t -q -v ON_ERROR_STOP=1 -c "$2"; }
++type Props = { params: Promise<{ locale: string }> };
 +
-+echo "Restoring $FILE into $host ..."
-+gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 -d "$FILE" 3<<<"$BACKUP_PASSPHRASE" \
-+  | pg_restore --no-owner --no-privileges --exit-on-error --dbname "$TARGET_DATABASE_URL"
++export async function generateMetadata({ params }: Props): Promise<Metadata> {
++  const { locale } = await params;
++  return { title: `${legalContent(locale).privacy.title} · LifeOS` };
++}
 +
-+TABLES_SQL="select table_name from information_schema.tables where table_schema='public' and table_type='BASE TABLE' order by 1"
-+tables=$(psqlq "$TARGET_DATABASE_URL" "$TABLES_SQL")
-+[ -n "$tables" ] || { echo "FAIL  no tables restored" >&2; exit 1; }
++export default async function PrivacyPage({ params }: Props) {
++  const { locale } = await params;
++  if (!hasLocale(routing.locales, locale)) notFound();
++  setRequestLocale(locale);
++  return <LegalPage doc={legalContent(locale).privacy} />;
++}
+diff --git a/apps/web/src/app/[locale]/(legal)/terms/page.tsx b/apps/web/src/app/[locale]/(legal)/terms/page.tsx
+new file mode 100644
+index 0000000..b8f11f1
+--- /dev/null
++++ b/apps/web/src/app/[locale]/(legal)/terms/page.tsx
+@@ -0,0 +1,21 @@
++import type { Metadata } from "next";
++import { hasLocale } from "next-intl";
++import { setRequestLocale } from "next-intl/server";
++import { notFound } from "next/navigation";
++import { legalContent } from "@/features/legal";
++import { LegalPage } from "@/features/legal/legal-page";
++import { routing } from "@/i18n/routing";
 +
-+migrations=$(psqlq "$TARGET_DATABASE_URL" 'select count(*) from "_prisma_migrations"')
-+[ "$migrations" -gt 0 ] || { echo "FAIL  _prisma_migrations is empty" >&2; exit 1; }
-+echo "PASS  $(echo "$tables" | wc -l | tr -d ' ') tables restored, $migrations migrations recorded"
++type Props = { params: Promise<{ locale: string }> };
 +
-+if [ -n "${SOURCE_DATABASE_URL:-}" ]; then
-+  src=$(psqlq "$SOURCE_DATABASE_URL" "$TABLES_SQL")
-+  [ "$src" = "$tables" ] || { echo "FAIL  table list differs from the source" >&2; diff <(echo "$src") <(echo "$tables") >&2 || true; exit 1; }
-+  echo "PASS  table list matches the source"
-+fi
++export async function generateMetadata({ params }: Props): Promise<Metadata> {
++  const { locale } = await params;
++  return { title: `${legalContent(locale).terms.title} · LifeOS` };
++}
 +
-+echo "Row counts:"
-+while read -r t; do
-+  printf '  %-32s %s\n' "$t" "$(psqlq "$TARGET_DATABASE_URL" "select count(*) from \"$t\"")"
-+done <<<"$tables"
-+echo "Restore test passed."
++export default async function TermsPage({ params }: Props) {
++  const { locale } = await params;
++  if (!hasLocale(routing.locales, locale)) notFound();
++  setRequestLocale(locale);
++  return <LegalPage doc={legalContent(locale).terms} />;
++}
+diff --git a/apps/web/src/env.ts b/apps/web/src/env.ts
+index 059a783..1921e17 100644
+--- a/apps/web/src/env.ts
++++ b/apps/web/src/env.ts
+@@ -13,10 +13,16 @@ const schema = z.object({
+     (v) => (v === "" ? undefined : v),
+     z.string().url().optional(),
+   ),
++  // Shown on the privacy policy and terms pages as the place to write to.
++  NEXT_PUBLIC_CONTACT_EMAIL: z.preprocess(
++    (v) => (v === "" ? undefined : v),
++    z.string().email().optional(),
++  ),
+ });
+ 
+ // Each variable must be written out literally so Next.js can inline it.
+ export const env = schema.parse({
+   NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
+   NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
++  NEXT_PUBLIC_CONTACT_EMAIL: process.env.NEXT_PUBLIC_CONTACT_EMAIL,
+ });
+diff --git a/apps/web/src/features/auth/register-email-form.tsx b/apps/web/src/features/auth/register-email-form.tsx
+index d890909..81e2569 100644
+--- a/apps/web/src/features/auth/register-email-form.tsx
++++ b/apps/web/src/features/auth/register-email-form.tsx
+@@ -80,6 +80,20 @@ export function RegisterEmailForm() {
+         <Button type="submit" size="lg" disabled={start.isPending}>
+           {start.isPending ? t("submitting") : t("continue")}
+         </Button>
++        <p className="text-center text-xs text-muted-foreground">
++          {t.rich("agree", {
++            terms: (chunks) => (
++              <Link href="/terms" className="font-bold text-primary hover:underline">
++                {chunks}
++              </Link>
++            ),
++            privacy: (chunks) => (
++              <Link href="/privacy" className="font-bold text-primary hover:underline">
++                {chunks}
++              </Link>
++            ),
++          })}
++        </p>
+       </form>
+     </AuthCard>
+   );
+diff --git a/apps/web/src/features/legal/ar.ts b/apps/web/src/features/legal/ar.ts
+new file mode 100644
+index 0000000..24bf7e7
+--- /dev/null
++++ b/apps/web/src/features/legal/ar.ts
+@@ -0,0 +1,157 @@
++import type { LegalContent, LegalParams } from "./types";
++
++export const ar = ({ graceDays, backupDays }: LegalParams): LegalContent => ({
++  privacy: {
++    title: "سياسة الخصوصية",
++    intro:
++      "يساعدك LifeOS على إدارة أموالك، وقريبًا مهامك وتمارينك. توضح هذه الصفحة ما نحتفظ به عنك ولماذا، ومن يساعدنا في تشغيل الخدمة، وكيف تبقى متحكمًا في بياناتك.",
++    sections: [
++      {
++        heading: "من يشغّل LifeOS",
++        body: [
++          "LifeOS مشروع مستقل يشغّله مطوّر فرد مقيم في المغرب. يمكنك التواصل مع المسؤول عبر عنوان الاتصال المذكور أسفل هذه الصفحة.",
++        ],
++      },
++      {
++        heading: "ما الذي نحتفظ به",
++        body: ["لا نحتفظ إلا بما يحتاجه التطبيق ليعمل:"],
++        list: [
++          "حسابك: البريد الإلكتروني، والاسم (اختياري)، واللغة، والعملة الافتراضية، وكلمة المرور على شكل بصمة أحادية الاتجاه (لا يمكننا قراءتها أبدًا).",
++          "ما تدخله في الأدوات: مثل الحسابات والفئات والمعاملات والميزانيات والأهداف والمدفوعات المتكررة وأسعار الصرف التي تحددها.",
++          "سجلات الأمان: جلسات تسجيل الدخول على أجهزتك، مع عنوان IP واسم المتصفح لكل منها، لحماية حسابك ولتمكينك من تسجيل الخروج.",
++          "السجلات التقنية: سجلات الطلبات مع معرّف عشوائي، وتقارير الأخطاء إن كان تتبع الأخطاء مفعّلًا. نزيل البيانات الشخصية مثل البريد وكلمات المرور من هذه التقارير قبل أن تغادر خوادمنا.",
++        ],
++      },
++      {
++        heading: "لماذا نستخدمها",
++        body: [
++          "لتشغيل الخدمة التي طلبتها وحمايتها وإرسال رموز التحقق التي تطلبها وإصلاح الأخطاء. لا نبيع بياناتك ولا نعرض إعلانات ولا نكوّن ملفات تعريف عنك.",
++        ],
++      },
++      {
++        heading: "ملفات تعريف الارتباط",
++        body: [
++          "نستخدم فقط ما يلزم لعمل التطبيق: ملفات تعريف الارتباط التي تبقيك مسجّل الدخول (لا تستطيع نصوص الصفحة قراءتها)، واختياراتك للغة والمظهر. لا توجد ملفات إعلانية أو للتتبع.",
++        ],
++      },
++      {
++        heading: "من يعالج بياناتك أيضًا",
++        body: ["تعالج بعض الشركات البيانات نيابة عنا، ولتقديم جزئها من الخدمة فقط:"],
++        list: [
++          "Vercel، التي تستضيف الموقع وواجهة البرمجة.",
++          "Neon، التي تستضيف قاعدة البيانات.",
++          "مزوّد لإرسال البريد الإلكتروني، يرسل لك رموز التحقق.",
++          "Sentry، فقط إن كان تتبع الأخطاء مفعّلًا، وتستقبل تقارير أخطاء منقّاة.",
++        ],
++      },
++      {
++        heading: "أين تُخزَّن",
++        body: [
++          "قد يشغّل هؤلاء المزوّدون خوادم خارج بلدك. نختار مزوّدين موثوقين ولا نشارك بياناتك مع أي جهة أخرى إلا إذا أوجب القانون ذلك.",
++        ],
++      },
++      {
++        heading: "مدة الاحتفاظ",
++        body: [
++          "نحتفظ ببياناتك ما دام حسابك قائمًا. عندما تحذف بيانات أداة ما، تُمحى بعد مهلة مدتها " +
++            graceDays +
++            " يومًا لتتمكن من تغيير رأيك. وعندما تحذف حسابك، يُمحى ملفك الشخصي وكل ما في جميع الأدوات فورًا.",
++          "نسخنا الاحتياطية التلقائية لقاعدة البيانات مشفّرة وتنتهي صلاحيتها بعد " +
++            backupDays +
++            " يومًا، لذا قد يبقى حساب محذوف داخل نسخة احتياطية قديمة إلى حين انتهاء هذه المدة. تُستخدم النسخ الاحتياطية للتعافي من الكوارث فقط.",
++        ],
++      },
++      {
++        heading: "حقوقك",
++        body: ["يمكنك في أي وقت ومجانًا:"],
++        list: [
++          "تنزيل نسخة من بياناتك: الإعدادات > الحساب > تنزيل بياناتي.",
++          "تصحيح بياناتك: الإعدادات > الملف الشخصي.",
++          "حذف بيانات أداة أو حسابك بالكامل: الإعدادات.",
++          "طرح سؤال أو الاعتراض على طريقة استخدام بياناتك أو تقديم شكوى: عبر عنوان الاتصال أدناه. وإن لم تقتنع، يمكنك أيضًا التواصل مع الجهة المختصة بحماية البيانات في بلدك.",
++        ],
++      },
++      {
++        heading: "الأمان",
++        body: [
++          "الاتصالات عبر HTTPS، وكلمات المرور مشفّرة بالبصمة، ويمكن إلغاء الجلسات، والنسخ الاحتياطية مشفّرة. لا توجد خدمة آمنة تمامًا، لذا استخدم كلمة مرور قوية وفريدة.",
++        ],
++      },
++      {
++        heading: "الأطفال",
++        body: ["لم يُصمَّم LifeOS للأطفال دون 16 سنة، ولا نجمع بياناتهم عن علم."],
++      },
++      {
++        heading: "التغييرات",
++        body: [
++          "إذا غيّرنا هذه السياسة تغييرًا مهمًا فسنحدّث التاريخ في هذه الصفحة، وسنخبرك داخل التطبيق إذا كان التغيير كبيرًا.",
++        ],
++      },
++    ],
++  },
++  terms: {
++    title: "شروط الاستخدام",
++    intro:
++      "بإنشاء حساب أو باستخدام LifeOS فإنك توافق على هذه الشروط. إذا لم تكن موافقًا فلا تستخدم الخدمة.",
++    sections: [
++      {
++        heading: "حسابك",
++        body: [
++          "أدخل بريدًا إلكترونيًا حقيقيًا يمكنك الوصول إليه، وحافظ على كلمة مرورك. أنت مسؤول عما يحدث عبر حسابك. أخبرنا بسرعة إن ظننت أن شخصًا آخر وصل إليه.",
++        ],
++      },
++      {
++        heading: "الاستخدام المقبول",
++        body: ["من فضلك لا:"],
++        list: [
++          "تخالف القانون أو تستخدم LifeOS لإيذاء الآخرين؛",
++          "تحاول الوصول إلى بيانات الآخرين أو تفحص الخدمة أو تهاجمها أو تثقلها؛",
++          "تتجاوز الحدود مثل حدود عدد الطلبات أو تنشئ حسابات آليًا؛",
++          "ترفع ملفات ضارة.",
++        ],
++      },
++      {
++        heading: "بياناتك",
++        body: [
++          "بياناتك ملك لك. أنت تأذن لنا بتخزينها ومعالجتها فقط لتشغيل LifeOS من أجلك. يمكنك تنزيلها أو حذفها في أي وقت من الإعدادات.",
++        ],
++      },
++      {
++        heading: "ليست نصيحة مالية",
++        body: [
++          "LifeOS أداة للمتابعة. المجاميع والتقارير وأسعار الصرف للاطلاع فقط، وقد تحتوي على أخطاء، وليست نصيحة مالية أو ضريبية أو قانونية. تحقق بنفسك من الأرقام المهمة.",
++        ],
++      },
++      {
++        heading: "التوفر والتغييرات",
++        body: [
++          "LifeOS قيد التطوير النشط. قد نغيّر الميزات أو نضيفها أو نزيلها، وقد تتوقف الخدمة أحيانًا. نحتفظ بنسخ احتياطية لكن لا نستطيع الوعد بألا تضيع البيانات أبدًا، لذا نزّل بياناتك من حين لآخر.",
++        ],
++      },
++      {
++        heading: "إنهاء الاستخدام",
++        body: [
++          "يمكنك حذف حسابك في أي وقت. وقد نعلّق أو نغلق الحسابات التي تخالف هذه الشروط أو تعرّض الخدمة أو المستخدمين الآخرين للخطر.",
++        ],
++      },
++      {
++        heading: "المسؤولية",
++        body: [
++          "يُقدَّم LifeOS كما هو، بالقدر الذي يسمح به القانون. لا نتحمل مسؤولية الخسائر الناتجة عن استخدامه، مثل قرارات تتخذها اعتمادًا على أرقامه. لا شيء هنا يحدّ من حقوق أو مسؤولية لا يجيز القانون الحد منها.",
++        ],
++      },
++      {
++        heading: "القانون الواجب التطبيق",
++        body: [
++          "تخضع هذه الشروط لقوانين المملكة المغربية، دون المساس بحقوقك كمستهلك في بلد إقامتك.",
++        ],
++      },
++      {
++        heading: "تغيير الشروط",
++        body: [
++          "قد نحدّث هذه الشروط. يبيّن التاريخ في هذه الصفحة آخر نسخة. إذا واصلت استخدام LifeOS بعد التغيير فإنك تقبل الشروط الجديدة.",
++        ],
++      },
++    ],
++  },
++});
+diff --git a/apps/web/src/features/legal/en.ts b/apps/web/src/features/legal/en.ts
+new file mode 100644
+index 0000000..b73e2ae
+--- /dev/null
++++ b/apps/web/src/features/legal/en.ts
+@@ -0,0 +1,159 @@
++import type { LegalContent, LegalParams } from "./types";
++
++export const en = ({ graceDays, backupDays }: LegalParams): LegalContent => ({
++  privacy: {
++    title: "Privacy Policy",
++    intro:
++      "LifeOS helps you manage your money and, soon, your tasks and training. This page explains what we store about you, why, who helps us run the service, and how you stay in control.",
++    sections: [
++      {
++        heading: "Who runs LifeOS",
++        body: [
++          "LifeOS is an independent project run by an individual developer based in Morocco. You can reach the person responsible with the contact address at the bottom of this page.",
++        ],
++      },
++      {
++        heading: "What we store",
++        body: ["We only store what the app needs to work:"],
++        list: [
++          "Your account: email address, optional name, language, default currency, and your password as a one-way hash (we can never read it).",
++          "What you enter in the tools: for example accounts, categories, transactions, budgets, goals, recurring payments and exchange rates you set.",
++          "Security records: the sign-in sessions of your devices, with the IP address and browser name of each, so we can protect your account and let you be signed out.",
++          "Technical logs: request logs with a random request id, and error reports if error tracking is switched on. We remove personal details such as emails and passwords from error reports before they leave our servers.",
++        ],
++      },
++      {
++        heading: "Why we use it",
++        body: [
++          "To run the service you asked for, keep it secure, send you the verification codes you request, and find and fix bugs. We do not sell your data, we do not show ads, and we do not build profiles about you.",
++        ],
++      },
++      {
++        heading: "Cookies",
++        body: [
++          "We only use cookies that are needed for the app to work: the cookies that keep you signed in (they cannot be read by scripts on the page), and your language and theme choices. There are no advertising or tracking cookies.",
++        ],
++      },
++      {
++        heading: "Who else handles your data",
++        body: ["Some companies process data for us, only to provide their part of the service:"],
++        list: [
++          "Vercel, which hosts the website and the API.",
++          "Neon, which hosts the database.",
++          "An email delivery provider, which sends you verification codes.",
++          "Sentry, only if error tracking is enabled, which receives scrubbed error reports.",
++        ],
++      },
++      {
++        heading: "Where it is stored",
++        body: [
++          "These providers may run servers outside your country. We choose reputable providers and do not share your data with anyone else, unless the law requires it.",
++        ],
++      },
++      {
++        heading: "How long we keep it",
++        body: [
++          "We keep your data while your account exists. When you delete a tool's data, it is erased after a grace period of " +
++            graceDays +
++            " days, so you can change your mind. When you delete your account, your profile and everything in every tool are erased immediately.",
++          "Our automatic database backups are encrypted and expire after " +
++            backupDays +
++            " days, so a deleted account can still exist inside an old backup for up to that long. Backups are only used to recover from a disaster.",
++        ],
++      },
++      {
++        heading: "Your rights",
++        body: ["You can, at any time and for free:"],
++        list: [
++          "Download a copy of your data: Settings > Account > Download my data.",
++          "Correct your details: Settings > Profile.",
++          "Delete a tool's data or your whole account: Settings.",
++          "Ask us a question, object to how we use your data, or complain: use the contact address below. If you are not satisfied, you may also contact your local data protection authority.",
++        ],
++      },
++      {
++        heading: "Security",
++        body: [
++          "Connections use HTTPS, passwords are hashed, sessions can be revoked, and backups are encrypted. No service is perfectly secure, so please use a strong, unique password.",
++        ],
++      },
++      {
++        heading: "Children",
++        body: [
++          "LifeOS is not meant for children under 16, and we do not knowingly collect their data.",
++        ],
++      },
++      {
++        heading: "Changes",
++        body: [
++          "If we change this policy in a way that matters, we will update the date on this page and, for big changes, tell you in the app.",
++        ],
++      },
++    ],
++  },
++  terms: {
++    title: "Terms of Use",
++    intro:
++      "By creating an account or using LifeOS you agree to these terms. If you do not agree, please do not use the service.",
++    sections: [
++      {
++        heading: "Your account",
++        body: [
++          "Give a real email address you can access, and keep your password safe. You are responsible for what happens under your account. Tell us quickly if you think someone else has access to it.",
++        ],
++      },
++      {
++        heading: "Acceptable use",
++        body: ["Please do not:"],
++        list: [
++          "break the law or use LifeOS to harm others;",
++          "try to access other people's data, or probe, attack or overload the service;",
++          "bypass limits such as rate limits, or automate sign-ups;",
++          "upload malicious files.",
++        ],
++      },
++      {
++        heading: "Your data",
++        body: [
++          "Your data belongs to you. You give us permission to store and process it only to run LifeOS for you. You can download it or delete it at any time from Settings.",
++        ],
++      },
++      {
++        heading: "Not financial advice",
++        body: [
++          "LifeOS is a tracking tool. Totals, reports and exchange rates are for information, can contain mistakes, and are not financial, tax or legal advice. Check important figures yourself.",
++        ],
++      },
++      {
++        heading: "Availability and changes",
++        body: [
++          "LifeOS is under active development. We may change, add or remove features, and the service may be unavailable from time to time. We make backups, but we cannot promise that data is never lost, so download your data from time to time.",
++        ],
++      },
++      {
++        heading: "Ending your use",
++        body: [
++          "You can delete your account at any time. We may suspend or close accounts that break these terms or put the service or other users at risk.",
++        ],
++      },
++      {
++        heading: "Responsibility",
++        body: [
++          "LifeOS is provided as is, as far as the law allows. We are not responsible for losses that come from using it, such as decisions you take based on its figures. Nothing here limits rights or liability that the law does not allow us to limit.",
++        ],
++      },
++      {
++        heading: "Governing law",
++        body: [
++          "These terms are governed by the laws of Morocco, without limiting any consumer rights you have where you live.",
++        ],
++      },
++      {
++        heading: "Changes to these terms",
++        body: [
++          "We may update these terms. The date on this page shows the latest version. If you keep using LifeOS after a change, you accept the new terms.",
++        ],
++      },
++    ],
++  },
++});
+diff --git a/apps/web/src/features/legal/fr.ts b/apps/web/src/features/legal/fr.ts
+new file mode 100644
+index 0000000..edba4d0
+--- /dev/null
++++ b/apps/web/src/features/legal/fr.ts
+@@ -0,0 +1,161 @@
++import type { LegalContent, LegalParams } from "./types";
++
++export const fr = ({ graceDays, backupDays }: LegalParams): LegalContent => ({
++  privacy: {
++    title: "Politique de confidentialité",
++    intro:
++      "LifeOS vous aide à gérer votre argent et, bientôt, vos tâches et votre entraînement. Cette page explique ce que nous conservons sur vous, pourquoi, qui nous aide à faire fonctionner le service et comment vous gardez le contrôle.",
++    sections: [
++      {
++        heading: "Qui exploite LifeOS",
++        body: [
++          "LifeOS est un projet indépendant exploité par un développeur à titre individuel, installé au Maroc. Vous pouvez joindre le responsable à l'adresse de contact indiquée en bas de cette page.",
++        ],
++      },
++      {
++        heading: "Ce que nous conservons",
++        body: ["Nous ne conservons que ce dont l'application a besoin pour fonctionner :"],
++        list: [
++          "Votre compte : adresse e-mail, nom facultatif, langue, devise par défaut et votre mot de passe sous forme d'empreinte à sens unique (nous ne pouvons jamais le lire).",
++          "Ce que vous saisissez dans les outils : par exemple comptes, catégories, transactions, budgets, objectifs, paiements récurrents et taux de change que vous définissez.",
++          "Données de sécurité : les sessions de connexion de vos appareils, avec l'adresse IP et le nom du navigateur, pour protéger votre compte et vous permettre de vous déconnecter.",
++          "Journaux techniques : journaux de requêtes avec un identifiant aléatoire et, si le suivi des erreurs est activé, des rapports d'erreur. Nous retirons les informations personnelles (e-mails, mots de passe) des rapports avant qu'ils quittent nos serveurs.",
++        ],
++      },
++      {
++        heading: "Pourquoi nous les utilisons",
++        body: [
++          "Pour fournir le service demandé, le sécuriser, vous envoyer les codes de vérification que vous demandez, et corriger les bugs. Nous ne vendons pas vos données, n'affichons pas de publicité et ne construisons pas de profils sur vous.",
++        ],
++      },
++      {
++        heading: "Cookies",
++        body: [
++          "Nous n'utilisons que les cookies nécessaires au fonctionnement : ceux qui vous gardent connecté (les scripts de la page ne peuvent pas les lire) et vos choix de langue et de thème. Il n'y a aucun cookie publicitaire ni de suivi.",
++        ],
++      },
++      {
++        heading: "Qui d'autre traite vos données",
++        body: [
++          "Certaines entreprises traitent des données pour nous, uniquement pour leur part du service :",
++        ],
++        list: [
++          "Vercel, qui héberge le site et l'API.",
++          "Neon, qui héberge la base de données.",
++          "Un fournisseur d'envoi d'e-mails, qui vous transmet les codes de vérification.",
++          "Sentry, seulement si le suivi des erreurs est activé, qui reçoit des rapports d'erreur nettoyés.",
++        ],
++      },
++      {
++        heading: "Où elles sont stockées",
++        body: [
++          "Ces prestataires peuvent utiliser des serveurs situés hors de votre pays. Nous choisissons des prestataires reconnus et ne partageons pas vos données avec d'autres, sauf si la loi l'exige.",
++        ],
++      },
++      {
++        heading: "Combien de temps nous les gardons",
++        body: [
++          "Nous gardons vos données tant que votre compte existe. Quand vous supprimez les données d'un outil, elles sont effacées après un délai de " +
++            graceDays +
++            " jours, pour vous laisser changer d'avis. Quand vous supprimez votre compte, votre profil et tout le contenu de chaque outil sont effacés immédiatement.",
++          "Nos sauvegardes automatiques de la base sont chiffrées et expirent après " +
++            backupDays +
++            " jours : un compte supprimé peut donc subsister dans une ancienne sauvegarde jusqu'à cette échéance. Les sauvegardes ne servent qu'à se remettre d'un sinistre.",
++        ],
++      },
++      {
++        heading: "Vos droits",
++        body: ["Vous pouvez, à tout moment et gratuitement :"],
++        list: [
++          "Télécharger une copie de vos données : Réglages > Compte > Télécharger mes données.",
++          "Corriger vos informations : Réglages > Profil.",
++          "Supprimer les données d'un outil ou tout votre compte : Réglages.",
++          "Nous poser une question, vous opposer à un usage de vos données ou nous adresser une réclamation : écrivez à l'adresse de contact ci-dessous. Si vous n'êtes pas satisfait, vous pouvez aussi saisir l'autorité de protection des données de votre pays.",
++        ],
++      },
++      {
++        heading: "Sécurité",
++        body: [
++          "Les connexions utilisent HTTPS, les mots de passe sont hachés, les sessions peuvent être révoquées et les sauvegardes sont chiffrées. Aucun service n'est parfaitement sûr : choisissez un mot de passe fort et unique.",
++        ],
++      },
++      {
++        heading: "Enfants",
++        body: [
++          "LifeOS n'est pas destiné aux enfants de moins de 16 ans et nous ne collectons pas sciemment leurs données.",
++        ],
++      },
++      {
++        heading: "Modifications",
++        body: [
++          "Si nous modifions cette politique de façon importante, nous mettrons à jour la date de cette page et, pour les changements majeurs, vous préviendrons dans l'application.",
++        ],
++      },
++    ],
++  },
++  terms: {
++    title: "Conditions d'utilisation",
++    intro:
++      "En créant un compte ou en utilisant LifeOS, vous acceptez ces conditions. Si vous n'êtes pas d'accord, n'utilisez pas le service.",
++    sections: [
++      {
++        heading: "Votre compte",
++        body: [
++          "Indiquez une vraie adresse e-mail à laquelle vous avez accès et gardez votre mot de passe en sécurité. Vous êtes responsable de ce qui se passe sous votre compte. Prévenez-nous vite si vous pensez que quelqu'un d'autre y a accès.",
++        ],
++      },
++      {
++        heading: "Utilisation acceptable",
++        body: ["Merci de ne pas :"],
++        list: [
++          "enfreindre la loi ou utiliser LifeOS pour nuire à autrui ;",
++          "essayer d'accéder aux données d'autres personnes, ou sonder, attaquer ou surcharger le service ;",
++          "contourner les limites (par exemple les limites de requêtes) ou automatiser des inscriptions ;",
++          "envoyer des fichiers malveillants.",
++        ],
++      },
++      {
++        heading: "Vos données",
++        body: [
++          "Vos données vous appartiennent. Vous nous autorisez à les conserver et à les traiter uniquement pour faire fonctionner LifeOS pour vous. Vous pouvez les télécharger ou les supprimer à tout moment depuis les Réglages.",
++        ],
++      },
++      {
++        heading: "Pas un conseil financier",
++        body: [
++          "LifeOS est un outil de suivi. Les totaux, rapports et taux de change sont donnés à titre informatif, peuvent contenir des erreurs et ne constituent pas un conseil financier, fiscal ou juridique. Vérifiez vous-même les chiffres importants.",
++        ],
++      },
++      {
++        heading: "Disponibilité et évolutions",
++        body: [
++          "LifeOS est en développement actif. Nous pouvons modifier, ajouter ou retirer des fonctionnalités, et le service peut être indisponible par moments. Nous faisons des sauvegardes, mais ne pouvons pas promettre qu'aucune donnée ne sera jamais perdue : téléchargez vos données de temps en temps.",
++        ],
++      },
++      {
++        heading: "Fin de l'utilisation",
++        body: [
++          "Vous pouvez supprimer votre compte à tout moment. Nous pouvons suspendre ou fermer les comptes qui enfreignent ces conditions ou mettent le service ou les autres utilisateurs en danger.",
++        ],
++      },
++      {
++        heading: "Responsabilité",
++        body: [
++          "LifeOS est fourni tel quel, dans la mesure permise par la loi. Nous ne sommes pas responsables des pertes liées à son utilisation, par exemple des décisions prises à partir de ses chiffres. Rien ici ne limite les droits ou la responsabilité que la loi ne nous permet pas de limiter.",
++        ],
++      },
++      {
++        heading: "Droit applicable",
++        body: [
++          "Ces conditions sont régies par le droit marocain, sans limiter les droits de consommateur dont vous bénéficiez là où vous vivez.",
++        ],
++      },
++      {
++        heading: "Modification des conditions",
++        body: [
++          "Nous pouvons mettre à jour ces conditions. La date de cette page indique la dernière version. Si vous continuez à utiliser LifeOS après un changement, vous acceptez les nouvelles conditions.",
++        ],
++      },
++    ],
++  },
++});
+diff --git a/apps/web/src/features/legal/index.ts b/apps/web/src/features/legal/index.ts
+new file mode 100644
+index 0000000..b2d0d4c
+--- /dev/null
++++ b/apps/web/src/features/legal/index.ts
+@@ -0,0 +1,18 @@
++import { TOOL_DATA_GRACE_DAYS } from "@lifeos/shared";
++import { ar } from "./ar";
++import { en } from "./en";
++import { fr } from "./fr";
++import type { LegalContent } from "./types";
++
++/** How long encrypted database backups are kept (see docs/backups.md). */
++export const BACKUP_RETENTION_DAYS = 30;
++
++const params = { graceDays: TOOL_DATA_GRACE_DAYS, backupDays: BACKUP_RETENTION_DAYS };
++const byLocale = { en, fr, ar } as const;
++
++export function legalContent(locale: string): LegalContent {
++  const build = byLocale[locale as keyof typeof byLocale] ?? en;
++  return build(params);
++}
++
++export { LEGAL_UPDATED } from "./types";
+diff --git a/apps/web/src/features/legal/legal-page.tsx b/apps/web/src/features/legal/legal-page.tsx
+new file mode 100644
+index 0000000..7b4ef3a
+--- /dev/null
++++ b/apps/web/src/features/legal/legal-page.tsx
+@@ -0,0 +1,54 @@
++import { useFormatter, useTranslations } from "next-intl";
++import { env } from "@/env";
++import type { LegalDoc } from "./types";
++import { LEGAL_UPDATED } from "./types";
++
++export function LegalPage({ doc }: { doc: LegalDoc }) {
++  const t = useTranslations("Legal");
++  const format = useFormatter();
++  const email = env.NEXT_PUBLIC_CONTACT_EMAIL;
++
++  return (
++    <article className="grid gap-8">
++      <header className="grid gap-3">
++        <h1 className="text-4xl">{doc.title}</h1>
++        <p className="text-sm text-muted-foreground">
++          {t("updated", { date: format.dateTime(new Date(LEGAL_UPDATED), { dateStyle: "long" }) })}
++        </p>
++        <p className="text-lg text-muted-foreground">{doc.intro}</p>
++      </header>
++      {doc.sections.map((section, index) => (
++        <section key={section.heading} className="grid gap-3">
++          <h2 className="text-xl">
++            {index + 1}. {section.heading}
++          </h2>
++          {section.body.map((paragraph) => (
++            <p key={paragraph} className="leading-relaxed">
++              {paragraph}
++            </p>
++          ))}
++          {section.list && (
++            <ul className="grid list-disc gap-2 ps-6 leading-relaxed marker:text-primary">
++              {section.list.map((item) => (
++                <li key={item}>{item}</li>
++              ))}
++            </ul>
++          )}
++        </section>
++      ))}
++      <section className="grid gap-2 rounded-3xl border-2 border-border bg-card p-6">
++        <h2 className="text-xl">{t("contactTitle")}</h2>
++        {email ? (
++          <p>
++            {t("contact")}{" "}
++            <a className="font-bold text-primary hover:underline" href={`mailto:${email}`}>
++              {email}
++            </a>
++          </p>
++        ) : (
++          <p>{t("contactMissing")}</p>
++        )}
++      </section>
++    </article>
++  );
++}
+diff --git a/apps/web/src/features/legal/types.ts b/apps/web/src/features/legal/types.ts
+new file mode 100644
+index 0000000..9480b33
+--- /dev/null
++++ b/apps/web/src/features/legal/types.ts
+@@ -0,0 +1,21 @@
++export type LegalSection = {
++  heading: string;
++  /** Paragraphs. */
++  body: string[];
++  /** Optional bullet list shown after the paragraphs. */
++  list?: string[];
++};
++
++export type LegalDoc = {
++  title: string;
++  intro: string;
++  sections: LegalSection[];
++};
++
++export type LegalContent = { privacy: LegalDoc; terms: LegalDoc };
++
++/** Bump when either document changes in a way users should notice. */
++export const LEGAL_UPDATED = "2026-12-20";
++
++/** Shown inside the texts; keep in step with the API (tool-data purge grace period, backup retention). */
++export type LegalParams = { graceDays: number; backupDays: number };
+diff --git a/apps/web/src/features/settings/account-section.tsx b/apps/web/src/features/settings/account-section.tsx
+new file mode 100644
+index 0000000..b710364
+--- /dev/null
++++ b/apps/web/src/features/settings/account-section.tsx
+@@ -0,0 +1,135 @@
++"use client";
++
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { Link } from "@/i18n/navigation";
++import { ApiRequestError } from "@/lib/api";
++import { SettingsSection } from "./settings-section";
++import { useDeleteAccount, useDownloadMyData } from "./use-account";
++
++export function AccountSection() {
++  const t = useTranslations("Settings");
++  const tl = useTranslations("Legal");
++  const download = useDownloadMyData();
++  const [deleting, setDeleting] = useState(false);
++
++  return (
++    <SettingsSection title={t("accountTitle")} description={t("accountDescription")}>
++      <div className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-border p-4">
++        <div className="min-w-0 flex-1">
++          <p className="font-bold">{t("exportTitle")}</p>
++          <p className="text-sm text-muted-foreground">{t("exportDescription")}</p>
++        </div>
++        <Button
++          variant="outline"
++          size="sm"
++          disabled={download.isPending}
++          onClick={() =>
++            download.mutate(undefined, {
++              onSuccess: () => toast.success(t("exportDone")),
++              onError: () => toast.error(t("exportError")),
++            })
++          }
++        >
++          {t("exportButton")}
++        </Button>
++      </div>
++
++      <div className="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-destructive/40 p-4">
++        <div className="min-w-0 flex-1">
++          <p className="font-bold">{t("deleteAccountTitle")}</p>
++          <p className="text-sm text-muted-foreground">{t("deleteAccountDescription")}</p>
++        </div>
++        <Button variant="destructive" size="sm" onClick={() => setDeleting(true)}>
++          {t("deleteAccountButton")}
++        </Button>
++      </div>
++
++      <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
++        <Link href="/privacy" className="font-bold text-primary hover:underline">
++          {tl("privacyLink")}
++        </Link>
++        <Link href="/terms" className="font-bold text-primary hover:underline">
++          {tl("termsLink")}
++        </Link>
++      </p>
++
++      <Dialog open={deleting} onOpenChange={setDeleting}>
++        {deleting && <DeleteAccountContent onClose={() => setDeleting(false)} />}
++      </Dialog>
++    </SettingsSection>
++  );
++}
++
++function DeleteAccountContent({ onClose }: { onClose: () => void }) {
++  const t = useTranslations("Settings");
++  const tt = useTranslations("Tools");
++  const remove = useDeleteAccount();
++  const [password, setPassword] = useState("");
++  const [wrong, setWrong] = useState(false);
++
++  return (
++    <DialogContent className="sm:max-w-md">
++      <form
++        className="grid gap-4"
++        onSubmit={(event) => {
++          event.preventDefault();
++          setWrong(false);
++          remove.mutate(
++            { password },
++            {
++              onSuccess: () => toast.success(t("deleteAccountDone")),
++              onError: (error) => {
++                if (error instanceof ApiRequestError && error.status === 400) setWrong(true);
++                else toast.error(t("deleteAccountError"));
++              },
++            },
++          );
++        }}
++      >
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">
++            {t("deleteAccountDialogTitle")}
++          </DialogTitle>
++          <DialogDescription>{t("deleteAccountDialogDescription")}</DialogDescription>
++        </DialogHeader>
++        <div className="grid gap-2">
++          <Label htmlFor="delete-account-password">{t("deleteAccountPassword")}</Label>
++          <Input
++            id="delete-account-password"
++            type="password"
++            autoComplete="current-password"
++            value={password}
++            aria-invalid={wrong}
++            onChange={(event) => setPassword(event.target.value)}
++          />
++          {wrong && (
++            <p role="alert" className="text-sm text-destructive">
++              {t("deleteAccountWrongPassword")}
++            </p>
++          )}
++        </div>
++        <DialogFooter>
++          <Button type="button" variant="outline" onClick={onClose}>
++            {tt("cancel")}
++          </Button>
++          <Button type="submit" variant="destructive" disabled={!password || remove.isPending}>
++            {t("deleteAccountConfirm")}
++          </Button>
++        </DialogFooter>
++      </form>
++    </DialogContent>
++  );
++}
+diff --git a/apps/web/src/features/settings/use-account.ts b/apps/web/src/features/settings/use-account.ts
+new file mode 100644
+index 0000000..882bf70
+--- /dev/null
++++ b/apps/web/src/features/settings/use-account.ts
+@@ -0,0 +1,35 @@
++"use client";
++
++import { useMutation, useQueryClient } from "@tanstack/react-query";
++import type { AccountExport, DeleteAccountInput } from "@lifeos/shared";
++import { meKey } from "@/features/auth/use-auth";
++import { api } from "@/lib/api";
++
++/** Fetches everything stored about the user and hands it to the browser as a .json download. */
++export function useDownloadMyData() {
++  return useMutation({
++    mutationFn: async () => {
++      const data = await api<AccountExport>("/users/me/export");
++      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
++      const url = URL.createObjectURL(blob);
++      const link = document.createElement("a");
++      link.href = url;
++      link.download = `lifeos-data-${data.exportedAt.slice(0, 10)}.json`;
++      link.click();
++      URL.revokeObjectURL(url);
++    },
++  });
++}
++
++export function useDeleteAccount() {
++  const qc = useQueryClient();
++  return useMutation({
++    mutationFn: (input: DeleteAccountInput) =>
++      api<void>("/users/me", { method: "DELETE", body: JSON.stringify(input) }),
++    onSuccess: () => {
++      // The server already cleared the cookies. Drop cached data, then let the gate send us to /login.
++      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== meKey[0] });
++      return qc.resetQueries({ queryKey: meKey });
++    },
++  });
++}
+diff --git a/packages/shared/src/users.ts b/packages/shared/src/users.ts
+index 271c96e..25557fb 100644
+--- a/packages/shared/src/users.ts
++++ b/packages/shared/src/users.ts
+@@ -12,3 +12,25 @@ export const updateProfileSchema = z.object({
+ });
+ 
+ export type UpdateProfileInput = z.input<typeof updateProfileSchema>;
++
++/** Deleting the whole account needs the current password. */
++export const deleteAccountSchema = z.object({
++  password: z.string().min(1).max(200),
++});
++export type DeleteAccountInput = z.infer<typeof deleteAccountSchema>;
++
++/** "Download my data": the profile plus one entry per tool that stores data. */
++export const accountExportSchema = z.object({
++  formatVersion: z.literal(1),
++  exportedAt: z.string(),
++  user: z.object({
++    id: z.string(),
++    email: z.string(),
++    name: z.string().nullable(),
++    locale: z.string(),
++    currency: z.string(),
++    createdAt: z.string(),
++  }),
++  tools: z.record(z.string(), z.unknown()),
++});
++export type AccountExport = z.infer<typeof accountExportSchema>;
