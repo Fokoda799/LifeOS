@@ -165,6 +165,28 @@
     "backup": "Sauvegarde",
     "rates": "Taux"
   },
+  "Feedback": {
+    "menu": "Envoyer un avis",
+    "title": "Envoyer un avis",
+    "description": "Vous faites partie des premières personnes à utiliser LifeOS. Dites-nous ce qui ne marche pas, prête à confusion ou manque.",
+    "categoryLabel": "Type d'avis",
+    "messageLabel": "Votre message",
+    "send": "Envoyer",
+    "thanks": "Merci ! Nous lisons chaque message.",
+    "error": "Impossible d'envoyer votre avis. Réessayez.",
+    "category": {
+      "bug": "Quelque chose ne marche pas",
+      "idea": "Idée",
+      "praise": "Ce que j'aime",
+      "other": "Autre"
+    },
+    "placeholder": {
+      "bug": "Qu'avez-vous fait et que s'est-il passé à la place ?",
+      "idea": "Qu'est-ce qui améliorerait LifeOS pour vous ?",
+      "praise": "Qu'est-ce qui fonctionne bien pour vous ?",
+      "other": "Écrivez ce que vous voulez."
+    }
+  },
   "Shell": {
     "mainDashboard": "Tableau de bord principal",
     "switchTool": "Changer d'outil",

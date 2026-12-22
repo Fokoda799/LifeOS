@@ -165,6 +165,28 @@
     "backup": "Backup",
     "rates": "Rates"
   },
+  "Feedback": {
+    "menu": "Send feedback",
+    "title": "Send feedback",
+    "description": "You're one of the first people using LifeOS. Tell us what's broken, confusing or missing.",
+    "categoryLabel": "Type of feedback",
+    "messageLabel": "Your message",
+    "send": "Send",
+    "thanks": "Thank you! We read every message.",
+    "error": "Couldn't send your feedback. Try again.",
+    "category": {
+      "bug": "Something's broken",
+      "idea": "Idea",
+      "praise": "Something I like",
+      "other": "Other"
+    },
+    "placeholder": {
+      "bug": "What did you do, and what happened instead?",
+      "idea": "What would make LifeOS better for you?",
+      "praise": "What works well for you?",
+      "other": "Write anything you like."
+    }
+  },
   "Shell": {
     "mainDashboard": "Main dashboard",
     "switchTool": "Switch tool",
