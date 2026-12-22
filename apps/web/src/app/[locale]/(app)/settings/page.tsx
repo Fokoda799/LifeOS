@@ -4,6 +4,7 @@ import { PreferencesForm } from "@/features/settings/preferences-form";
 import { ProfileForm } from "@/features/settings/profile-form";
 import { SettingsSection } from "@/features/settings/settings-section";
 import { ReplayTour } from "@/features/onboarding/replay-tour";
+import { AccountSection } from "@/features/settings/account-section";
 import { DataSection } from "@/features/settings/data-section";
 
 export default function SettingsPage() {
@@ -26,6 +27,7 @@ export default function SettingsPage() {
         <ReplayTour />
       </SettingsSection>
       <DataSection />
+      <AccountSection />
     </div>
   );
 }

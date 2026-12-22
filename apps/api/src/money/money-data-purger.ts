@@ -3,6 +3,7 @@ import {
   ToolDataRegistry,
   type ToolDataPurger,
 } from '../users/tools/tool-data';
+import { BackupService } from './backup/backup.service';
 import { AccountsService } from './accounts/accounts.service';
 import { CategoriesService } from './categories/categories.service';
 import { BudgetsService } from './budgets/budgets.service';
@@ -24,10 +25,16 @@ export class MoneyDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly recurring: RecurringService,
     private readonly goals: GoalsService,
     private readonly rates: RatesService,
+    private readonly backup: BackupService,
   ) {}
 
   onModuleInit() {
     this.registry.register(this);
+  }
+
+  /** The same file as Money's own backup, so one format covers both. */
+  export(userId: string) {
+    return this.backup.export(userId);
   }
 
   /** Erases everything the user stored in Money. New Money tables go here (children first). */

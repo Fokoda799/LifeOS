@@ -14,7 +14,7 @@ const row = {
 function setup() {
   const prisma = { user: { update: vi.fn().mockResolvedValue(row) } };
   const service = new UsersService(prisma as never);
-  return { prisma, controller: new UsersController(service) };
+  return { prisma, controller: new UsersController(service, {} as never) };
 }
 
 describe('UsersService.toPublic', () => {
