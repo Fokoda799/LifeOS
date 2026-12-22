@@ -10,6 +10,7 @@ model User {
   emailVerifiedAt DateTime?
   onboardingCompletedAt DateTime?
   tools       UserTool[]
+  feedback Feedback[]
 
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt

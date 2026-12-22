@@ -11,6 +11,7 @@ import { MoneyModule } from './money/money.module.js';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottleModule } from './common/throttle.module.js';
 import { CronModule } from './common/cron.js';
+import { FeedbackModule } from './feedback/feedback.module.js';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { CronModule } from './common/cron.js';
       : [ScheduleModule.forRoot()]),
     CronModule,
     UsersModule,
+    FeedbackModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],

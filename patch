@@ -1,223 +1,573 @@
-diff --git a/.github/workflows/db-backup.yml b/.github/workflows/db-backup.yml
+diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
+index c0b1e36..50b777b 100644
+--- a/apps/api/src/app.module.ts
++++ b/apps/api/src/app.module.ts
+@@ -13,2 +13,3 @@ import { ThrottleModule } from './common/throttle.module.js';
+ import { CronModule } from './common/cron.js';
++import { FeedbackModule } from './feedback/feedback.module.js';
+ 
+@@ -34,2 +35,3 @@ import { CronModule } from './common/cron.js';
+     UsersModule,
++    FeedbackModule,
+   ],
+diff --git a/apps/api/src/feedback/feedback.controller.ts b/apps/api/src/feedback/feedback.controller.ts
 new file mode 100644
-index 0000000..34a3804
+index 0000000..439ff4e
 --- /dev/null
-+++ b/.github/workflows/db-backup.yml
-@@ -0,0 +1,77 @@
-+name: Database backup
-+
-+# Nightly encrypted dump of the production database, then a real restore of that
-+# dump into a throwaway Postgres to prove it works. A failed run emails the repo owner.
-+on:
-+  schedule:
-+    - cron: "30 2 * * *"
-+  workflow_dispatch:
-+
-+permissions:
-+  contents: read
-+
-+env:
-+  PG_VERSION: "17"
-+
-+jobs:
-+  backup:
-+    runs-on: ubuntu-latest
-+    timeout-minutes: 20
-+    outputs:
-+      artifact: ${{ steps.name.outputs.artifact }}
-+    steps:
-+      - uses: actions/checkout@v4
-+      - name: Install the Postgres client (same or newer than Neon)
-+        run: |
-+          sudo apt-get update -qq
-+          sudo apt-get install -y -qq postgresql-common
-+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-+          sudo apt-get install -y -qq "postgresql-client-${PG_VERSION}"
-+      - name: Dump and encrypt
-+        env:
-+          # Neon DIRECT connection string (same secret the migrate workflow uses).
-+          DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
-+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
-+        run: scripts/db-backup.sh backups
-+      - id: name
-+        run: echo "artifact=lifeos-db-$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
-+      # The file is AES-256 encrypted, so it is safe as a private artifact.
-+      - uses: actions/upload-artifact@v4
-+        with:
-+          name: ${{ steps.name.outputs.artifact }}
-+          path: backups/*.dump.gpg
-+          retention-days: 30
-+          if-no-files-found: error
-+
-+  restore-test:
-+    needs: backup
-+    runs-on: ubuntu-latest
-+    timeout-minutes: 20
-+    services:
-+      postgres:
-+        image: postgres:17-alpine
-+        env:
-+          POSTGRES_USER: scratch
-+          POSTGRES_PASSWORD: scratch
-+          POSTGRES_DB: scratch
-+        ports: ["5432:5432"]
-+        options: >-
-+          --health-cmd "pg_isready -U scratch" --health-interval 5s --health-timeout 5s --health-retries 10
-+    steps:
-+      - uses: actions/checkout@v4
-+      - name: Install the Postgres client
-+        run: |
-+          sudo apt-get update -qq
-+          sudo apt-get install -y -qq postgresql-common
-+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-+          sudo apt-get install -y -qq "postgresql-client-${PG_VERSION}"
-+      - uses: actions/download-artifact@v4
-+        with:
-+          name: ${{ needs.backup.outputs.artifact }}
-+          path: backups
-+      - name: Restore into the scratch database and verify
-+        env:
-+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
-+          TARGET_DATABASE_URL: postgresql://scratch:scratch@localhost:5432/scratch
-+          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
-+        run: scripts/db-restore-test.sh backups/*.dump.gpg
-diff --git a/docs/backups.md b/docs/backups.md
-new file mode 100644
-index 0000000..738bbf5
---- /dev/null
-+++ b/docs/backups.md
-@@ -0,0 +1,59 @@
-+# Database backups and restore test
-+
-+## What runs
-+
-+`.github/workflows/db-backup.yml` runs every night at 02:30 UTC (and on demand: Actions > "Database backup" > Run workflow).
-+
-+1. **backup**: `scripts/db-backup.sh` dumps the whole Neon database (`pg_dump`, custom format) and encrypts it
-+   with AES-256 (`gpg --symmetric`). The file is kept as a workflow artifact for **30 days**.
-+2. **restore-test**: restores that exact file into a throwaway Postgres 17 container with
-+   `scripts/db-restore-test.sh`, checks that tables and migration history are there, that the table list
-+   matches production, and prints row counts. If anything fails the run goes red and GitHub emails you.
-+
-+So a green run means: a backup exists **and** it has been restored successfully today.
-+
-+## One-time setup
-+
-+GitHub repo > Settings > Secrets and variables > Actions:
-+
-+| Secret                | Value                                                                      |
-+| --------------------- | -------------------------------------------------------------------------- |
-+| `DATABASE_URL_DIRECT` | Neon **direct** connection string (already added for the migrate workflow) |
-+| `BACKUP_PASSPHRASE`   | a long random passphrase you generate (`openssl rand -base64 48`)          |
-+
-+**Also keep `BACKUP_PASSPHRASE` in your password manager.** If you lose it, every backup is unreadable.
-+Do not paste it in chats or issues.
-+
-+## Restore for real (disaster recovery)
-+
-+1. Download the newest artifact from the Actions run (a `.dump.gpg` file).
-+2. Create a **new, empty** Neon database (or branch) to restore into. Never restore over a live database.
-+3. Restore (needs `psql`, `pg_restore` and `gpg` installed):
-+
-+```bash
-+export BACKUP_PASSPHRASE='<your passphrase>'
-+gpg --batch --pinentry-mode loopback --passphrase-fd 3 -d lifeos-2026….dump.gpg 3<<<"$BACKUP_PASSPHRASE" \
-+  | pg_restore --no-owner --no-privileges --exit-on-error --dbname "<direct url of the NEW database>"
-+```
-+
-+4. Point the API project's `DATABASE_URL` at the new database (pooled string) and redeploy.
-+5. Run `scripts/smoke.sh` against the web URL.
-+
-+To rehearse this without CI, create a scratch database locally and run:
-+
-+```bash
-+TARGET_DATABASE_URL=postgresql://user:pass@localhost:5432/scratch \
-+BACKUP_PASSPHRASE=… scripts/db-restore-test.sh path/to/file.dump.gpg
-+```
-+
-+It refuses non-local targets unless `ALLOW_REMOTE_RESTORE=1`, and the target database must be empty.
-+
-+## Limits
-+
-+- The dump is a snapshot, so you can lose up to a day of data. For finer recovery, Neon's own point-in-time
-+  restore (history window depends on your plan, see the Neon console) complements this; this workflow is
-+  the copy that lives outside Neon.
-+- GitHub disables scheduled workflows after 60 days without repository activity. If the repo goes quiet,
-+  re-enable it in the Actions tab (or push anything).
-+- Artifacts are stored by GitHub, private to people with access to the repo. They are encrypted anyway.
-+- The per-user backup in Settings (P2-13) is separate: it exports one user's money data as JSON.
-diff --git a/scripts/db-backup.sh b/scripts/db-backup.sh
-new file mode 100755
-index 0000000..4f3f413
---- /dev/null
-+++ b/scripts/db-backup.sh
-@@ -0,0 +1,19 @@
-+#!/usr/bin/env bash
-+# Encrypted logical backup of the whole database.
-+#   DATABASE_URL=<direct url> BACKUP_PASSPHRASE=<secret> scripts/db-backup.sh [out-dir]
-+# Writes <out-dir>/lifeos-YYYYMMDD-HHMMSS.dump.gpg and prints its path.
-+# pg_dump must be the same major version as the server or newer.
-+set -euo pipefail
-+
-+: "${DATABASE_URL:?set DATABASE_URL (use the direct, not the pooled, Neon string)}"
-+: "${BACKUP_PASSPHRASE:?set BACKUP_PASSPHRASE}"
-+OUT_DIR="${1:-backups}"
-+mkdir -p "$OUT_DIR"
-+FILE="$OUT_DIR/lifeos-$(date -u +%Y%m%d-%H%M%S).dump.gpg"
-+
-+pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" \
-+  | gpg --batch --yes --symmetric --cipher-algo AES256 \
-+        --pinentry-mode loopback --passphrase-fd 3 -o "$FILE" 3<<<"$BACKUP_PASSPHRASE"
-+
-+[ -s "$FILE" ] || { echo "backup is empty" >&2; rm -f "$FILE"; exit 1; }
-+echo "$FILE"
-diff --git a/scripts/db-restore-test.sh b/scripts/db-restore-test.sh
-new file mode 100755
-index 0000000..5432ea8
---- /dev/null
-+++ b/scripts/db-restore-test.sh
++++ b/apps/api/src/feedback/feedback.controller.ts
 @@ -0,0 +1,44 @@
-+#!/usr/bin/env bash
-+# Restores an encrypted backup into a SCRATCH database and checks it.
-+#   TARGET_DATABASE_URL=postgresql://.../scratch BACKUP_PASSPHRASE=<secret> \
-+#   [SOURCE_DATABASE_URL=<url of the database the backup came from>] \
-+#   scripts/db-restore-test.sh <file.dump.gpg>
-+# Refuses to touch a non-local target unless ALLOW_REMOTE_RESTORE=1, so it can never overwrite production by accident.
-+# With SOURCE_DATABASE_URL it also checks that the restored tables match the source.
-+set -euo pipefail
++import { Body, Controller, HttpCode, Post, Req } from '@nestjs/common';
++import { Throttle } from '@nestjs/throttler';
++import {
++  ApiBearerAuth,
++  ApiCookieAuth,
++  ApiOperation,
++  ApiTags,
++} from '@nestjs/swagger';
++import type { Request } from 'express';
++import {
++  createFeedbackSchema,
++  feedbackReceivedSchema,
++  type CreateFeedbackInput,
++} from '@lifeos/shared';
++import { CurrentUser } from '../auth/current-user.decorator';
++import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
++import { strictLimit } from '../common/throttle.module';
++import { ZodValidationPipe } from '../common/zod-validation.pipe';
++import { FeedbackService } from './feedback.service';
 +
-+FILE="${1:?usage: db-restore-test.sh <file.dump.gpg>}"
-+: "${TARGET_DATABASE_URL:?set TARGET_DATABASE_URL (a scratch database)}"
-+: "${BACKUP_PASSPHRASE:?set BACKUP_PASSPHRASE}"
++@ApiTags('feedback')
++@Controller('feedback')
++export class FeedbackController {
++  constructor(private readonly feedback: FeedbackService) {}
 +
-+host=$(printf '%s' "$TARGET_DATABASE_URL" | sed -E 's#^[a-z]+://([^@/]*@)?([^:/?]+).*#\2#')
-+case "$host" in
-+  localhost|127.0.0.1|::1) ;;
-+  *) [ "${ALLOW_REMOTE_RESTORE:-}" = "1" ] || { echo "refusing to restore into '$host' (set ALLOW_REMOTE_RESTORE=1 if it really is a scratch database)" >&2; exit 2; } ;;
-+esac
++  @Post()
++  @HttpCode(201)
++  // Plenty for a person typing, too little for a script.
++  @Throttle(strictLimit(5))
++  @ApiOperation({ summary: 'Send feedback about the app (beta)' })
++  @ApiBearerAuth()
++  @ApiCookieAuth('access_token')
++  @ZodBody(createFeedbackSchema)
++  @ZodResponse(201, feedbackReceivedSchema)
++  @ApiErrors(400, 401, 429)
++  create(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(createFeedbackSchema))
++    body: CreateFeedbackInput,
++    @Req() req: Request,
++  ) {
++    return this.feedback.create(user.id, body, req.headers['user-agent']);
++  }
++}
+diff --git a/apps/api/src/feedback/feedback.module.ts b/apps/api/src/feedback/feedback.module.ts
+new file mode 100644
+index 0000000..7c6b481
+--- /dev/null
++++ b/apps/api/src/feedback/feedback.module.ts
+@@ -0,0 +1,9 @@
++import { Module } from '@nestjs/common';
++import { FeedbackController } from './feedback.controller';
++import { FeedbackService } from './feedback.service';
 +
-+psqlq() { psql "$1" -X -A -t -q -v ON_ERROR_STOP=1 -c "$2"; }
++@Module({
++  controllers: [FeedbackController],
++  providers: [FeedbackService],
++})
++export class FeedbackModule {}
+diff --git a/apps/api/src/feedback/feedback.service.ts b/apps/api/src/feedback/feedback.service.ts
+new file mode 100644
+index 0000000..ef09f3d
+--- /dev/null
++++ b/apps/api/src/feedback/feedback.service.ts
+@@ -0,0 +1,31 @@
++import { Injectable, Logger } from '@nestjs/common';
++import type { CreateFeedbackInput } from '@lifeos/shared';
++import { PrismaService } from '../prisma/prisma.service';
 +
-+echo "Restoring $FILE into $host ..."
-+gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 -d "$FILE" 3<<<"$BACKUP_PASSPHRASE" \
-+  | pg_restore --no-owner --no-privileges --exit-on-error --dbname "$TARGET_DATABASE_URL"
++@Injectable()
++export class FeedbackService {
++  private readonly logger = new Logger(FeedbackService.name);
 +
-+TABLES_SQL="select table_name from information_schema.tables where table_schema='public' and table_type='BASE TABLE' order by 1"
-+tables=$(psqlq "$TARGET_DATABASE_URL" "$TABLES_SQL")
-+[ -n "$tables" ] || { echo "FAIL  no tables restored" >&2; exit 1; }
++  constructor(private readonly prisma: PrismaService) {}
 +
-+migrations=$(psqlq "$TARGET_DATABASE_URL" 'select count(*) from "_prisma_migrations"')
-+[ "$migrations" -gt 0 ] || { echo "FAIL  _prisma_migrations is empty" >&2; exit 1; }
-+echo "PASS  $(echo "$tables" | wc -l | tr -d ' ') tables restored, $migrations migrations recorded"
++  async create(
++    userId: string,
++    input: CreateFeedbackInput,
++    userAgent: string | undefined,
++  ) {
++    const row = await this.prisma.feedback.create({
++      data: {
++        userId,
++        category: input.category,
++        message: input.message,
++        page: input.page,
++        // Only to see which browser or phone a bug came from; capped so it stays small.
++        userAgent: userAgent?.slice(0, 300),
++      },
++      select: { id: true },
++    });
++    // The message itself stays out of the logs: it is the user's text.
++    this.logger.log(`Feedback ${row.id} received (${input.category})`);
++    return row;
++  }
++}
+diff --git a/apps/api/src/feedback/feedback.spec.ts b/apps/api/src/feedback/feedback.spec.ts
+new file mode 100644
+index 0000000..ffa5cc2
+--- /dev/null
++++ b/apps/api/src/feedback/feedback.spec.ts
+@@ -0,0 +1,83 @@
++import { describe, expect, it, vi } from 'vitest';
++import { createFeedbackSchema } from '@lifeos/shared';
++import { FeedbackController } from './feedback.controller';
++import { FeedbackService } from './feedback.service';
 +
-+if [ -n "${SOURCE_DATABASE_URL:-}" ]; then
-+  src=$(psqlq "$SOURCE_DATABASE_URL" "$TABLES_SQL")
-+  [ "$src" = "$tables" ] || { echo "FAIL  table list differs from the source" >&2; diff <(echo "$src") <(echo "$tables") >&2 || true; exit 1; }
-+  echo "PASS  table list matches the source"
-+fi
++function setup() {
++  const prisma = {
++    feedback: { create: vi.fn().mockResolvedValue({ id: 'f1' }) },
++  };
++  const controller = new FeedbackController(
++    new FeedbackService(prisma as never),
++  );
++  return { prisma, controller };
++}
 +
-+echo "Row counts:"
-+while read -r t; do
-+  printf '  %-32s %s\n' "$t" "$(psqlq "$TARGET_DATABASE_URL" "select count(*) from \"$t\"")"
-+done <<<"$tables"
-+echo "Restore test passed."
++describe('POST /feedback', () => {
++  it('stores the message for the signed-in user only', async () => {
++    const { prisma, controller } = setup();
++    const out = await controller.create(
++      { id: 'u1' },
++      {
++        category: 'bug',
++        message: 'The budget page is empty',
++        page: '/en/money/budgets',
++      },
++      { headers: { 'user-agent': 'Mozilla/5.0' } } as never,
++    );
++    expect(out).toEqual({ id: 'f1' });
++    expect(prisma.feedback.create).toHaveBeenCalledWith({
++      data: {
++        userId: 'u1',
++        category: 'bug',
++        message: 'The budget page is empty',
++        page: '/en/money/budgets',
++        userAgent: 'Mozilla/5.0',
++      },
++      select: { id: true },
++    });
++  });
++
++  it('caps the stored browser string', async () => {
++    const { prisma, controller } = setup();
++    await controller.create(
++      { id: 'u1' },
++      { category: 'idea', message: 'Dark mode please' },
++      { headers: { 'user-agent': 'x'.repeat(1000) } } as never,
++    );
++    expect(prisma.feedback.create.mock.calls[0][0].data.userAgent).toHaveLength(
++      300,
++    );
++  });
++});
++
++describe('createFeedbackSchema', () => {
++  it('trims, and rejects empty, tiny, huge or unknown-category messages', () => {
++    expect(
++      createFeedbackSchema.parse({
++        category: 'idea',
++        message: '  hello there  ',
++      }).message,
++    ).toBe('hello there');
++    expect(
++      createFeedbackSchema.safeParse({ category: 'idea', message: '   ' })
++        .success,
++    ).toBe(false);
++    expect(
++      createFeedbackSchema.safeParse({ category: 'idea', message: 'hey' })
++        .success,
++    ).toBe(false);
++    expect(
++      createFeedbackSchema.safeParse({
++        category: 'idea',
++        message: 'a'.repeat(2001),
++      }).success,
++    ).toBe(false);
++    expect(
++      createFeedbackSchema.safeParse({
++        category: 'spam',
++        message: 'hello there',
++      }).success,
++    ).toBe(false);
++  });
++});
+diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
+index 7792f4d..d8d9ebe 100644
+--- a/apps/web/messages/ar.json
++++ b/apps/web/messages/ar.json
+@@ -166,2 +166,24 @@
+   },
++  "Feedback": {
++    "menu": "إرسال ملاحظات",
++    "title": "إرسال ملاحظات",
++    "description": "أنت من أوائل مستخدمي LifeOS. أخبرنا بما لا يعمل أو ما هو مربك أو ما ينقص.",
++    "categoryLabel": "نوع الملاحظة",
++    "messageLabel": "رسالتك",
++    "send": "إرسال",
++    "thanks": "شكرًا لك! نقرأ كل رسالة.",
++    "error": "تعذّر إرسال ملاحظاتك. حاول مرة أخرى.",
++    "category": {
++      "bug": "شيء لا يعمل",
++      "idea": "فكرة",
++      "praise": "شيء أعجبني",
++      "other": "أخرى"
++    },
++    "placeholder": {
++      "bug": "ماذا فعلت وماذا حدث بدلًا من ذلك؟",
++      "idea": "ما الذي سيجعل LifeOS أفضل لك؟",
++      "praise": "ما الذي يعمل جيدًا بالنسبة لك؟",
++      "other": "اكتب ما تشاء."
++    }
++  },
+   "Shell": {
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index b1a7168..447d929 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -166,2 +166,24 @@
+   },
++  "Feedback": {
++    "menu": "Send feedback",
++    "title": "Send feedback",
++    "description": "You're one of the first people using LifeOS. Tell us what's broken, confusing or missing.",
++    "categoryLabel": "Type of feedback",
++    "messageLabel": "Your message",
++    "send": "Send",
++    "thanks": "Thank you! We read every message.",
++    "error": "Couldn't send your feedback. Try again.",
++    "category": {
++      "bug": "Something's broken",
++      "idea": "Idea",
++      "praise": "Something I like",
++      "other": "Other"
++    },
++    "placeholder": {
++      "bug": "What did you do, and what happened instead?",
++      "idea": "What would make LifeOS better for you?",
++      "praise": "What works well for you?",
++      "other": "Write anything you like."
++    }
++  },
+   "Shell": {
+diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
+index f21bb9c..6e1ba5e 100644
+--- a/apps/web/messages/fr.json
++++ b/apps/web/messages/fr.json
+@@ -166,2 +166,24 @@
+   },
++  "Feedback": {
++    "menu": "Envoyer un avis",
++    "title": "Envoyer un avis",
++    "description": "Vous faites partie des premières personnes à utiliser LifeOS. Dites-nous ce qui ne marche pas, prête à confusion ou manque.",
++    "categoryLabel": "Type d'avis",
++    "messageLabel": "Votre message",
++    "send": "Envoyer",
++    "thanks": "Merci ! Nous lisons chaque message.",
++    "error": "Impossible d'envoyer votre avis. Réessayez.",
++    "category": {
++      "bug": "Quelque chose ne marche pas",
++      "idea": "Idée",
++      "praise": "Ce que j'aime",
++      "other": "Autre"
++    },
++    "placeholder": {
++      "bug": "Qu'avez-vous fait et que s'est-il passé à la place ?",
++      "idea": "Qu'est-ce qui améliorerait LifeOS pour vous ?",
++      "praise": "Qu'est-ce qui fonctionne bien pour vous ?",
++      "other": "Écrivez ce que vous voulez."
++    }
++  },
+   "Shell": {
+diff --git a/apps/web/src/features/feedback/feedback-dialog.tsx b/apps/web/src/features/feedback/feedback-dialog.tsx
+new file mode 100644
+index 0000000..d949c3b
+--- /dev/null
++++ b/apps/web/src/features/feedback/feedback-dialog.tsx
+@@ -0,0 +1,107 @@
++"use client";
++
++import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_LENGTH, type FeedbackCategory } from "@lifeos/shared";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Label } from "@/components/ui/label";
++import { Textarea } from "@/components/ui/textarea";
++import { cn } from "@/lib/utils";
++import { useSendFeedback } from "./use-send-feedback";
++
++export function FeedbackDialog({
++  open,
++  onOpenChange,
++}: {
++  open: boolean;
++  onOpenChange: (open: boolean) => void;
++}) {
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      {open && <FeedbackForm onClose={() => onOpenChange(false)} />}
++    </Dialog>
++  );
++}
++
++function FeedbackForm({ onClose }: { onClose: () => void }) {
++  const t = useTranslations("Feedback");
++  const tt = useTranslations("Tools");
++  const send = useSendFeedback();
++  const [category, setCategory] = useState<FeedbackCategory>("idea");
++  const [message, setMessage] = useState("");
++  const tooShort = message.trim().length < 5;
++
++  return (
++    <DialogContent className="sm:max-w-md">
++      <form
++        className="grid gap-4"
++        onSubmit={(event) => {
++          event.preventDefault();
++          send.mutate(
++            // The screen it was sent from, so bugs are easier to reproduce.
++            { category, message, page: window.location.pathname },
++            {
++              onSuccess: () => {
++                toast.success(t("thanks"));
++                onClose();
++              },
++              onError: () => toast.error(t("error")),
++            },
++          );
++        }}
++      >
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">{t("title")}</DialogTitle>
++          <DialogDescription>{t("description")}</DialogDescription>
++        </DialogHeader>
++        <div role="radiogroup" aria-label={t("categoryLabel")} className="flex flex-wrap gap-2">
++          {FEEDBACK_CATEGORIES.map((value) => (
++            <button
++              key={value}
++              type="button"
++              role="radio"
++              aria-checked={category === value}
++              onClick={() => setCategory(value)}
++              className={cn(
++                "rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors",
++                category === value
++                  ? "border-primary bg-primary/10 text-primary"
++                  : "border-border text-muted-foreground hover:bg-muted",
++              )}
++            >
++              {t(`category.${value}`)}
++            </button>
++          ))}
++        </div>
++        <div className="grid gap-2">
++          <Label htmlFor="feedback-message">{t("messageLabel")}</Label>
++          <Textarea
++            id="feedback-message"
++            rows={5}
++            maxLength={FEEDBACK_MAX_LENGTH}
++            placeholder={t(`placeholder.${category}`)}
++            value={message}
++            onChange={(event) => setMessage(event.target.value)}
++          />
++        </div>
++        <DialogFooter>
++          <Button type="button" variant="outline" onClick={onClose}>
++            {tt("cancel")}
++          </Button>
++          <Button type="submit" disabled={tooShort || send.isPending}>
++            {t("send")}
++          </Button>
++        </DialogFooter>
++      </form>
++    </DialogContent>
++  );
++}
+diff --git a/apps/web/src/features/feedback/use-send-feedback.ts b/apps/web/src/features/feedback/use-send-feedback.ts
+new file mode 100644
+index 0000000..143348b
+--- /dev/null
++++ b/apps/web/src/features/feedback/use-send-feedback.ts
+@@ -0,0 +1,12 @@
++"use client";
++
++import { useMutation } from "@tanstack/react-query";
++import type { CreateFeedbackInput, FeedbackReceived } from "@lifeos/shared";
++import { api } from "@/lib/api";
++
++export function useSendFeedback() {
++  return useMutation({
++    mutationFn: (input: CreateFeedbackInput) =>
++      api<FeedbackReceived>("/feedback", { method: "POST", body: JSON.stringify(input) }),
++  });
++}
+diff --git a/apps/web/src/features/shell/user-menu.tsx b/apps/web/src/features/shell/user-menu.tsx
+index 37bd6f4..585a33f 100644
+--- a/apps/web/src/features/shell/user-menu.tsx
++++ b/apps/web/src/features/shell/user-menu.tsx
+@@ -2,4 +2,5 @@
+ 
+-import { LogOut, Settings } from "lucide-react";
++import { LogOut, MessageSquare, Settings } from "lucide-react";
+ import { useLocale, useTranslations, type Locale } from "next-intl";
++import { useState } from "react";
+ import { useTheme } from "next-themes";
+@@ -17,2 +18,3 @@ import {
+ import { useLogout, useMe } from "@/features/auth/use-auth";
++import { FeedbackDialog } from "@/features/feedback/feedback-dialog";
+ import { usePathname, useRouter } from "@/i18n/navigation";
+@@ -29,2 +31,4 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
+   const tAuth = useTranslations("Auth");
++  const tFeedback = useTranslations("Feedback");
++  const [feedbackOpen, setFeedbackOpen] = useState(false);
+   const { data: user } = useMe();
+@@ -117,2 +121,6 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
+           <DropdownMenuSeparator />
++          <DropdownMenuItem onSelect={() => setFeedbackOpen(true)}>
++            <MessageSquare aria-hidden />
++            {tFeedback("menu")}
++          </DropdownMenuItem>
+           <DropdownMenuItem
+@@ -126,2 +134,3 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
+       </DropdownMenu>
++      <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
+       {!collapsed && (
+diff --git a/docs/beta-feedback-log.md b/docs/beta-feedback-log.md
+new file mode 100644
+index 0000000..34805a8
+--- /dev/null
++++ b/docs/beta-feedback-log.md
+@@ -0,0 +1,9 @@
++# Beta feedback log
++
++One row per piece of feedback, newest at the top. Sources: in-app "Send feedback", messages, calls.
++
++Decisions: **Fix now**, **Backlog**, **Won't do** (with a reason), **Need info**.
++
++| Date       | Tester  | Source | Type | What they said                                              | Decision | Status       |
++| ---------- | ------- | ------ | ---- | ----------------------------------------------------------- | -------- | ------------ |
++| 2026-01-01 | example | app    | bug  | The budget page shows an empty list after adding a category | Fix now  | Done in #123 |
+diff --git a/docs/beta.md b/docs/beta.md
+new file mode 100644
+index 0000000..48ca88c
+--- /dev/null
++++ b/docs/beta.md
+@@ -0,0 +1,68 @@
++# Private beta (5-10 people)
++
++Goal: find out whether real people can sign up, understand Money, and come back, before anyone else sees LifeOS.
++
++## Success looks like (after 2 weeks)
++
++- At least 5 testers finished sign-up and added an account and a transaction without help.
++- At least 3 used it on 3 or more different days.
++- No open data-loss or wrong-balance bug.
++- Every piece of feedback is in the log ([beta-feedback-log.md](beta-feedback-log.md)) with a decision.
++
++## Who to invite
++
++5 to 10 people you can talk to. Mix on purpose: 2-3 who budget already, 2-3 who never did, at least one per language (English, French, Arabic), and both phone and desktop users. Do not invite family-only; you need at least a few honest critics.
++
++## Before you send the first invite
++
++- [ ] Production is deployed and `scripts/smoke.sh <web-url>` passes (docs/deployment.md).
++- [ ] The "Database backup" workflow ran green at least once (docs/backups.md).
++- [ ] Real SMTP works: register a fresh account and receive the code.
++- [ ] `NEXT_PUBLIC_CONTACT_EMAIL` is set and the privacy and terms pages show it.
++- [ ] Error tracking is on (`SENTRY_DSN`, `NEXT_PUBLIC_SENTRY_DSN`) and you get a test error.
++- [ ] You tried "Send feedback" from the user menu and saw the row in the database (below).
++
++## Invite message
++
++Short and personal beats a form. Send it one by one.
++
++> Hi <name>, I built a small app to track money (accounts, budgets, goals) and I'd love your honest opinion. It takes 10 minutes to try: <web-url>. It's an early version, so things will break. There's a "Send feedback" item in the menu at the bottom left: use it whenever something annoys or confuses you. Thanks, <you>
++
++> Salut <prénom>, j'ai créé une petite application pour suivre l'argent (comptes, budgets, objectifs) et j'aimerais ton avis sincère. Compte 10 minutes pour l'essayer : <url>. C'est une première version, des choses vont casser. Il y a « Envoyer un avis » dans le menu en bas à gauche : utilise-le dès que quelque chose t'agace ou te perd. Merci, <toi>
++
++## Two weeks
++
++| When   | What you do                                                                                                                      |
++| ------ | -------------------------------------------------------------------------------------------------------------------------------- |
++| Day 0  | Send the invite. Offer a 15-minute call, and watch them sign up if they accept (do not help unless they are stuck for a minute). |
++| Day 2  | Ask one question: "Did you get to add a transaction?" Fix blockers the same day.                                                 |
++| Day 7  | Check who came back. Message the ones who did not: "What stopped you?"                                                           |
++| Day 14 | 15-minute chat with 3-5 people (questions below). Decide what is next.                                                           |
++
++Questions for the chat: What did you expect to see first? What did you try to do that you could not? What would you miss if it disappeared? What would make you recommend it?
++
++## Reading the feedback
++
++Everything sent from the app lands in the `feedback` table. In the Neon SQL editor (or `psql` with the direct string):
++
++```sql
++select f."createdAt", u.email, f.category, f.page, f.message
++from feedback f join users u on u.id = f."userId"
++order by f."createdAt" desc;
++```
++
++Only you can read it. If a tester deletes their account, their feedback is deleted with it.
++
++## Triage (once a day, 10 minutes)
++
++1. Copy every new message into the log with a date and the tester.
++2. Decide: **Fix now** (blocks sign-up, loses data, wrong numbers), **Backlog** (idea, add to the tracker Backlog sheet), **Won't do** (say why), or **Need more info** (ask them).
++3. Reply to the tester when something they reported ships. This is what keeps them testing.
++
++## Ending the beta
++
++Decide with the success list above. If it passes: fix the "Fix now" items, then open sign-up. If not: write what you learned in the log and plan another round with the same people.
++
++## Be honest with testers
++
++Tell them it is an early version, that their data is real and protected (backups, privacy policy), and that they can export or delete everything from Settings.
+diff --git a/packages/shared/src/feedback.ts b/packages/shared/src/feedback.ts
+new file mode 100644
+index 0000000..eeedba5
+--- /dev/null
++++ b/packages/shared/src/feedback.ts
+@@ -0,0 +1,19 @@
++import { z } from "zod";
++
++export const FEEDBACK_CATEGORIES = ["bug", "idea", "praise", "other"] as const;
++export const feedbackCategorySchema = z.enum(FEEDBACK_CATEGORIES);
++export type FeedbackCategory = z.infer<typeof feedbackCategorySchema>;
++
++export const FEEDBACK_MAX_LENGTH = 2000;
++
++/** What the beta testers send from the in-app "Send feedback" form. */
++export const createFeedbackSchema = z.object({
++  category: feedbackCategorySchema,
++  message: z.string().trim().min(5).max(FEEDBACK_MAX_LENGTH),
++  /** The screen it was sent from, e.g. /en/money/budgets. Helps reproduce bugs. */
++  page: z.string().trim().max(200).optional(),
++});
++export type CreateFeedbackInput = z.input<typeof createFeedbackSchema>;
++
++export const feedbackReceivedSchema = z.object({ id: z.string() });
++export type FeedbackReceived = z.infer<typeof feedbackReceivedSchema>;
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index af6b4c0..82696bb 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -16 +16,2 @@ export * from "./backup";
+ export * from "./rates";
++export * from "./feedback";

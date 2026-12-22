@@ -1,7 +1,8 @@
 "use client";
 
-import { LogOut, Settings } from "lucide-react";
+import { LogOut, MessageSquare, Settings } from "lucide-react";
 import { useLocale, useTranslations, type Locale } from "next-intl";
+import { useState } from "react";
 import { useTheme } from "next-themes";
 import { NAMES } from "@/components/language-switcher";
 import {
@@ -15,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useLogout, useMe } from "@/features/auth/use-auth";
+import { FeedbackDialog } from "@/features/feedback/feedback-dialog";
 import { usePathname, useRouter } from "@/i18n/navigation";
 import { routing } from "@/i18n/routing";
 import { cn } from "@/lib/utils";
@@ -27,6 +29,8 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
   const tLang = useTranslations("Language");
   const tSettings = useTranslations("Settings");
   const tAuth = useTranslations("Auth");
+  const tFeedback = useTranslations("Feedback");
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const { data: user } = useMe();
   const logout = useLogout();
   const { theme, setTheme } = useTheme();
@@ -115,6 +119,10 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
             ))}
           </DropdownMenuRadioGroup>
           <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setFeedbackOpen(true)}>
+            <MessageSquare aria-hidden />
+            {tFeedback("menu")}
+          </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => logout.mutate()}
             className="text-destructive focus-visible:outline-destructive"
@@ -124,6 +132,7 @@ export function UserMenu({ collapsed = false }: { collapsed?: boolean }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
       {!collapsed && (
         <button
           type="button"
