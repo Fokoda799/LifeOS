@@ -3,8 +3,10 @@ import {
   Blocks,
   Coins,
   DatabaseBackup,
+  FolderKanban,
   Landmark,
   LayoutDashboard,
+  ListChecks,
   PiggyBank,
   Repeat,
   Settings,
@@ -29,6 +31,8 @@ export type NavKey =
   | "reports"
   | "rates"
   | "backup"
+  | "tasks"
+  | "projects"
   | "tools";
 
 export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
@@ -52,6 +56,10 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "reports", href: "/money/reports", icon: TrendingUp, enabled: true },
     { key: "rates", href: "/money/rates", icon: Coins, enabled: true },
     { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
+  ],
+  tasks: [
+    { key: "tasks", href: "/tasks", icon: ListChecks, enabled: true },
+    { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
   ],
 };
 

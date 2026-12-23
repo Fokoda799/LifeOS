@@ -1,0 +1,31 @@
+model TaskProject {
+  id         String    @id @default(cuid())
+  userId     String
+  name       String
+  color      String    @default("teal")
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  tasks      Task[]
+
+  @@index([userId, archivedAt])
+  @@map("task_projects")
+}
+
+model Task {
+  id          String       @id @default(cuid())
+  userId      String
+  projectId   String?
+  project     TaskProject? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title       String
+  notes       String?
+  dueDate     DateTime?    @db.Date
+  completedAt DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([userId, completedAt])
+  @@index([userId, projectId])
+  @@index([userId, dueDate])
+  @@map("tasks")
+}

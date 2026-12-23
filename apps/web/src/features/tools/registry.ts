@@ -9,6 +9,6 @@ export type Tool = { id: ToolId; icon: LucideIcon; status: ToolStatus };
 // add a preview in previews.tsx, and add it to the API (shared toolIds + Prisma ToolId).
 export const tools: readonly Tool[] = [
   { id: "money", icon: Wallet, status: "live" },
-  { id: "tasks", icon: ListChecks, status: "soon" },
+  { id: "tasks", icon: ListChecks, status: "live" },
   { id: "training", icon: Dumbbell, status: "soon" },
 ];
