@@ -5,7 +5,7 @@ export const toolIdSchema = z.enum(toolIds);
 export type ToolId = z.infer<typeof toolIdSchema>;
 
 /** Tools that exist today. A tool is added here when it ships. */
-export const availableToolIds: readonly ToolId[] = ["money"];
+export const availableToolIds: readonly ToolId[] = ["money", "tasks"];
 
 /** How long a tool's data is kept after the user asks to delete it. */
 export const TOOL_DATA_GRACE_DAYS = 30;

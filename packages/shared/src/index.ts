@@ -15,3 +15,4 @@ export * from "./reports";
 export * from "./backup";
 export * from "./rates";
 export * from "./feedback";
+export * from "./tasks";
