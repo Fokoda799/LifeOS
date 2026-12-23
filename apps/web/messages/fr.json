@@ -165,7 +165,9 @@
     "backup": "Sauvegarde",
     "rates": "Taux",
     "tasks": "Tâches",
-    "projects": "Projets"
+    "projects": "Projets",
+    "today": "Aujourd'hui",
+    "upcoming": "À venir"
   },
   "Feedback": {
     "menu": "Envoyer un avis",
@@ -327,6 +329,23 @@
       "deleteTitle": "Supprimer « {name} » ?",
       "deleteDescription": "Le projet et toutes ses tâches seront supprimés définitivement. Pour garder les tâches, archivez plutôt le projet.",
       "delete": "Supprimer"
+    },
+    "today": {
+      "description": "Ce qui demande votre attention maintenant : les tâches en retard d'abord, puis celles du jour.",
+      "allTasks": "Toutes les tâches",
+      "errorLoad": "Impossible de charger vos tâches.",
+      "overdueTitle": "En retard",
+      "todayTitle": "Aujourd'hui",
+      "emptyTitle": "Rien à faire aujourd'hui",
+      "emptyDescription": "Profitez du temps libre, ou ajoutez une tâche ci-dessus : elle sera prévue pour aujourd'hui."
+    },
+    "upcoming": {
+      "description": "Ce qui arrive, jour après jour.",
+      "allTasks": "Toutes les tâches",
+      "errorLoad": "Impossible de charger vos tâches.",
+      "tomorrow": "Demain · {date}",
+      "emptyTitle": "Rien à venir",
+      "emptyDescription": "Les tâches avec une échéance après aujourd'hui apparaissent ici. Celles que vous ajoutez ci-dessus sont prévues pour demain."
     }
   },
   "Settings": {

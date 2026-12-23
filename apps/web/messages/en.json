@@ -165,7 +165,9 @@
     "backup": "Backup",
     "rates": "Rates",
     "tasks": "Tasks",
-    "projects": "Projects"
+    "projects": "Projects",
+    "today": "Today",
+    "upcoming": "Upcoming"
   },
   "Feedback": {
     "menu": "Send feedback",
@@ -327,6 +329,23 @@
       "deleteTitle": "Delete \"{name}\"?",
       "deleteDescription": "The project and every task in it will be deleted for good. To keep the tasks, archive the project instead.",
       "delete": "Delete"
+    },
+    "today": {
+      "description": "What needs your attention now: late tasks first, then today's.",
+      "allTasks": "All tasks",
+      "errorLoad": "Couldn't load your tasks.",
+      "overdueTitle": "Overdue",
+      "todayTitle": "Today",
+      "emptyTitle": "Nothing due today",
+      "emptyDescription": "Enjoy the free time, or add a task above. It will be due today."
+    },
+    "upcoming": {
+      "description": "What's coming up, day by day.",
+      "allTasks": "All tasks",
+      "errorLoad": "Couldn't load your tasks.",
+      "tomorrow": "Tomorrow · {date}",
+      "emptyTitle": "Nothing coming up",
+      "emptyDescription": "Tasks with a due date after today show up here. Tasks you add above are due tomorrow."
     }
   },
   "Settings": {

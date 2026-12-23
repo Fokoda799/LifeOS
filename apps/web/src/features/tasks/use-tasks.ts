@@ -37,6 +37,14 @@ export function useTasks(scope: Scope) {
   });
 }
 
+/** Every open task of the user, whatever its project. The Today and Upcoming views split it by day. */
+export function useOpenTasks() {
+  return useQuery({
+    queryKey: [...tasksKey, "items", "open"] as const,
+    queryFn: () => api<TasksResponse>("/tasks/items?status=open"),
+  });
+}
+
 function useRefresh() {
   const qc = useQueryClient();
   // Task changes also move the project counters, so refresh everything under "tasks".

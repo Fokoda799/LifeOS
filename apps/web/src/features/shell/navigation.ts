@@ -2,6 +2,8 @@ import {
   ArrowLeftRight,
   Blocks,
   Coins,
+  CalendarCheck,
+  CalendarDays,
   DatabaseBackup,
   FolderKanban,
   Landmark,
@@ -31,6 +33,8 @@ export type NavKey =
   | "reports"
   | "rates"
   | "backup"
+  | "today"
+  | "upcoming"
   | "tasks"
   | "projects"
   | "tools";
@@ -58,6 +62,8 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
   ],
   tasks: [
+    { key: "today", href: "/tasks/today", icon: CalendarCheck, enabled: true },
+    { key: "upcoming", href: "/tasks/upcoming", icon: CalendarDays, enabled: true },
     { key: "tasks", href: "/tasks", icon: ListChecks, enabled: true },
     { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
   ],

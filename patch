@@ -1,2060 +1,283 @@
-diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
-index 50b777b..5b4ec45 100644
---- a/apps/api/src/app.module.ts
-+++ b/apps/api/src/app.module.ts
-@@ -8,6 +8,7 @@ import { HealthController } from './health.controller.js';
- import { UsersModule } from './users/users.module.js';
- import { AuthModule } from './auth/auth.module.js';
- import { MoneyModule } from './money/money.module.js';
-+import { TasksModule } from './tasks/tasks.module.js';
- import { ScheduleModule } from '@nestjs/schedule';
- import { ThrottleModule } from './common/throttle.module.js';
- import { CronModule } from './common/cron.js';
-@@ -24,6 +25,7 @@ import { FeedbackModule } from './feedback/feedback.module.js';
-       validate: validateEnv,
-     }),
-     MoneyModule,
-+    TasksModule,
-     PrismaModule,
-     // Off on a serverless host (INTERNAL_SCHEDULER=false): nothing keeps running there, so the
-     // jobs are started by GET /api/v1/cron/<job> instead. Read here, after ConfigModule has
-diff --git a/apps/api/src/tasks/projects.controller.ts b/apps/api/src/tasks/projects.controller.ts
+diff --git a/apps/api/src/tasks/task-days.spec.ts b/apps/api/src/tasks/task-days.spec.ts
 new file mode 100644
-index 0000000..9f7c423
+index 0000000..2fdd544
 --- /dev/null
-+++ b/apps/api/src/tasks/projects.controller.ts
-@@ -0,0 +1,78 @@
-+import {
-+  Body,
-+  Controller,
-+  Delete,
-+  Get,
-+  HttpCode,
-+  Param,
-+  Patch,
-+  Post,
-+} from '@nestjs/common';
-+import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
-+import {
-+  createProjectSchema,
-+  projectIdSchema,
-+  projectSchema,
-+  projectsResponseSchema,
-+  updateProjectSchema,
-+  type CreateProjectInput,
-+  type UpdateProjectInput,
-+} from '@lifeos/shared';
-+import { CurrentUser } from '../auth/current-user.decorator';
-+import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
-+import { ZodValidationPipe } from '../common/zod-validation.pipe';
-+import { RequireTool } from '../users/tools/tool-access';
-+import { ProjectsService } from './projects.service';
++++ b/apps/api/src/tasks/task-days.spec.ts
+@@ -0,0 +1,68 @@
++import { addDays, bucketTasks, localDay, type Task } from '@lifeos/shared';
++import { describe, expect, it } from 'vitest';
 +
-+const idPipe = new ZodValidationPipe(projectIdSchema);
-+
-+@ApiTags('tasks')
-+@ApiBearerAuth()
-+@ApiCookieAuth('access_token')
-+@RequireTool('tasks')
-+@Controller('tasks/projects')
-+export class ProjectsController {
-+  constructor(private readonly projects: ProjectsService) {}
-+
-+  /** Every project, archived ones included, so showing them needs no refetch. */
-+  @Get()
-+  @ZodResponse(200, projectsResponseSchema)
-+  @ApiErrors(401, 403)
-+  async list(@CurrentUser() user: { id: string }) {
-+    return { projects: await this.projects.list(user.id) };
-+  }
-+
-+  @Post()
-+  @ZodBody(createProjectSchema)
-+  @ZodResponse(201, projectSchema)
-+  @ApiErrors(400, 401, 403, 409)
-+  create(
-+    @CurrentUser() user: { id: string },
-+    @Body(new ZodValidationPipe(createProjectSchema)) body: CreateProjectInput,
-+  ) {
-+    return this.projects.create(user.id, body);
-+  }
-+
-+  @Patch(':id')
-+  @ZodBody(updateProjectSchema)
-+  @ZodResponse(200, projectSchema)
-+  @ApiErrors(400, 401, 403, 404)
-+  update(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(updateProjectSchema)) body: UpdateProjectInput,
-+  ) {
-+    return this.projects.update(user.id, id, body);
-+  }
-+
-+  /** Also deletes the tasks in the project. */
-+  @Delete(':id')
-+  @HttpCode(204)
-+  @ApiErrors(401, 403, 404)
-+  async remove(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+  ) {
-+    await this.projects.remove(user.id, id);
-+  }
-+}
-diff --git a/apps/api/src/tasks/projects.service.spec.ts b/apps/api/src/tasks/projects.service.spec.ts
-new file mode 100644
-index 0000000..985156d
---- /dev/null
-+++ b/apps/api/src/tasks/projects.service.spec.ts
-@@ -0,0 +1,122 @@
-+import { ConflictException, NotFoundException } from '@nestjs/common';
-+import { MAX_PROJECTS_PER_USER } from '@lifeos/shared';
-+import { describe, expect, it, vi } from 'vitest';
-+import { ProjectsService } from './projects.service';
-+import { TasksDataPurger } from './tasks-data-purger';
-+
-+const created = new Date('2026-12-01T00:00:00.000Z');
-+const project = (over: Record<string, unknown> = {}) => ({
-+  id: 'p1',
-+  name: 'Home',
-+  color: 'teal',
-+  archivedAt: null,
-+  createdAt: created,
-+  ...over,
-+});
-+
-+function setup() {
-+  const prisma = {
-+    taskProject: {
-+      findMany: vi
-+        .fn()
-+        .mockResolvedValue([project(), project({ id: 'p2', name: 'Work' })]),
-+      findFirst: vi.fn().mockResolvedValue(project()),
-+      count: vi.fn().mockResolvedValue(0),
-+      create: vi
-+        .fn()
-+        .mockImplementation(({ data }) => Promise.resolve(project(data))),
-+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    task: {
-+      groupBy: vi
-+        .fn()
-+        .mockResolvedValue([{ projectId: 'p1', _count: { _all: 3 } }]),
-+    },
-+  };
-+  return { prisma, service: new ProjectsService(prisma as never) };
-+}
-+
-+describe('ProjectsService', () => {
-+  it('lists the user’s projects with their open task counts', async () => {
-+    const { prisma, service } = setup();
-+    const out = await service.list('u1');
-+    expect(out.map((p) => [p.id, p.openTasks])).toEqual([
-+      ['p1', 3],
-+      ['p2', 0],
-+    ]);
-+    expect(prisma.taskProject.findMany.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+    });
-+    expect(prisma.task.groupBy.mock.calls[0][0].where).toMatchObject({
-+      userId: 'u1',
-+      completedAt: null,
-+    });
-+  });
-+
-+  it('creates with the default color and enforces the limit', async () => {
-+    const { prisma, service } = setup();
-+    const out = await service.create('u1', { name: 'Trip' });
-+    expect(out.color).toBe('teal');
-+    prisma.taskProject.count.mockResolvedValue(MAX_PROJECTS_PER_USER);
-+    await expect(service.create('u1', { name: 'More' })).rejects.toBeInstanceOf(
-+      ConflictException,
-+    );
-+  });
-+
-+  it('archives and restores through the archived flag', async () => {
-+    const { prisma, service } = setup();
-+    await service.update('u1', 'p1', { archived: true });
-+    expect(
-+      prisma.taskProject.updateMany.mock.calls[0][0].data.archivedAt,
-+    ).toBeInstanceOf(Date);
-+    await service.update('u1', 'p1', { archived: false });
-+    expect(
-+      prisma.taskProject.updateMany.mock.calls[1][0].data.archivedAt,
-+    ).toBeNull();
-+  });
-+
-+  it('404s when the project is not theirs, for update and delete', async () => {
-+    const { prisma, service } = setup();
-+    prisma.taskProject.findFirst.mockResolvedValue(null);
-+    await expect(
-+      service.update('u1', 'x', { name: 'n' }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+    await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
-+      NotFoundException,
-+    );
-+    expect(prisma.taskProject.deleteMany).not.toHaveBeenCalled();
-+  });
-+});
-+
-+describe('TasksDataPurger', () => {
-+  it('registers itself, erases tasks before projects and exports both', async () => {
-+    const order: string[] = [];
-+    const registry = { register: vi.fn() };
-+    const projects = {
-+      removeAllForUser: vi
-+        .fn()
-+        .mockImplementation(async () => void order.push('projects')),
-+    };
-+    const tasks = {
-+      removeAllForUser: vi
-+        .fn()
-+        .mockImplementation(async () => void order.push('tasks')),
-+      exportAll: vi.fn().mockResolvedValue({ projects: [], tasks: [] }),
-+    };
-+    const purger = new TasksDataPurger(
-+      registry as never,
-+      projects as never,
-+      tasks as never,
-+    );
-+    purger.onModuleInit();
-+    expect(registry.register).toHaveBeenCalledWith(purger);
-+    expect(purger.toolId).toBe('tasks');
-+    await purger.purge('u1');
-+    expect(order).toEqual(['tasks', 'projects']);
-+    await expect(purger.export('u1')).resolves.toEqual({
-+      projects: [],
-+      tasks: [],
-+    });
-+  });
-+});
-diff --git a/apps/api/src/tasks/projects.service.ts b/apps/api/src/tasks/projects.service.ts
-new file mode 100644
-index 0000000..022271a
---- /dev/null
-+++ b/apps/api/src/tasks/projects.service.ts
-@@ -0,0 +1,92 @@
-+import {
-+  ConflictException,
-+  Injectable,
-+  NotFoundException,
-+} from '@nestjs/common';
-+import {
-+  MAX_PROJECTS_PER_USER,
-+  type CreateProjectInput,
-+  type Project,
-+  type UpdateProjectInput,
-+} from '@lifeos/shared';
-+import { PrismaService } from '../prisma/prisma.service';
-+import { toProjectDto } from './tasks.mapper';
-+
-+@Injectable()
-+export class ProjectsService {
-+  constructor(private readonly prisma: PrismaService) {}
-+
-+  async list(userId: string): Promise<Project[]> {
-+    const [rows, open] = await Promise.all([
-+      this.prisma.taskProject.findMany({
-+        where: { userId },
-+        orderBy: { createdAt: 'asc' },
-+      }),
-+      this.prisma.task.groupBy({
-+        by: ['projectId'],
-+        where: { userId, completedAt: null, projectId: { not: null } },
-+        _count: { _all: true },
-+      }),
-+    ]);
-+    const counts = new Map<string | null, number>(
-+      open.map((g: { projectId: string | null; _count: { _all: number } }) => [
-+        g.projectId,
-+        g._count._all,
-+      ]),
-+    );
-+    return rows.map((r: Parameters<typeof toProjectDto>[0]) =>
-+      toProjectDto(r, counts.get(r.id) ?? 0),
-+    );
-+  }
-+
-+  async create(userId: string, input: CreateProjectInput): Promise<Project> {
-+    const count = await this.prisma.taskProject.count({ where: { userId } });
-+    if (count >= MAX_PROJECTS_PER_USER) {
-+      throw new ConflictException(
-+        `You can have up to ${MAX_PROJECTS_PER_USER} projects.`,
-+      );
-+    }
-+    const row = await this.prisma.taskProject.create({
-+      data: { userId, name: input.name, color: input.color ?? 'teal' },
-+    });
-+    return toProjectDto(row);
-+  }
-+
-+  async update(
-+    userId: string,
-+    id: string,
-+    input: UpdateProjectInput,
-+  ): Promise<Project> {
-+    await this.getOwned(userId, id);
-+    const { archived, ...rest } = input;
-+    await this.prisma.taskProject.updateMany({
-+      where: { id, userId },
-+      data: {
-+        ...rest,
-+        ...(archived !== undefined && {
-+          archivedAt: archived ? new Date() : null,
-+        }),
-+      },
-+    });
-+    const projects = await this.list(userId);
-+    return projects.find((p) => p.id === id) as Project;
-+  }
-+
-+  /** Deletes the project and every task in it (the foreign key cascades). */
-+  async remove(userId: string, id: string): Promise<void> {
-+    await this.getOwned(userId, id);
-+    await this.prisma.taskProject.deleteMany({ where: { id, userId } });
-+  }
-+
-+  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.taskProject.deleteMany({ where: { userId } });
-+  }
-+
-+  private async getOwned(userId: string, id: string) {
-+    const row = await this.prisma.taskProject.findFirst({
-+      where: { id, userId },
-+    });
-+    if (!row) throw new NotFoundException('Project not found');
-+    return row;
-+  }
-+}
-diff --git a/apps/api/src/tasks/tasks-data-purger.ts b/apps/api/src/tasks/tasks-data-purger.ts
-new file mode 100644
-index 0000000..700c9d9
---- /dev/null
-+++ b/apps/api/src/tasks/tasks-data-purger.ts
-@@ -0,0 +1,32 @@
-+import { Injectable, OnModuleInit } from '@nestjs/common';
-+import {
-+  ToolDataRegistry,
-+  type ToolDataPurger,
-+} from '../users/tools/tool-data';
-+import { ProjectsService } from './projects.service';
-+import { TasksService } from './tasks.service';
-+
-+@Injectable()
-+export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
-+  readonly toolId = 'tasks' as const;
-+
-+  constructor(
-+    private readonly registry: ToolDataRegistry,
-+    private readonly projects: ProjectsService,
-+    private readonly tasks: TasksService,
-+  ) {}
-+
-+  onModuleInit() {
-+    this.registry.register(this);
-+  }
-+
-+  export(userId: string) {
-+    return this.tasks.exportAll(userId);
-+  }
-+
-+  /** Tasks first, then projects. New Tasks tables go here (children first). */
-+  async purge(userId: string) {
-+    await this.tasks.removeAllForUser(userId);
-+    await this.projects.removeAllForUser(userId);
-+  }
-+}
-diff --git a/apps/api/src/tasks/tasks.controller.ts b/apps/api/src/tasks/tasks.controller.ts
-new file mode 100644
-index 0000000..22ac27c
---- /dev/null
-+++ b/apps/api/src/tasks/tasks.controller.ts
-@@ -0,0 +1,89 @@
-+import {
-+  Body,
-+  Controller,
-+  Delete,
-+  Get,
-+  HttpCode,
-+  Param,
-+  Patch,
-+  Post,
-+  Query,
-+} from '@nestjs/common';
-+import {
-+  ApiBearerAuth,
-+  ApiCookieAuth,
-+  ApiQuery,
-+  ApiTags,
-+} from '@nestjs/swagger';
-+import {
-+  createTaskSchema,
-+  listTasksQuerySchema,
-+  taskIdSchema,
-+  taskSchema,
-+  tasksResponseSchema,
-+  updateTaskSchema,
-+  type CreateTaskInput,
-+  type ListTasksQuery,
-+  type UpdateTaskInput,
-+} from '@lifeos/shared';
-+import { CurrentUser } from '../auth/current-user.decorator';
-+import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
-+import { ZodValidationPipe } from '../common/zod-validation.pipe';
-+import { RequireTool } from '../users/tools/tool-access';
-+import { TasksService } from './tasks.service';
-+
-+const idPipe = new ZodValidationPipe(taskIdSchema);
-+
-+@ApiTags('tasks')
-+@ApiBearerAuth()
-+@ApiCookieAuth('access_token')
-+@RequireTool('tasks')
-+@Controller('tasks/items')
-+export class TasksController {
-+  constructor(private readonly tasks: TasksService) {}
-+
-+  @Get()
-+  @ApiQuery({ name: 'projectId', required: false })
-+  @ApiQuery({ name: 'status', required: false, enum: ['open', 'done', 'all'] })
-+  @ZodResponse(200, tasksResponseSchema)
-+  @ApiErrors(400, 401, 403)
-+  list(
-+    @CurrentUser() user: { id: string },
-+    @Query(new ZodValidationPipe(listTasksQuerySchema)) query: ListTasksQuery,
-+  ) {
-+    return this.tasks.list(user.id, query);
-+  }
-+
-+  @Post()
-+  @ZodBody(createTaskSchema)
-+  @ZodResponse(201, taskSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
-+  create(
-+    @CurrentUser() user: { id: string },
-+    @Body(new ZodValidationPipe(createTaskSchema)) body: CreateTaskInput,
-+  ) {
-+    return this.tasks.create(user.id, body);
-+  }
-+
-+  @Patch(':id')
-+  @ZodBody(updateTaskSchema)
-+  @ZodResponse(200, taskSchema)
-+  @ApiErrors(400, 401, 403, 404)
-+  update(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(updateTaskSchema)) body: UpdateTaskInput,
-+  ) {
-+    return this.tasks.update(user.id, id, body);
-+  }
-+
-+  @Delete(':id')
-+  @HttpCode(204)
-+  @ApiErrors(401, 403, 404)
-+  async remove(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+  ) {
-+    await this.tasks.remove(user.id, id);
-+  }
-+}
-diff --git a/apps/api/src/tasks/tasks.mapper.ts b/apps/api/src/tasks/tasks.mapper.ts
-new file mode 100644
-index 0000000..2b6f688
---- /dev/null
-+++ b/apps/api/src/tasks/tasks.mapper.ts
-@@ -0,0 +1,46 @@
-+import type { CategoryColor, Project, Task } from '@lifeos/shared';
-+
-+type ProjectRow = {
-+  id: string;
-+  name: string;
-+  color: string;
-+  archivedAt: Date | null;
-+  createdAt: Date;
-+};
-+
-+type TaskRow = {
-+  id: string;
-+  projectId: string | null;
-+  title: string;
-+  notes: string | null;
-+  dueDate: Date | null;
-+  completedAt: Date | null;
-+  createdAt: Date;
-+};
-+
-+/** A calendar day ("2026-12-24") stored as UTC midnight. */
-+export const toDbDay = (day: string) => new Date(`${day}T00:00:00.000Z`);
-+const fromDbDay = (date: Date) => date.toISOString().slice(0, 10);
-+
-+export function toProjectDto(row: ProjectRow, openTasks = 0): Project {
-+  return {
-+    id: row.id,
-+    name: row.name,
-+    color: row.color as CategoryColor,
-+    openTasks,
-+    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
-+    createdAt: row.createdAt.toISOString(),
-+  };
-+}
-+
-+export function toTaskDto(row: TaskRow): Task {
-+  return {
-+    id: row.id,
-+    projectId: row.projectId,
-+    title: row.title,
-+    notes: row.notes,
-+    dueDate: row.dueDate ? fromDbDay(row.dueDate) : null,
-+    completedAt: row.completedAt ? row.completedAt.toISOString() : null,
-+    createdAt: row.createdAt.toISOString(),
-+  };
-+}
-diff --git a/apps/api/src/tasks/tasks.module.ts b/apps/api/src/tasks/tasks.module.ts
-new file mode 100644
-index 0000000..2e2f034
---- /dev/null
-+++ b/apps/api/src/tasks/tasks.module.ts
-@@ -0,0 +1,14 @@
-+import { Module } from '@nestjs/common';
-+import { UsersModule } from '../users/users.module';
-+import { ProjectsController } from './projects.controller';
-+import { ProjectsService } from './projects.service';
-+import { TasksController } from './tasks.controller';
-+import { TasksDataPurger } from './tasks-data-purger';
-+import { TasksService } from './tasks.service';
-+
-+@Module({
-+  imports: [UsersModule],
-+  controllers: [ProjectsController, TasksController],
-+  providers: [ProjectsService, TasksService, TasksDataPurger],
-+})
-+export class TasksModule {}
-diff --git a/apps/api/src/tasks/tasks.service.spec.ts b/apps/api/src/tasks/tasks.service.spec.ts
-new file mode 100644
-index 0000000..242be33
---- /dev/null
-+++ b/apps/api/src/tasks/tasks.service.spec.ts
-@@ -0,0 +1,163 @@
-+import { ConflictException, NotFoundException } from '@nestjs/common';
-+import { MAX_TASKS_PER_USER, TASKS_LIST_LIMIT } from '@lifeos/shared';
-+import { describe, expect, it, vi } from 'vitest';
-+import { TasksService } from './tasks.service';
-+
-+const now = new Date('2026-12-23T10:00:00.000Z');
-+const row = (over: Record<string, unknown> = {}) => ({
-+  id: 't1',
++const task = (id: string, dueDate: string | null, done = false): Task => ({
++  id,
 +  projectId: null,
-+  title: 'Buy milk',
++  title: id,
 +  notes: null,
-+  dueDate: null,
-+  completedAt: null,
-+  createdAt: now,
-+  ...over,
++  dueDate,
++  completedAt: done ? '2026-12-01T00:00:00.000Z' : null,
++  createdAt: '2026-12-01T00:00:00.000Z',
 +});
 +
-+function setup() {
-+  const prisma = {
-+    task: {
-+      findMany: vi.fn().mockResolvedValue([]),
-+      findFirst: vi.fn().mockResolvedValue(row()),
-+      count: vi.fn().mockResolvedValue(0),
-+      create: vi
-+        .fn()
-+        .mockImplementation(({ data }) => Promise.resolve(row(data))),
-+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    taskProject: {
-+      findFirst: vi.fn().mockResolvedValue({ id: 'p1' }),
-+      findMany: vi.fn().mockResolvedValue([]),
-+    },
-+  };
-+  return { prisma, service: new TasksService(prisma as never) };
-+}
-+
-+describe('TasksService.list', () => {
-+  it('only reads the signed-in user, open tasks by default', async () => {
-+    const { prisma, service } = setup();
-+    await service.list('u1', { status: 'open' });
-+    expect(prisma.task.findMany.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+      completedAt: null,
-+    });
-+  });
-+
-+  it('filters the inbox, one project and done tasks', async () => {
-+    const { prisma, service } = setup();
-+    await service.list('u1', { status: 'done', projectId: 'inbox' });
-+    expect(prisma.task.findMany.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+      projectId: null,
-+      completedAt: { not: null },
-+    });
-+    await service.list('u1', { status: 'all', projectId: 'p1' });
-+    expect(prisma.task.findMany.mock.calls[1][0].where).toEqual({
-+      userId: 'u1',
-+      projectId: 'p1',
-+    });
-+  });
-+
-+  it('says when the list was cut', async () => {
-+    const { prisma, service } = setup();
-+    prisma.task.findMany.mockResolvedValue(
-+      Array.from({ length: TASKS_LIST_LIMIT + 1 }, (_, i) =>
-+        row({ id: `t${i}` }),
-+      ),
-+    );
-+    const out = await service.list('u1', { status: 'open' });
-+    expect(out.tasks).toHaveLength(TASKS_LIST_LIMIT);
-+    expect(out.truncated).toBe(true);
++describe('localDay', () => {
++  it('uses the local calendar day, zero padded', () => {
++    expect(localDay(new Date(2026, 0, 5, 23, 59))).toBe('2026-01-05');
++    expect(localDay(new Date(2026, 11, 31, 0, 1))).toBe('2026-12-31');
 +  });
 +});
 +
-+describe('TasksService.create', () => {
-+  it('stores a day-only due date and maps it back', async () => {
-+    const { prisma, service } = setup();
-+    const out = await service.create('u1', {
-+      title: 'Pay rent',
-+      dueDate: '2026-12-31',
-+    });
-+    expect(prisma.task.create.mock.calls[0][0].data.dueDate).toEqual(
-+      new Date('2026-12-31T00:00:00.000Z'),
-+    );
-+    expect(out.dueDate).toBe('2026-12-31');
-+    expect(out.projectId).toBeNull();
-+  });
-+
-+  it("refuses a project that isn't the user's", async () => {
-+    const { prisma, service } = setup();
-+    prisma.taskProject.findFirst.mockResolvedValue(null);
-+    await expect(
-+      service.create('u1', { title: 'x', projectId: 'someone-elses' }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+    expect(prisma.taskProject.findFirst.mock.calls[0][0].where).toEqual({
-+      id: 'someone-elses',
-+      userId: 'u1',
-+    });
-+    expect(prisma.task.create).not.toHaveBeenCalled();
-+  });
-+
-+  it('stops at the per-user limit', async () => {
-+    const { prisma, service } = setup();
-+    prisma.task.count.mockResolvedValue(MAX_TASKS_PER_USER);
-+    await expect(
-+      service.create('u1', { title: 'one more' }),
-+    ).rejects.toBeInstanceOf(ConflictException);
++describe('addDays', () => {
++  it('crosses month and year ends and leap days', () => {
++    expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
++    expect(addDays('2028-02-28', 1)).toBe('2028-02-29');
++    expect(addDays('2026-03-01', -1)).toBe('2026-02-28');
++    expect(addDays('2026-12-23', 0)).toBe('2026-12-23');
 +  });
 +});
 +
-+describe('TasksService.update', () => {
-+  it('completes and reopens a task', async () => {
-+    const { prisma, service } = setup();
-+    await service.update('u1', 't1', { completed: true });
-+    expect(prisma.task.updateMany.mock.calls[0][0].where).toEqual({
-+      id: 't1',
-+      userId: 'u1',
-+    });
-+    expect(
-+      prisma.task.updateMany.mock.calls[0][0].data.completedAt,
-+    ).toBeInstanceOf(Date);
-+    await service.update('u1', 't1', { completed: false });
-+    expect(prisma.task.updateMany.mock.calls[1][0].data.completedAt).toBeNull();
++describe('bucketTasks', () => {
++  const today = '2026-12-23';
++  const all = [
++    task('late-new', '2026-12-22'),
++    task('late-old', '2026-12-01'),
++    task('now', today),
++    task('later-b', '2026-12-30'),
++    task('later-a', '2026-12-24'),
++    task('later-a2', '2026-12-24'),
++    task('someday', null),
++    task('finished', '2026-12-10', true),
++  ];
++
++  it('splits open tasks by their due date', () => {
++    const b = bucketTasks(all, today);
++    expect(b.overdue.map((t) => t.id)).toEqual(['late-old', 'late-new']);
++    expect(b.today.map((t) => t.id)).toEqual(['now']);
++    expect(b.undated.map((t) => t.id)).toEqual(['someday']);
 +  });
 +
-+  it('keeps the original completion time when marked done twice', async () => {
-+    const { prisma, service } = setup();
-+    const before = new Date('2026-12-20T08:00:00.000Z');
-+    prisma.task.findFirst.mockResolvedValue(row({ completedAt: before }));
-+    await service.update('u1', 't1', { completed: true });
-+    expect(prisma.task.updateMany.mock.calls[0][0].data.completedAt).toBe(
-+      before,
-+    );
-+  });
-+
-+  it('clears notes and due date with null or an empty string', async () => {
-+    const { prisma, service } = setup();
-+    await service.update('u1', 't1', { notes: '', dueDate: null });
-+    const data = prisma.task.updateMany.mock.calls[0][0].data;
-+    expect(data.notes).toBeNull();
-+    expect(data.dueDate).toBeNull();
-+  });
-+
-+  it('404s for a task that is not theirs', async () => {
-+    const { prisma, service } = setup();
-+    prisma.task.findFirst.mockResolvedValue(null);
-+    await expect(
-+      service.update('u1', 'nope', { title: 'x' }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+    expect(prisma.task.updateMany).not.toHaveBeenCalled();
-+  });
-+});
-+
-+describe('TasksService.remove', () => {
-+  it('deletes only the user’s own task', async () => {
-+    const { prisma, service } = setup();
-+    await service.remove('u1', 't1');
-+    expect(prisma.task.deleteMany).toHaveBeenCalledWith({
-+      where: { id: 't1', userId: 'u1' },
-+    });
-+  });
-+});
-diff --git a/apps/api/src/tasks/tasks.service.ts b/apps/api/src/tasks/tasks.service.ts
-new file mode 100644
-index 0000000..b99bbc2
---- /dev/null
-+++ b/apps/api/src/tasks/tasks.service.ts
-@@ -0,0 +1,144 @@
-+import {
-+  ConflictException,
-+  Injectable,
-+  NotFoundException,
-+} from '@nestjs/common';
-+import {
-+  MAX_TASKS_PER_USER,
-+  TASKS_LIST_LIMIT,
-+  type CreateTaskInput,
-+  type ListTasksQuery,
-+  type Task,
-+  type TasksResponse,
-+  type UpdateTaskInput,
-+} from '@lifeos/shared';
-+import { PrismaService } from '../prisma/prisma.service';
-+import { toDbDay, toProjectDto, toTaskDto } from './tasks.mapper';
-+
-+@Injectable()
-+export class TasksService {
-+  constructor(private readonly prisma: PrismaService) {}
-+
-+  async list(userId: string, query: ListTasksQuery): Promise<TasksResponse> {
-+    const rows = await this.prisma.task.findMany({
-+      where: {
-+        userId,
-+        ...(query.projectId === 'inbox'
-+          ? { projectId: null }
-+          : query.projectId
-+            ? { projectId: query.projectId }
-+            : {}),
-+        ...(query.status === 'open' && { completedAt: null }),
-+        ...(query.status === 'done' && { completedAt: { not: null } }),
-+      },
-+      orderBy:
-+        query.status === 'done'
-+          ? [{ completedAt: 'desc' }]
-+          : [
-+              { completedAt: { sort: 'asc', nulls: 'first' } },
-+              { dueDate: { sort: 'asc', nulls: 'last' } },
-+              { createdAt: 'desc' },
-+            ],
-+      // One extra row tells us whether the list was cut.
-+      take: TASKS_LIST_LIMIT + 1,
-+    });
-+    const truncated = rows.length > TASKS_LIST_LIMIT;
-+    return {
-+      tasks: rows.slice(0, TASKS_LIST_LIMIT).map(toTaskDto),
-+      truncated,
-+    };
-+  }
-+
-+  async create(userId: string, input: CreateTaskInput): Promise<Task> {
-+    const count = await this.prisma.task.count({ where: { userId } });
-+    if (count >= MAX_TASKS_PER_USER) {
-+      throw new ConflictException(
-+        `You can have up to ${MAX_TASKS_PER_USER} tasks.`,
-+      );
-+    }
-+    if (input.projectId) await this.assertProject(userId, input.projectId);
-+    const row = await this.prisma.task.create({
-+      data: {
-+        userId,
-+        title: input.title,
-+        notes: input.notes || null,
-+        projectId: input.projectId ?? null,
-+        dueDate: input.dueDate ? toDbDay(input.dueDate) : null,
-+      },
-+    });
-+    return toTaskDto(row);
-+  }
-+
-+  async update(
-+    userId: string,
-+    id: string,
-+    input: UpdateTaskInput,
-+  ): Promise<Task> {
-+    const existing = await this.getOwned(userId, id);
-+    if (input.projectId) await this.assertProject(userId, input.projectId);
-+    const { completed, notes, dueDate, ...rest } = input;
-+    await this.prisma.task.updateMany({
-+      where: { id, userId },
-+      data: {
-+        ...rest,
-+        ...(notes !== undefined && { notes: notes || null }),
-+        ...(dueDate !== undefined && {
-+          dueDate: dueDate ? toDbDay(dueDate) : null,
-+        }),
-+        // Completing a done task again keeps its original time.
-+        ...(completed !== undefined && {
-+          completedAt: completed ? (existing.completedAt ?? new Date()) : null,
-+        }),
-+      },
-+    });
-+    return toTaskDto(await this.getOwned(userId, id));
-+  }
-+
-+  async remove(userId: string, id: string): Promise<void> {
-+    await this.getOwned(userId, id);
-+    await this.prisma.task.deleteMany({ where: { id, userId } });
-+  }
-+
-+  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.task.deleteMany({ where: { userId } });
-+  }
-+
-+  /** Everything the user stored, for "download my data". */
-+  async exportAll(userId: string) {
-+    const [projects, tasks] = await Promise.all([
-+      this.prisma.taskProject.findMany({
-+        where: { userId },
-+        orderBy: { createdAt: 'asc' },
-+      }),
-+      this.prisma.task.findMany({
-+        where: { userId },
-+        orderBy: { createdAt: 'asc' },
-+      }),
++  it('groups upcoming tasks by day, earliest first, keeping list order inside a day', () => {
++    const b = bucketTasks(all, today);
++    expect(b.upcoming.map((g) => [g.day, g.tasks.map((t) => t.id)])).toEqual([
++      ['2026-12-24', ['later-a', 'later-a2']],
++      ['2026-12-30', ['later-b']],
 +    ]);
-+    return {
-+      projects: projects.map((p: Parameters<typeof toProjectDto>[0]) => ({
-+        id: p.id,
-+        name: p.name,
-+        color: p.color,
-+        archivedAt: p.archivedAt?.toISOString() ?? null,
-+        createdAt: p.createdAt.toISOString(),
-+      })),
-+      tasks: tasks.map(toTaskDto),
-+    };
-+  }
++  });
 +
-+  private async getOwned(userId: string, id: string) {
-+    const row = await this.prisma.task.findFirst({ where: { id, userId } });
-+    if (!row) throw new NotFoundException('Task not found');
-+    return row;
-+  }
-+
-+  /** A task may only be filed in one of the user's own projects. */
-+  private async assertProject(userId: string, projectId: string) {
-+    const found = await this.prisma.taskProject.findFirst({
-+      where: { id: projectId, userId },
-+      select: { id: true },
-+    });
-+    if (!found) throw new NotFoundException('Project not found');
-+  }
-+}
++  it('ignores done tasks everywhere', () => {
++    const b = bucketTasks(all, today);
++    const ids = [
++      ...b.overdue,
++      ...b.today,
++      ...b.undated,
++      ...b.upcoming.flatMap((g) => g.tasks),
++    ].map((t) => t.id);
++    expect(ids).not.toContain('finished');
++  });
++});
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index 7a008bb..d62ea76 100644
+index d62ea76..89c3681 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -163,7 +163,9 @@
-     "tools": "الأدوات",
-     "recurring": "المتكررة",
+@@ -165,7 +165,9 @@
      "backup": "نسخة احتياطية",
--    "rates": "الأسعار"
-+    "rates": "الأسعار",
-+    "tasks": "المهام",
-+    "projects": "المشاريع"
+     "rates": "الأسعار",
+     "tasks": "المهام",
+-    "projects": "المشاريع"
++    "projects": "المشاريع",
++    "today": "اليوم",
++    "upcoming": "القادمة"
    },
    "Feedback": {
      "menu": "إرسال ملاحظات",
-@@ -253,6 +255,80 @@
-     "contact": "لديك سؤال أو طلب بخصوص بياناتك؟ راسلنا على",
-     "contactMissing": "لديك سؤال أو طلب بخصوص بياناتك؟ تواصل مع الشخص الذي يدير موقع LifeOS هذا."
+@@ -327,6 +329,23 @@
+       "deleteTitle": "حذف «{name}»؟",
+       "deleteDescription": "سيُحذف المشروع وكل مهامه نهائيًا. للاحتفاظ بالمهام، أرشف المشروع بدلًا من ذلك.",
+       "delete": "حذف"
++    },
++    "today": {
++      "description": "ما يحتاج انتباهك الآن: المهام المتأخرة أولًا ثم مهام اليوم.",
++      "allTasks": "كل المهام",
++      "errorLoad": "تعذّر تحميل مهامك.",
++      "overdueTitle": "متأخرة",
++      "todayTitle": "اليوم",
++      "emptyTitle": "لا شيء مستحق اليوم",
++      "emptyDescription": "استمتع بوقت فراغك، أو أضف مهمة بالأعلى وستُستحق اليوم."
++    },
++    "upcoming": {
++      "description": "ما هو قادم، يومًا بيوم.",
++      "allTasks": "كل المهام",
++      "errorLoad": "تعذّر تحميل مهامك.",
++      "tomorrow": "غدًا · {date}",
++      "emptyTitle": "لا شيء قادم",
++      "emptyDescription": "المهام التي موعدها بعد اليوم تظهر هنا. والمهام التي تضيفها بالأعلى تُستحق غدًا."
+     }
    },
-+  "Tasks": {
-+    "description": "كل ما عليك فعله في مكان واحد. اكتب مهمة واضغط Enter.",
-+    "manageProjects": "المشاريع",
-+    "quickAddLabel": "مهمة جديدة",
-+    "quickAddPlaceholder": "أضف مهمة…",
-+    "add": "إضافة",
-+    "filterLabel": "عرض مهام",
-+    "filterAll": "الكل",
-+    "inbox": "صندوق الوارد",
-+    "errorLoad": "تعذّر تحميل مهامك.",
-+    "emptyTitle": "لا شيء لفعله بعد",
-+    "emptyDescription": "أضف أول مهمة بالأعلى. المهام بلا مشروع تذهب إلى صندوق الوارد.",
-+    "allDone": "أنجزت كل شيء هنا. أحسنت!",
-+    "completed": "المنجزة ({count})",
-+    "truncated": "تُعرض أول 500 مهمة فقط. احذف بعضها أو أنجزها لرؤية الباقي.",
-+    "errorLimit": "يمكنك امتلاك حتى {max} مهمة.",
-+    "errorSave": "تعذّر حفظ المهمة. حاول مرة أخرى.",
-+    "errorDelete": "تعذّر حذف المهمة. حاول مرة أخرى.",
-+    "toastSaved": "تم حفظ المهمة.",
-+    "toastDeleted": "تم حذف المهمة.",
-+    "editTitle": "تعديل المهمة",
-+    "editDescription": "غيّر تفاصيل هذه المهمة.",
-+    "titleLabel": "العنوان",
-+    "notesLabel": "ملاحظات",
-+    "notesPlaceholder": "أي شيء يستحق التذكر (اختياري)",
-+    "projectLabel": "المشروع",
-+    "dueLabel": "تاريخ الاستحقاق",
-+    "clearDue": "مسح",
-+    "cancel": "إلغاء",
-+    "save": "حفظ",
-+    "saving": "جارٍ الحفظ…",
-+    "deleteTitle": "حذف هذه المهمة؟",
-+    "deleteDescription": "سيتم حذف «{title}» نهائيًا.",
-+    "delete": "حذف",
-+    "markDone": "تعليم «{title}» كمنجزة",
-+    "markOpen": "تعليم «{title}» كغير منجزة",
-+    "due": "الاستحقاق: {date}",
-+    "overdue": "متأخرة · {date}",
-+    "editAria": "تعديل «{title}»",
-+    "deleteAria": "حذف «{title}»",
-+    "projects": {
-+      "description": "جمّع مهامك حسب مجالات حياتك، مثل البيت والعمل والدراسة.",
-+      "backToTasks": "العودة إلى المهام",
-+      "add": "مشروع جديد",
-+      "errorLoad": "تعذّر تحميل مشاريعك.",
-+      "emptyTitle": "لا مشاريع بعد",
-+      "emptyDescription": "المشاريع تجمع المهام المترابطة. ويمكنك أيضًا الاكتفاء بصندوق الوارد.",
-+      "archivedTitle": "المؤرشفة",
-+      "openCount": "مهام مفتوحة: {count}",
-+      "editAria": "تعديل المشروع «{name}»",
-+      "archiveAria": "أرشفة المشروع «{name}»",
-+      "restoreAria": "استعادة المشروع «{name}»",
-+      "deleteAria": "حذف المشروع «{name}»",
-+      "createTitle": "مشروع جديد",
-+      "editTitle": "تعديل المشروع",
-+      "dialogDescription": "أعطه اسمًا ولونًا.",
-+      "name": "الاسم",
-+      "namePlaceholder": "مثال: البيت",
-+      "color": "اللون",
-+      "save": "حفظ",
-+      "saving": "جارٍ الحفظ…",
-+      "toastCreated": "تم إنشاء المشروع.",
-+      "toastSaved": "تم حفظ المشروع.",
-+      "toastArchived": "تمت أرشفة المشروع.",
-+      "toastRestored": "تمت استعادة المشروع.",
-+      "toastDeleted": "تم حذف المشروع.",
-+      "errorSave": "تعذّر حفظ المشروع. حاول مرة أخرى.",
-+      "errorLimit": "يمكنك امتلاك حتى {max} مشروعًا.",
-+      "errorDelete": "تعذّر حذف المشروع. حاول مرة أخرى.",
-+      "deleteTitle": "حذف «{name}»؟",
-+      "deleteDescription": "سيُحذف المشروع وكل مهامه نهائيًا. للاحتفاظ بالمهام، أرشف المشروع بدلًا من ذلك.",
-+      "delete": "حذف"
-+    }
-+  },
    "Settings": {
-     "tourTitle": "الجولة التعريفية",
-     "tourDescription": "أعد الجولة الإرشادية في LifeOS.",
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index fdd34fc..d8ea82a 100644
+index d8ea82a..ad51e93 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -163,7 +163,9 @@
-     "tools": "Tools",
-     "recurring": "Recurring",
+@@ -165,7 +165,9 @@
      "backup": "Backup",
--    "rates": "Rates"
-+    "rates": "Rates",
-+    "tasks": "Tasks",
-+    "projects": "Projects"
+     "rates": "Rates",
+     "tasks": "Tasks",
+-    "projects": "Projects"
++    "projects": "Projects",
++    "today": "Today",
++    "upcoming": "Upcoming"
    },
    "Feedback": {
      "menu": "Send feedback",
-@@ -253,6 +255,80 @@
-     "contact": "Questions or requests about your data? Write to",
-     "contactMissing": "Questions or requests about your data? Contact the person who runs this LifeOS site."
+@@ -327,6 +329,23 @@
+       "deleteTitle": "Delete \"{name}\"?",
+       "deleteDescription": "The project and every task in it will be deleted for good. To keep the tasks, archive the project instead.",
+       "delete": "Delete"
++    },
++    "today": {
++      "description": "What needs your attention now: late tasks first, then today's.",
++      "allTasks": "All tasks",
++      "errorLoad": "Couldn't load your tasks.",
++      "overdueTitle": "Overdue",
++      "todayTitle": "Today",
++      "emptyTitle": "Nothing due today",
++      "emptyDescription": "Enjoy the free time, or add a task above. It will be due today."
++    },
++    "upcoming": {
++      "description": "What's coming up, day by day.",
++      "allTasks": "All tasks",
++      "errorLoad": "Couldn't load your tasks.",
++      "tomorrow": "Tomorrow · {date}",
++      "emptyTitle": "Nothing coming up",
++      "emptyDescription": "Tasks with a due date after today show up here. Tasks you add above are due tomorrow."
+     }
    },
-+  "Tasks": {
-+    "description": "Everything you need to do, in one place. Type a task and press Enter.",
-+    "manageProjects": "Projects",
-+    "quickAddLabel": "New task",
-+    "quickAddPlaceholder": "Add a task…",
-+    "add": "Add",
-+    "filterLabel": "Show tasks from",
-+    "filterAll": "All",
-+    "inbox": "Inbox",
-+    "errorLoad": "Couldn't load your tasks.",
-+    "emptyTitle": "Nothing to do yet",
-+    "emptyDescription": "Add your first task above. Tasks without a project go to the Inbox.",
-+    "allDone": "All done here. Nice work!",
-+    "completed": "Completed ({count})",
-+    "truncated": "Only the first 500 tasks are shown. Delete or finish some to see the rest.",
-+    "errorLimit": "You can have up to {max} tasks.",
-+    "errorSave": "Couldn't save the task. Try again.",
-+    "errorDelete": "Couldn't delete the task. Try again.",
-+    "toastSaved": "Task saved.",
-+    "toastDeleted": "Task deleted.",
-+    "editTitle": "Edit task",
-+    "editDescription": "Change the details of this task.",
-+    "titleLabel": "Title",
-+    "notesLabel": "Notes",
-+    "notesPlaceholder": "Anything worth remembering (optional)",
-+    "projectLabel": "Project",
-+    "dueLabel": "Due date",
-+    "clearDue": "Clear",
-+    "cancel": "Cancel",
-+    "save": "Save",
-+    "saving": "Saving…",
-+    "deleteTitle": "Delete this task?",
-+    "deleteDescription": "\"{title}\" will be deleted for good.",
-+    "delete": "Delete",
-+    "markDone": "Mark \"{title}\" as done",
-+    "markOpen": "Mark \"{title}\" as not done",
-+    "due": "Due {date}",
-+    "overdue": "Overdue · {date}",
-+    "editAria": "Edit \"{title}\"",
-+    "deleteAria": "Delete \"{title}\"",
-+    "projects": {
-+      "description": "Group your tasks by area of your life, like Home, Work or Study.",
-+      "backToTasks": "Back to tasks",
-+      "add": "New project",
-+      "errorLoad": "Couldn't load your projects.",
-+      "emptyTitle": "No projects yet",
-+      "emptyDescription": "Projects keep related tasks together. You can also just use the Inbox.",
-+      "archivedTitle": "Archived",
-+      "openCount": "{count, plural, one {# open task} other {# open tasks}}",
-+      "editAria": "Edit project \"{name}\"",
-+      "archiveAria": "Archive project \"{name}\"",
-+      "restoreAria": "Restore project \"{name}\"",
-+      "deleteAria": "Delete project \"{name}\"",
-+      "createTitle": "New project",
-+      "editTitle": "Edit project",
-+      "dialogDescription": "Give it a name and a color.",
-+      "name": "Name",
-+      "namePlaceholder": "e.g. Home",
-+      "color": "Color",
-+      "save": "Save",
-+      "saving": "Saving…",
-+      "toastCreated": "Project created.",
-+      "toastSaved": "Project saved.",
-+      "toastArchived": "Project archived.",
-+      "toastRestored": "Project restored.",
-+      "toastDeleted": "Project deleted.",
-+      "errorSave": "Couldn't save the project. Try again.",
-+      "errorLimit": "You can have up to {max} projects.",
-+      "errorDelete": "Couldn't delete the project. Try again.",
-+      "deleteTitle": "Delete \"{name}\"?",
-+      "deleteDescription": "The project and every task in it will be deleted for good. To keep the tasks, archive the project instead.",
-+      "delete": "Delete"
-+    }
-+  },
    "Settings": {
-     "tourTitle": "Welcome tour",
-     "tourDescription": "Take the guided tour of LifeOS again.",
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index 45fd98e..ed1400d 100644
+index ed1400d..14bc802 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -163,7 +163,9 @@
-     "tools": "Outils",
-     "recurring": "Récurrentes",
+@@ -165,7 +165,9 @@
      "backup": "Sauvegarde",
--    "rates": "Taux"
-+    "rates": "Taux",
-+    "tasks": "Tâches",
-+    "projects": "Projets"
+     "rates": "Taux",
+     "tasks": "Tâches",
+-    "projects": "Projets"
++    "projects": "Projets",
++    "today": "Aujourd'hui",
++    "upcoming": "À venir"
    },
    "Feedback": {
      "menu": "Envoyer un avis",
-@@ -253,6 +255,80 @@
-     "contact": "Une question ou une demande sur vos données ? Écrivez à",
-     "contactMissing": "Une question ou une demande sur vos données ? Contactez la personne qui gère ce site LifeOS."
+@@ -327,6 +329,23 @@
+       "deleteTitle": "Supprimer « {name} » ?",
+       "deleteDescription": "Le projet et toutes ses tâches seront supprimés définitivement. Pour garder les tâches, archivez plutôt le projet.",
+       "delete": "Supprimer"
++    },
++    "today": {
++      "description": "Ce qui demande votre attention maintenant : les tâches en retard d'abord, puis celles du jour.",
++      "allTasks": "Toutes les tâches",
++      "errorLoad": "Impossible de charger vos tâches.",
++      "overdueTitle": "En retard",
++      "todayTitle": "Aujourd'hui",
++      "emptyTitle": "Rien à faire aujourd'hui",
++      "emptyDescription": "Profitez du temps libre, ou ajoutez une tâche ci-dessus : elle sera prévue pour aujourd'hui."
++    },
++    "upcoming": {
++      "description": "Ce qui arrive, jour après jour.",
++      "allTasks": "Toutes les tâches",
++      "errorLoad": "Impossible de charger vos tâches.",
++      "tomorrow": "Demain · {date}",
++      "emptyTitle": "Rien à venir",
++      "emptyDescription": "Les tâches avec une échéance après aujourd'hui apparaissent ici. Celles que vous ajoutez ci-dessus sont prévues pour demain."
+     }
    },
-+  "Tasks": {
-+    "description": "Tout ce que vous avez à faire, au même endroit. Saisissez une tâche et appuyez sur Entrée.",
-+    "manageProjects": "Projets",
-+    "quickAddLabel": "Nouvelle tâche",
-+    "quickAddPlaceholder": "Ajouter une tâche…",
-+    "add": "Ajouter",
-+    "filterLabel": "Afficher les tâches de",
-+    "filterAll": "Toutes",
-+    "inbox": "Boîte de réception",
-+    "errorLoad": "Impossible de charger vos tâches.",
-+    "emptyTitle": "Rien à faire pour l'instant",
-+    "emptyDescription": "Ajoutez votre première tâche ci-dessus. Les tâches sans projet vont dans la boîte de réception.",
-+    "allDone": "Tout est fait ici. Bravo !",
-+    "completed": "Terminées ({count})",
-+    "truncated": "Seules les 500 premières tâches sont affichées. Supprimez ou terminez-en pour voir le reste.",
-+    "errorLimit": "Vous pouvez avoir jusqu'à {max} tâches.",
-+    "errorSave": "Impossible d'enregistrer la tâche. Réessayez.",
-+    "errorDelete": "Impossible de supprimer la tâche. Réessayez.",
-+    "toastSaved": "Tâche enregistrée.",
-+    "toastDeleted": "Tâche supprimée.",
-+    "editTitle": "Modifier la tâche",
-+    "editDescription": "Modifiez les détails de cette tâche.",
-+    "titleLabel": "Titre",
-+    "notesLabel": "Notes",
-+    "notesPlaceholder": "Tout ce qui mérite d'être noté (facultatif)",
-+    "projectLabel": "Projet",
-+    "dueLabel": "Échéance",
-+    "clearDue": "Effacer",
-+    "cancel": "Annuler",
-+    "save": "Enregistrer",
-+    "saving": "Enregistrement…",
-+    "deleteTitle": "Supprimer cette tâche ?",
-+    "deleteDescription": "« {title} » sera supprimée définitivement.",
-+    "delete": "Supprimer",
-+    "markDone": "Marquer « {title} » comme faite",
-+    "markOpen": "Marquer « {title} » comme non faite",
-+    "due": "Échéance : {date}",
-+    "overdue": "En retard · {date}",
-+    "editAria": "Modifier « {title} »",
-+    "deleteAria": "Supprimer « {title} »",
-+    "projects": {
-+      "description": "Regroupez vos tâches par domaine de vie : maison, travail, études…",
-+      "backToTasks": "Retour aux tâches",
-+      "add": "Nouveau projet",
-+      "errorLoad": "Impossible de charger vos projets.",
-+      "emptyTitle": "Aucun projet pour l'instant",
-+      "emptyDescription": "Les projets regroupent les tâches liées. Vous pouvez aussi n'utiliser que la boîte de réception.",
-+      "archivedTitle": "Archivés",
-+      "openCount": "{count, plural, one {# tâche en cours} other {# tâches en cours}}",
-+      "editAria": "Modifier le projet « {name} »",
-+      "archiveAria": "Archiver le projet « {name} »",
-+      "restoreAria": "Restaurer le projet « {name} »",
-+      "deleteAria": "Supprimer le projet « {name} »",
-+      "createTitle": "Nouveau projet",
-+      "editTitle": "Modifier le projet",
-+      "dialogDescription": "Donnez-lui un nom et une couleur.",
-+      "name": "Nom",
-+      "namePlaceholder": "ex. Maison",
-+      "color": "Couleur",
-+      "save": "Enregistrer",
-+      "saving": "Enregistrement…",
-+      "toastCreated": "Projet créé.",
-+      "toastSaved": "Projet enregistré.",
-+      "toastArchived": "Projet archivé.",
-+      "toastRestored": "Projet restauré.",
-+      "toastDeleted": "Projet supprimé.",
-+      "errorSave": "Impossible d'enregistrer le projet. Réessayez.",
-+      "errorLimit": "Vous pouvez avoir jusqu'à {max} projets.",
-+      "errorDelete": "Impossible de supprimer le projet. Réessayez.",
-+      "deleteTitle": "Supprimer « {name} » ?",
-+      "deleteDescription": "Le projet et toutes ses tâches seront supprimés définitivement. Pour garder les tâches, archivez plutôt le projet.",
-+      "delete": "Supprimer"
-+    }
-+  },
    "Settings": {
-     "tourTitle": "Visite guidée",
-     "tourDescription": "Refaites la visite guidée de LifeOS.",
-diff --git a/apps/web/src/app/[locale]/(app)/tasks/layout.tsx b/apps/web/src/app/[locale]/(app)/tasks/layout.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/tasks/today/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/today/page.tsx
 new file mode 100644
-index 0000000..df787ff
+index 0000000..0a2cc1a
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/tasks/layout.tsx
++++ b/apps/web/src/app/[locale]/(app)/tasks/today/page.tsx
 @@ -0,0 +1,5 @@
-+import { ToolGate } from "@/features/tools/tool-gate";
++import { TodayView } from "@/features/tasks/today-view";
 +
-+export default function TasksLayout({ children }: { children: React.ReactNode }) {
-+  return <ToolGate toolId="tasks">{children}</ToolGate>;
++export default function TodayPage() {
++  return <TodayView />;
 +}
-diff --git a/apps/web/src/app/[locale]/(app)/tasks/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/page.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/tasks/upcoming/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/upcoming/page.tsx
 new file mode 100644
-index 0000000..bf66953
+index 0000000..7cc55e3
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/tasks/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/tasks/upcoming/page.tsx
 @@ -0,0 +1,5 @@
-+import { TasksView } from "@/features/tasks/tasks-view";
++import { UpcomingView } from "@/features/tasks/upcoming-view";
 +
-+export default function TasksPage() {
-+  return <TasksView />;
-+}
-diff --git a/apps/web/src/app/[locale]/(app)/tasks/projects/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/projects/page.tsx
-new file mode 100644
-index 0000000..b212f70
---- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/tasks/projects/page.tsx
-@@ -0,0 +1,5 @@
-+import { ProjectsView } from "@/features/tasks/projects-view";
-+
-+export default function ProjectsPage() {
-+  return <ProjectsView />;
++export default function UpcomingPage() {
++  return <UpcomingView />;
 +}
 diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 476142b..ae84b7d 100644
+index ae84b7d..dde6e6f 100644
 --- a/apps/web/src/features/shell/navigation.ts
 +++ b/apps/web/src/features/shell/navigation.ts
-@@ -3,8 +3,10 @@ import {
+@@ -2,6 +2,8 @@ import {
+   ArrowLeftRight,
    Blocks,
    Coins,
++  CalendarCheck,
++  CalendarDays,
    DatabaseBackup,
-+  FolderKanban,
+   FolderKanban,
    Landmark,
-   LayoutDashboard,
-+  ListChecks,
-   PiggyBank,
-   Repeat,
-   Settings,
-@@ -29,6 +31,8 @@ export type NavKey =
+@@ -31,6 +33,8 @@ export type NavKey =
    | "reports"
    | "rates"
    | "backup"
-+  | "tasks"
-+  | "projects"
++  | "today"
++  | "upcoming"
+   | "tasks"
+   | "projects"
    | "tools";
- 
- export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
-@@ -53,6 +57,10 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "rates", href: "/money/rates", icon: Coins, enabled: true },
+@@ -58,6 +62,8 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
      { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
    ],
-+  tasks: [
-+    { key: "tasks", href: "/tasks", icon: ListChecks, enabled: true },
-+    { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
-+  ],
- };
- 
- /** Which tool the current path belongs to (pathname has no locale prefix). */
-diff --git a/apps/web/src/features/tasks/colors.ts b/apps/web/src/features/tasks/colors.ts
+   tasks: [
++    { key: "today", href: "/tasks/today", icon: CalendarCheck, enabled: true },
++    { key: "upcoming", href: "/tasks/upcoming", icon: CalendarDays, enabled: true },
+     { key: "tasks", href: "/tasks", icon: ListChecks, enabled: true },
+     { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
+   ],
+diff --git a/apps/web/src/features/tasks/quick-add-task.tsx b/apps/web/src/features/tasks/quick-add-task.tsx
 new file mode 100644
-index 0000000..ce976ee
+index 0000000..3fb4af9
 --- /dev/null
-+++ b/apps/web/src/features/tasks/colors.ts
-@@ -0,0 +1,15 @@
-+import type { CategoryColor } from "@lifeos/shared";
-+
-+// Full class names on purpose: Tailwind only generates classes it can see in the source.
-+export const projectColorClasses: Record<CategoryColor, { tint: string; swatch: string }> = {
-+  teal: { tint: "bg-cat-teal/15 text-cat-teal", swatch: "bg-cat-teal" },
-+  blue: { tint: "bg-cat-blue/15 text-cat-blue", swatch: "bg-cat-blue" },
-+  indigo: { tint: "bg-cat-indigo/15 text-cat-indigo", swatch: "bg-cat-indigo" },
-+  purple: { tint: "bg-cat-purple/15 text-cat-purple", swatch: "bg-cat-purple" },
-+  pink: { tint: "bg-cat-pink/15 text-cat-pink", swatch: "bg-cat-pink" },
-+  red: { tint: "bg-cat-red/15 text-cat-red", swatch: "bg-cat-red" },
-+  orange: { tint: "bg-cat-orange/15 text-cat-orange", swatch: "bg-cat-orange" },
-+  amber: { tint: "bg-cat-amber/15 text-cat-amber", swatch: "bg-cat-amber" },
-+  green: { tint: "bg-cat-green/15 text-cat-green", swatch: "bg-cat-green" },
-+  slate: { tint: "bg-cat-slate/15 text-cat-slate", swatch: "bg-cat-slate" },
-+};
-diff --git a/apps/web/src/features/tasks/delete-project-dialog.tsx b/apps/web/src/features/tasks/delete-project-dialog.tsx
-new file mode 100644
-index 0000000..50af403
---- /dev/null
-+++ b/apps/web/src/features/tasks/delete-project-dialog.tsx
-@@ -0,0 +1,62 @@
++++ b/apps/web/src/features/tasks/quick-add-task.tsx
+@@ -0,0 +1,60 @@
 +"use client";
 +
-+import type { Project } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { useDeleteProject } from "./use-tasks";
-+
-+export function DeleteProjectDialog({
-+  project,
-+  onOpenChange,
-+}: {
-+  project: Project | null;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Tasks.projects");
-+  const tc = useTranslations("Tasks");
-+  const remove = useDeleteProject();
-+
-+  return (
-+    <Dialog open={!!project} onOpenChange={onOpenChange}>
-+      {project && (
-+        <DialogContent data-tool="tasks" className="sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold" dir="auto">
-+              {t("deleteTitle", { name: project.name })}
-+            </DialogTitle>
-+            <DialogDescription>{t("deleteDescription")}</DialogDescription>
-+          </DialogHeader>
-+          <DialogFooter>
-+            <Button variant="outline" onClick={() => onOpenChange(false)}>
-+              {tc("cancel")}
-+            </Button>
-+            <Button
-+              variant="destructive"
-+              disabled={remove.isPending}
-+              onClick={() =>
-+                remove.mutate(project.id, {
-+                  onSuccess: () => {
-+                    toast.success(t("toastDeleted"));
-+                    onOpenChange(false);
-+                  },
-+                  onError: () => toast.error(t("errorDelete")),
-+                })
-+              }
-+            >
-+              {t("delete")}
-+            </Button>
-+          </DialogFooter>
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/delete-task-dialog.tsx b/apps/web/src/features/tasks/delete-task-dialog.tsx
-new file mode 100644
-index 0000000..19c9ce4
---- /dev/null
-+++ b/apps/web/src/features/tasks/delete-task-dialog.tsx
-@@ -0,0 +1,61 @@
-+"use client";
-+
-+import type { Task } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { useDeleteTask } from "./use-tasks";
-+
-+export function DeleteTaskDialog({
-+  task,
-+  onOpenChange,
-+}: {
-+  task: Task | null;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Tasks");
-+  const remove = useDeleteTask();
-+
-+  return (
-+    <Dialog open={!!task} onOpenChange={onOpenChange}>
-+      {task && (
-+        <DialogContent data-tool="tasks" className="sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold">{t("deleteTitle")}</DialogTitle>
-+            <DialogDescription dir="auto">
-+              {t("deleteDescription", { title: task.title })}
-+            </DialogDescription>
-+          </DialogHeader>
-+          <DialogFooter>
-+            <Button variant="outline" onClick={() => onOpenChange(false)}>
-+              {t("cancel")}
-+            </Button>
-+            <Button
-+              variant="destructive"
-+              disabled={remove.isPending}
-+              onClick={() =>
-+                remove.mutate(task.id, {
-+                  onSuccess: () => {
-+                    toast.success(t("toastDeleted"));
-+                    onOpenChange(false);
-+                  },
-+                  onError: () => toast.error(t("errorDelete")),
-+                })
-+              }
-+            >
-+              {t("delete")}
-+            </Button>
-+          </DialogFooter>
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/project-dialog.tsx b/apps/web/src/features/tasks/project-dialog.tsx
-new file mode 100644
-index 0000000..559323d
---- /dev/null
-+++ b/apps/web/src/features/tasks/project-dialog.tsx
-@@ -0,0 +1,147 @@
-+"use client";
-+
-+import {
-+  CATEGORY_COLORS,
-+  MAX_PROJECTS_PER_USER,
-+  type CategoryColor,
-+  type Project,
-+} from "@lifeos/shared";
-+import { Check } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { Input } from "@/components/ui/input";
-+import { Label } from "@/components/ui/label";
-+import { ApiRequestError } from "@/lib/api";
-+import { cn } from "@/lib/utils";
-+import { projectColorClasses } from "./colors";
-+import { useCreateProject, useUpdateProject } from "./use-tasks";
-+
-+export function ProjectDialog({
-+  open,
-+  project,
-+  onOpenChange,
-+}: {
-+  open: boolean;
-+  /** Present when editing, absent when adding. */
-+  project?: Project;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Tasks.projects");
-+  return (
-+    <Dialog open={open} onOpenChange={onOpenChange}>
-+      <DialogContent data-tool="tasks" className="sm:max-w-md">
-+        <DialogHeader>
-+          <DialogTitle className="text-xl font-extrabold">
-+            {project ? t("editTitle") : t("createTitle")}
-+          </DialogTitle>
-+          <DialogDescription>{t("dialogDescription")}</DialogDescription>
-+        </DialogHeader>
-+        {open && <ProjectForm project={project} onDone={() => onOpenChange(false)} />}
-+      </DialogContent>
-+    </Dialog>
-+  );
-+}
-+
-+function ProjectForm({ project, onDone }: { project?: Project; onDone: () => void }) {
-+  const t = useTranslations("Tasks.projects");
-+  const tc = useTranslations("Tasks");
-+  const tv = useTranslations("Validation");
-+  const create = useCreateProject();
-+  const update = useUpdateProject();
-+  const pending = create.isPending || update.isPending;
-+
-+  const [name, setName] = useState(project?.name ?? "");
-+  const [color, setColor] = useState<CategoryColor>(project?.color ?? "teal");
-+  const [missingName, setMissingName] = useState(false);
-+
-+  function submit(event: React.FormEvent) {
-+    event.preventDefault();
-+    if (name.trim().length === 0) {
-+      setMissingName(true);
-+      return;
-+    }
-+    const callbacks = {
-+      onSuccess: () => {
-+        toast.success(t(project ? "toastSaved" : "toastCreated"));
-+        onDone();
-+      },
-+      onError: (error: Error) =>
-+        toast.error(
-+          error instanceof ApiRequestError && error.status === 409
-+            ? t("errorLimit", { max: MAX_PROJECTS_PER_USER })
-+            : t("errorSave"),
-+        ),
-+    };
-+    if (project) {
-+      update.mutate({ id: project.id, input: { name: name.trim(), color } }, callbacks);
-+    } else {
-+      create.mutate({ name: name.trim(), color }, callbacks);
-+    }
-+  }
-+
-+  return (
-+    <form noValidate className="grid gap-5" onSubmit={submit}>
-+      <div className="grid gap-2">
-+        <Label htmlFor="project-name">{t("name")}</Label>
-+        <Input
-+          id="project-name"
-+          dir="auto"
-+          autoFocus
-+          autoComplete="off"
-+          maxLength={60}
-+          placeholder={t("namePlaceholder")}
-+          value={name}
-+          onChange={(e) => setName(e.target.value)}
-+          aria-invalid={missingName}
-+        />
-+        {missingName && (
-+          <p role="alert" className="text-sm text-destructive">
-+            {tv("required")}
-+          </p>
-+        )}
-+      </div>
-+
-+      <fieldset className="grid gap-2">
-+        <legend className="mb-1 text-sm font-bold">{t("color")}</legend>
-+        <div className="flex flex-wrap gap-2">
-+          {CATEGORY_COLORS.map((value) => (
-+            <button
-+              key={value}
-+              type="button"
-+              role="radio"
-+              aria-checked={color === value}
-+              aria-label={value}
-+              onClick={() => setColor(value)}
-+              className={cn(
-+                "grid size-9 place-items-center rounded-full border-2 text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+                projectColorClasses[value].swatch,
-+                color === value ? "border-foreground" : "border-transparent",
-+              )}
-+            >
-+              {color === value && <Check aria-hidden className="size-4" />}
-+            </button>
-+          ))}
-+        </div>
-+      </fieldset>
-+
-+      <DialogFooter>
-+        <Button type="button" variant="outline" onClick={onDone}>
-+          {tc("cancel")}
-+        </Button>
-+        <Button type="submit" disabled={pending}>
-+          {pending ? t("saving") : t("save")}
-+        </Button>
-+      </DialogFooter>
-+    </form>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/project-dot.tsx b/apps/web/src/features/tasks/project-dot.tsx
-new file mode 100644
-index 0000000..2d8812d
---- /dev/null
-+++ b/apps/web/src/features/tasks/project-dot.tsx
-@@ -0,0 +1,16 @@
-+import type { CategoryColor } from "@lifeos/shared";
-+import { cn } from "@/lib/utils";
-+import { projectColorClasses } from "./colors";
-+
-+export function ProjectDot({ color, className }: { color: CategoryColor; className?: string }) {
-+  return (
-+    <span
-+      aria-hidden
-+      className={cn(
-+        "inline-block size-3 shrink-0 rounded-full",
-+        projectColorClasses[color].swatch,
-+        className,
-+      )}
-+    />
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/projects-view.tsx b/apps/web/src/features/tasks/projects-view.tsx
-new file mode 100644
-index 0000000..cf9fc5d
---- /dev/null
-+++ b/apps/web/src/features/tasks/projects-view.tsx
-@@ -0,0 +1,155 @@
-+"use client";
-+
-+import type { Project } from "@lifeos/shared";
-+import { Archive, ArchiveRestore, FolderKanban, Pencil, Plus, Trash2 } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import { Link } from "@/i18n/navigation";
-+import { DeleteProjectDialog } from "./delete-project-dialog";
-+import { ProjectDialog } from "./project-dialog";
-+import { projectColorClasses } from "./colors";
-+import { cn } from "@/lib/utils";
-+import { useProjects, useUpdateProject } from "./use-tasks";
-+
-+const iconButton =
-+  "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary";
-+
-+export function ProjectsView() {
-+  const t = useTranslations("Tasks.projects");
-+  const tc = useTranslations("Common");
-+  const { data, isPending, isError, refetch } = useProjects();
-+  const update = useUpdateProject();
-+
-+  // null = closed, {} = add, { project } = edit
-+  const [dialog, setDialog] = useState<{ project?: Project } | null>(null);
-+  const [deleting, setDeleting] = useState<Project | null>(null);
-+
-+  const projects = data?.projects ?? [];
-+  const active = projects.filter((p) => p.archivedAt === null);
-+  const archived = projects.filter((p) => p.archivedAt !== null);
-+
-+  function toggleArchive(project: Project) {
-+    const archiving = project.archivedAt === null;
-+    update.mutate(
-+      { id: project.id, input: { archived: archiving } },
-+      {
-+        onSuccess: () => toast.success(t(archiving ? "toastArchived" : "toastRestored")),
-+        onError: () => toast.error(t("errorSave")),
-+      },
-+    );
-+  }
-+
-+  const card = (project: Project) => (
-+    <li
-+      key={project.id}
-+      className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-4"
-+    >
-+      <span
-+        className={cn(
-+          "grid size-11 shrink-0 place-items-center rounded-2xl",
-+          projectColorClasses[project.color].tint,
-+        )}
-+      >
-+        <FolderKanban aria-hidden className="size-5" />
-+      </span>
-+      <div className="min-w-0 flex-1">
-+        <p dir="auto" className="truncate font-bold">
-+          {project.name}
-+        </p>
-+        <p className="text-sm text-muted-foreground">
-+          {t("openCount", { count: project.openTasks })}
-+        </p>
-+      </div>
-+      <button
-+        type="button"
-+        className={iconButton}
-+        aria-label={t("editAria", { name: project.name })}
-+        onClick={() => setDialog({ project })}
-+      >
-+        <Pencil aria-hidden className="size-4" />
-+      </button>
-+      <button
-+        type="button"
-+        className={iconButton}
-+        aria-label={t(project.archivedAt ? "restoreAria" : "archiveAria", { name: project.name })}
-+        onClick={() => toggleArchive(project)}
-+      >
-+        {project.archivedAt ? (
-+          <ArchiveRestore aria-hidden className="size-4" />
-+        ) : (
-+          <Archive aria-hidden className="size-4" />
-+        )}
-+      </button>
-+      <button
-+        type="button"
-+        className={cn(iconButton, "hover:text-destructive")}
-+        aria-label={t("deleteAria", { name: project.name })}
-+        onClick={() => setDeleting(project)}
-+      >
-+        <Trash2 aria-hidden className="size-4" />
-+      </button>
-+    </li>
-+  );
-+
-+  return (
-+    <div className="mx-auto grid max-w-3xl gap-6">
-+      <div className="flex flex-wrap items-center justify-between gap-3">
-+        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <div className="flex gap-2">
-+          <Button asChild variant="outline">
-+            <Link href="/tasks">{t("backToTasks")}</Link>
-+          </Button>
-+          <Button onClick={() => setDialog({})}>
-+            <Plus aria-hidden />
-+            {t("add")}
-+          </Button>
-+        </div>
-+      </div>
-+
-+      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+
-+      {isError && (
-+        <div className="flex flex-wrap items-center gap-3">
-+          <p role="alert" className="text-destructive">
-+            {t("errorLoad")}
-+          </p>
-+          <Button variant="outline" size="sm" onClick={() => refetch()}>
-+            {tc("retry")}
-+          </Button>
-+        </div>
-+      )}
-+
-+      {data && projects.length === 0 && (
-+        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
-+          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <FolderKanban aria-hidden className="size-6" />
-+          </span>
-+          <h2 className="text-xl">{t("emptyTitle")}</h2>
-+          <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+          <Button onClick={() => setDialog({})}>
-+            <Plus aria-hidden />
-+            {t("add")}
-+          </Button>
-+        </section>
-+      )}
-+
-+      {active.length > 0 && <ul className="grid gap-3">{active.map(card)}</ul>}
-+
-+      {archived.length > 0 && (
-+        <section className="grid gap-3">
-+          <h2 className="text-xl">{t("archivedTitle")}</h2>
-+          <ul className="grid gap-3">{archived.map(card)}</ul>
-+        </section>
-+      )}
-+
-+      <ProjectDialog
-+        open={dialog !== null}
-+        project={dialog?.project}
-+        onOpenChange={(open) => !open && setDialog(null)}
-+      />
-+      <DeleteProjectDialog project={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
-+    </div>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/task-dialog.tsx b/apps/web/src/features/tasks/task-dialog.tsx
-new file mode 100644
-index 0000000..8e8b661
---- /dev/null
-+++ b/apps/web/src/features/tasks/task-dialog.tsx
-@@ -0,0 +1,178 @@
-+"use client";
-+
-+import { MAX_TASKS_PER_USER, type Project, type Task } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
-+import { Input } from "@/components/ui/input";
-+import { Label } from "@/components/ui/label";
-+import { OptionSelect } from "@/components/ui/select";
-+import { Textarea } from "@/components/ui/textarea";
-+import { ApiRequestError } from "@/lib/api";
-+import { useUpdateTask } from "./use-tasks";
-+
-+const INBOX = "inbox";
-+
-+/** Edits an existing task. New tasks come from the quick-add field. */
-+export function TaskDialog({
-+  task,
-+  projects,
-+  onOpenChange,
-+}: {
-+  task: Task | null;
-+  projects: Project[];
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Tasks");
-+  return (
-+    <Dialog open={!!task} onOpenChange={onOpenChange}>
-+      {/* Dialogs render in a portal, so data-tool has to be repeated here. */}
-+      <DialogContent data-tool="tasks" className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-+        <DialogHeader>
-+          <DialogTitle className="text-xl font-extrabold">{t("editTitle")}</DialogTitle>
-+          <DialogDescription>{t("editDescription")}</DialogDescription>
-+        </DialogHeader>
-+        {task && <TaskForm task={task} projects={projects} onDone={() => onOpenChange(false)} />}
-+      </DialogContent>
-+    </Dialog>
-+  );
-+}
-+
-+function TaskForm({
-+  task,
-+  projects,
-+  onDone,
-+}: {
-+  task: Task;
-+  projects: Project[];
-+  onDone: () => void;
-+}) {
-+  const t = useTranslations("Tasks");
-+  const tv = useTranslations("Validation");
-+  const update = useUpdateTask();
-+
-+  const [title, setTitle] = useState(task.title);
-+  const [notes, setNotes] = useState(task.notes ?? "");
-+  const [projectId, setProjectId] = useState(task.projectId ?? INBOX);
-+  const [dueDate, setDueDate] = useState(task.dueDate ?? "");
-+  const [missingTitle, setMissingTitle] = useState(false);
-+
-+  // Archived projects stay selectable only for a task already in one.
-+  const choices = projects.filter((p) => p.archivedAt === null || p.id === task.projectId);
-+
-+  function submit(event: React.FormEvent) {
-+    event.preventDefault();
-+    if (title.trim().length === 0) {
-+      setMissingTitle(true);
-+      return;
-+    }
-+    update.mutate(
-+      {
-+        id: task.id,
-+        input: {
-+          title: title.trim(),
-+          notes: notes.trim() || null,
-+          projectId: projectId === INBOX ? null : projectId,
-+          dueDate: dueDate || null,
-+        },
-+      },
-+      {
-+        onSuccess: () => {
-+          toast.success(t("toastSaved"));
-+          onDone();
-+        },
-+        onError: (error) =>
-+          toast.error(
-+            error instanceof ApiRequestError && error.status === 409
-+              ? t("errorLimit", { max: MAX_TASKS_PER_USER })
-+              : t("errorSave"),
-+          ),
-+      },
-+    );
-+  }
-+
-+  return (
-+    <form noValidate className="grid gap-5" onSubmit={submit}>
-+      <div className="grid gap-2">
-+        <Label htmlFor="task-title">{t("titleLabel")}</Label>
-+        <Input
-+          id="task-title"
-+          dir="auto"
-+          autoFocus
-+          autoComplete="off"
-+          maxLength={200}
-+          value={title}
-+          onChange={(e) => setTitle(e.target.value)}
-+          aria-invalid={missingTitle}
-+        />
-+        {missingTitle && (
-+          <p role="alert" className="text-sm text-destructive">
-+            {tv("required")}
-+          </p>
-+        )}
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="task-notes">{t("notesLabel")}</Label>
-+        <Textarea
-+          id="task-notes"
-+          dir="auto"
-+          rows={4}
-+          maxLength={2000}
-+          placeholder={t("notesPlaceholder")}
-+          value={notes}
-+          onChange={(e) => setNotes(e.target.value)}
-+        />
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="task-project">{t("projectLabel")}</Label>
-+        <OptionSelect
-+          id="task-project"
-+          value={projectId}
-+          onValueChange={setProjectId}
-+          options={[
-+            { value: INBOX, label: t("inbox") },
-+            ...choices.map((p) => ({ value: p.id, label: p.name })),
-+          ]}
-+        />
-+      </div>
-+
-+      <div className="grid gap-2">
-+        <Label htmlFor="task-due">{t("dueLabel")}</Label>
-+        <div className="flex gap-2">
-+          <Input
-+            id="task-due"
-+            type="date"
-+            dir="ltr"
-+            value={dueDate}
-+            onChange={(e) => setDueDate(e.target.value)}
-+          />
-+          {dueDate && (
-+            <Button type="button" variant="outline" onClick={() => setDueDate("")}>
-+              {t("clearDue")}
-+            </Button>
-+          )}
-+        </div>
-+      </div>
-+
-+      <DialogFooter>
-+        <Button type="button" variant="outline" onClick={onDone}>
-+          {t("cancel")}
-+        </Button>
-+        <Button type="submit" disabled={update.isPending}>
-+          {update.isPending ? t("saving") : t("save")}
-+        </Button>
-+      </DialogFooter>
-+    </form>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/task-row.tsx b/apps/web/src/features/tasks/task-row.tsx
-new file mode 100644
-index 0000000..e281927
---- /dev/null
-+++ b/apps/web/src/features/tasks/task-row.tsx
-@@ -0,0 +1,103 @@
-+"use client";
-+
-+import type { Project, Task } from "@lifeos/shared";
-+import { Check, Pencil, Trash2 } from "lucide-react";
-+import { useFormatter, useTranslations } from "next-intl";
-+import { cn } from "@/lib/utils";
-+import { ProjectDot } from "./project-dot";
-+
-+/** Today as YYYY-MM-DD in the user's own time zone, to compare with due dates. */
-+export function todayDay(now = new Date()) {
-+  const month = String(now.getMonth() + 1).padStart(2, "0");
-+  const day = String(now.getDate()).padStart(2, "0");
-+  return `${now.getFullYear()}-${month}-${day}`;
-+}
-+
-+export function TaskRow({
-+  task,
-+  project,
-+  today,
-+  onToggle,
-+  onEdit,
-+  onDelete,
-+}: {
-+  task: Task;
-+  /** Shown as a small tag when the list mixes projects. */
-+  project?: Project;
-+  today: string;
-+  onToggle: () => void;
-+  onEdit: () => void;
-+  onDelete: () => void;
-+}) {
-+  const t = useTranslations("Tasks");
-+  const format = useFormatter();
-+  const done = task.completedAt !== null;
-+  const overdue = !done && task.dueDate !== null && task.dueDate < today;
-+  const due = task.dueDate
-+    ? format.dateTime(new Date(`${task.dueDate}T00:00:00`), { dateStyle: "medium" })
-+    : null;
-+
-+  return (
-+    <li className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3">
-+      <button
-+        type="button"
-+        role="checkbox"
-+        aria-checked={done}
-+        aria-label={
-+          done ? t("markOpen", { title: task.title }) : t("markDone", { title: task.title })
-+        }
-+        onClick={onToggle}
-+        className={cn(
-+          "grid size-7 shrink-0 place-items-center rounded-full border-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+          done
-+            ? "border-primary bg-primary text-primary-foreground"
-+            : "border-border text-transparent hover:border-primary hover:text-primary/40",
-+        )}
-+      >
-+        <Check aria-hidden className="size-4" />
-+      </button>
-+
-+      <div className="min-w-0 flex-1">
-+        <p
-+          dir="auto"
-+          className={cn("break-words font-bold", done && "text-muted-foreground line-through")}
-+        >
-+          {task.title}
-+        </p>
-+        {(due || project || task.notes) && (
-+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-+            {due && (
-+              <span className={cn(overdue && "font-bold text-destructive")}>
-+                {overdue ? t("overdue", { date: due }) : t("due", { date: due })}
-+              </span>
-+            )}
-+            {project && (
-+              <span className="inline-flex items-center gap-1.5">
-+                <ProjectDot color={project.color} className="size-2.5" />
-+                <bdi>{project.name}</bdi>
-+              </span>
-+            )}
-+            {task.notes && <span className="truncate">{task.notes}</span>}
-+          </p>
-+        )}
-+      </div>
-+
-+      <button
-+        type="button"
-+        onClick={onEdit}
-+        aria-label={t("editAria", { title: task.title })}
-+        className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
-+      >
-+        <Pencil aria-hidden className="size-4" />
-+      </button>
-+      <button
-+        type="button"
-+        onClick={onDelete}
-+        aria-label={t("deleteAria", { title: task.title })}
-+        className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary"
-+      >
-+        <Trash2 aria-hidden className="size-4" />
-+      </button>
-+    </li>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/tasks-view.tsx b/apps/web/src/features/tasks/tasks-view.tsx
-new file mode 100644
-index 0000000..17398cd
---- /dev/null
-+++ b/apps/web/src/features/tasks/tasks-view.tsx
-@@ -0,0 +1,213 @@
-+"use client";
-+
-+import { MAX_TASKS_PER_USER, type Task } from "@lifeos/shared";
-+import { ChevronDown, ChevronRight, ListChecks, Plus } from "lucide-react";
++import { MAX_TASKS_PER_USER } from "@lifeos/shared";
++import { Plus } from "lucide-react";
 +import { useTranslations } from "next-intl";
 +import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
 +import { Input } from "@/components/ui/input";
-+import { Link } from "@/i18n/navigation";
 +import { ApiRequestError } from "@/lib/api";
-+import { cn } from "@/lib/utils";
-+import { DeleteTaskDialog } from "./delete-task-dialog";
-+import { ProjectDot } from "./project-dot";
-+import { TaskDialog } from "./task-dialog";
-+import { TaskRow, todayDay } from "./task-row";
-+import { useCreateTask, useProjects, useTasks, useUpdateTask, type Scope } from "./use-tasks";
++import { useCreateTask } from "./use-tasks";
 +
-+const chip =
-+  "inline-flex items-center gap-2 rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-+
-+export function TasksView() {
++/** One field, Enter to add. New tasks get the given project and due day (both optional). */
++export function QuickAddTask({
++  projectId,
++  dueDate,
++}: {
++  projectId?: string | null;
++  dueDate?: string;
++}) {
 +  const t = useTranslations("Tasks");
-+  const tc = useTranslations("Common");
-+  const [scope, setScope] = useState<Scope>("all");
-+  const [title, setTitle] = useState("");
-+  const [showDone, setShowDone] = useState(false);
-+  const [editing, setEditing] = useState<Task | null>(null);
-+  const [deleting, setDeleting] = useState<Task | null>(null);
-+
-+  const projects = useProjects();
-+  const tasks = useTasks(scope);
 +  const create = useCreateTask();
-+  const update = useUpdateTask();
-+
-+  const allProjects = projects.data?.projects ?? [];
-+  const active = allProjects.filter((p) => p.archivedAt === null);
-+  const byId = new Map(allProjects.map((p) => [p.id, p] as const));
-+  // A project that was archived or deleted since the chip was picked falls back to "all".
-+  const effectiveScope = scope === "all" || scope === "inbox" || byId.has(scope) ? scope : "all";
-+
-+  const list = tasks.data?.tasks ?? [];
-+  const open = list.filter((x) => x.completedAt === null);
-+  const done = list.filter((x) => x.completedAt !== null);
-+  const today = todayDay();
++  const [title, setTitle] = useState("");
 +
 +  function add(event: React.FormEvent) {
 +    event.preventDefault();
 +    const clean = title.trim();
 +    if (!clean) return;
 +    create.mutate(
-+      {
-+        title: clean,
-+        // New tasks land in the project being viewed, otherwise in the Inbox.
-+        projectId: effectiveScope === "all" || effectiveScope === "inbox" ? null : effectiveScope,
-+      },
++      { title: clean, projectId: projectId ?? null, dueDate },
 +      {
 +        onSuccess: () => setTitle(""),
 +        onError: (error) =>
@@ -2067,385 +290,521 @@ index 0000000..17398cd
 +    );
 +  }
 +
-+  function toggle(task: Task) {
-+    update.mutate(
-+      { id: task.id, input: { completed: task.completedAt === null } },
-+      { onError: () => toast.error(t("errorSave")) },
-+    );
-+  }
-+
-+  const row = (task: Task) => (
-+    <TaskRow
-+      key={task.id}
-+      task={task}
-+      today={today}
-+      project={effectiveScope === "all" && task.projectId ? byId.get(task.projectId) : undefined}
-+      onToggle={() => toggle(task)}
-+      onEdit={() => setEditing(task)}
-+      onDelete={() => setDeleting(task)}
-+    />
++  return (
++    <form onSubmit={add} className="flex gap-2">
++      <Input
++        dir="auto"
++        autoComplete="off"
++        maxLength={200}
++        aria-label={t("quickAddLabel")}
++        placeholder={t("quickAddPlaceholder")}
++        value={title}
++        onChange={(e) => setTitle(e.target.value)}
++      />
++      <Button type="submit" disabled={create.isPending || title.trim().length === 0}>
++        <Plus aria-hidden />
++        {t("add")}
++      </Button>
++    </form>
 +  );
++}
+diff --git a/apps/web/src/features/tasks/task-row.tsx b/apps/web/src/features/tasks/task-row.tsx
+index e281927..86ff77e 100644
+--- a/apps/web/src/features/tasks/task-row.tsx
++++ b/apps/web/src/features/tasks/task-row.tsx
+@@ -6,13 +6,6 @@ import { useFormatter, useTranslations } from "next-intl";
+ import { cn } from "@/lib/utils";
+ import { ProjectDot } from "./project-dot";
+ 
+-/** Today as YYYY-MM-DD in the user's own time zone, to compare with due dates. */
+-export function todayDay(now = new Date()) {
+-  const month = String(now.getMonth() + 1).padStart(2, "0");
+-  const day = String(now.getDate()).padStart(2, "0");
+-  return `${now.getFullYear()}-${month}-${day}`;
+-}
+-
+ export function TaskRow({
+   task,
+   project,
+diff --git a/apps/web/src/features/tasks/task-section.tsx b/apps/web/src/features/tasks/task-section.tsx
+new file mode 100644
+index 0000000..cf2d622
+--- /dev/null
++++ b/apps/web/src/features/tasks/task-section.tsx
+@@ -0,0 +1,46 @@
++"use client";
++
++import type { Project, Task } from "@lifeos/shared";
++import { cn } from "@/lib/utils";
++import { TaskRow } from "./task-row";
++import type { useTaskActions } from "./use-task-actions";
++
++/** A headed list of tasks. Renders nothing when it is empty. */
++export function TaskSection({
++  heading,
++  tone,
++  tasks,
++  projects,
++  today,
++  actions,
++}: {
++  heading: string;
++  tone?: "danger";
++  tasks: Task[];
++  projects: Project[];
++  today: string;
++  actions: ReturnType<typeof useTaskActions>;
++}) {
++  if (tasks.length === 0) return null;
++  const byId = new Map(projects.map((p) => [p.id, p] as const));
++  return (
++    <section className="grid gap-3">
++      <h2 className={cn("text-xl", tone === "danger" && "text-destructive")}>
++        {heading} <span className="text-base font-bold text-muted-foreground">{tasks.length}</span>
++      </h2>
++      <ul className="grid gap-2">
++        {tasks.map((task) => (
++          <TaskRow
++            key={task.id}
++            task={task}
++            today={today}
++            project={task.projectId ? byId.get(task.projectId) : undefined}
++            onToggle={() => actions.toggle(task)}
++            onEdit={() => actions.edit(task)}
++            onDelete={() => actions.remove(task)}
++          />
++        ))}
++      </ul>
++    </section>
++  );
++}
+diff --git a/apps/web/src/features/tasks/tasks-view.tsx b/apps/web/src/features/tasks/tasks-view.tsx
+index 17398cd..aafc65b 100644
+--- a/apps/web/src/features/tasks/tasks-view.tsx
++++ b/apps/web/src/features/tasks/tasks-view.tsx
+@@ -1,20 +1,17 @@
+ "use client";
+ 
+-import { MAX_TASKS_PER_USER, type Task } from "@lifeos/shared";
+-import { ChevronDown, ChevronRight, ListChecks, Plus } from "lucide-react";
++import { localDay, type Task } from "@lifeos/shared";
++import { ChevronDown, ChevronRight, ListChecks } from "lucide-react";
+ import { useTranslations } from "next-intl";
+ import { useState } from "react";
+-import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+-import { Input } from "@/components/ui/input";
+ import { Link } from "@/i18n/navigation";
+-import { ApiRequestError } from "@/lib/api";
+ import { cn } from "@/lib/utils";
+-import { DeleteTaskDialog } from "./delete-task-dialog";
+ import { ProjectDot } from "./project-dot";
+-import { TaskDialog } from "./task-dialog";
+-import { TaskRow, todayDay } from "./task-row";
+-import { useCreateTask, useProjects, useTasks, useUpdateTask, type Scope } from "./use-tasks";
++import { QuickAddTask } from "./quick-add-task";
++import { TaskRow } from "./task-row";
++import { useTaskActions } from "./use-task-actions";
++import { useProjects, useTasks, type Scope } from "./use-tasks";
+ 
+ const chip =
+   "inline-flex items-center gap-2 rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+@@ -23,15 +20,11 @@ export function TasksView() {
+   const t = useTranslations("Tasks");
+   const tc = useTranslations("Common");
+   const [scope, setScope] = useState<Scope>("all");
+-  const [title, setTitle] = useState("");
+   const [showDone, setShowDone] = useState(false);
+-  const [editing, setEditing] = useState<Task | null>(null);
+-  const [deleting, setDeleting] = useState<Task | null>(null);
+ 
+   const projects = useProjects();
+   const tasks = useTasks(scope);
+-  const create = useCreateTask();
+-  const update = useUpdateTask();
++  const actions = useTaskActions();
+ 
+   const allProjects = projects.data?.projects ?? [];
+   const active = allProjects.filter((p) => p.archivedAt === null);
+@@ -42,36 +35,7 @@ export function TasksView() {
+   const list = tasks.data?.tasks ?? [];
+   const open = list.filter((x) => x.completedAt === null);
+   const done = list.filter((x) => x.completedAt !== null);
+-  const today = todayDay();
+-
+-  function add(event: React.FormEvent) {
+-    event.preventDefault();
+-    const clean = title.trim();
+-    if (!clean) return;
+-    create.mutate(
+-      {
+-        title: clean,
+-        // New tasks land in the project being viewed, otherwise in the Inbox.
+-        projectId: effectiveScope === "all" || effectiveScope === "inbox" ? null : effectiveScope,
+-      },
+-      {
+-        onSuccess: () => setTitle(""),
+-        onError: (error) =>
+-          toast.error(
+-            error instanceof ApiRequestError && error.status === 409
+-              ? t("errorLimit", { max: MAX_TASKS_PER_USER })
+-              : t("errorSave"),
+-          ),
+-      },
+-    );
+-  }
+-
+-  function toggle(task: Task) {
+-    update.mutate(
+-      { id: task.id, input: { completed: task.completedAt === null } },
+-      { onError: () => toast.error(t("errorSave")) },
+-    );
+-  }
++  const today = localDay(new Date());
+ 
+   const row = (task: Task) => (
+     <TaskRow
+@@ -79,9 +43,9 @@ export function TasksView() {
+       task={task}
+       today={today}
+       project={effectiveScope === "all" && task.projectId ? byId.get(task.projectId) : undefined}
+-      onToggle={() => toggle(task)}
+-      onEdit={() => setEditing(task)}
+-      onDelete={() => setDeleting(task)}
++      onToggle={() => actions.toggle(task)}
++      onEdit={() => actions.edit(task)}
++      onDelete={() => actions.remove(task)}
+     />
+   );
+ 
+@@ -94,21 +58,10 @@ export function TasksView() {
+         </Button>
+       </div>
+ 
+-      <form onSubmit={add} className="flex gap-2">
+-        <Input
+-          dir="auto"
+-          autoComplete="off"
+-          maxLength={200}
+-          aria-label={t("quickAddLabel")}
+-          placeholder={t("quickAddPlaceholder")}
+-          value={title}
+-          onChange={(e) => setTitle(e.target.value)}
+-        />
+-        <Button type="submit" disabled={create.isPending || title.trim().length === 0}>
+-          <Plus aria-hidden />
+-          {t("add")}
+-        </Button>
+-      </form>
++      {/* New tasks land in the project being viewed, otherwise in the Inbox. */}
++      <QuickAddTask
++        projectId={effectiveScope === "all" || effectiveScope === "inbox" ? null : effectiveScope}
++      />
+ 
+       <div role="group" aria-label={t("filterLabel")} className="flex flex-wrap gap-2">
+         {[
+@@ -199,15 +152,7 @@ export function TasksView() {
+ 
+       {tasks.data?.truncated && <p className="text-sm text-muted-foreground">{t("truncated")}</p>}
+ 
+-      <TaskDialog
+-        task={editing}
+-        projects={allProjects}
+-        onOpenChange={(openState) => !openState && setEditing(null)}
+-      />
+-      <DeleteTaskDialog
+-        task={deleting}
+-        onOpenChange={(openState) => !openState && setDeleting(null)}
+-      />
++      {actions.dialogs}
+     </div>
+   );
+ }
+diff --git a/apps/web/src/features/tasks/today-view.tsx b/apps/web/src/features/tasks/today-view.tsx
+new file mode 100644
+index 0000000..d0d4e1b
+--- /dev/null
++++ b/apps/web/src/features/tasks/today-view.tsx
+@@ -0,0 +1,74 @@
++"use client";
++
++import { bucketTasks, localDay } from "@lifeos/shared";
++import { CalendarCheck } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { Button } from "@/components/ui/button";
++import { Link } from "@/i18n/navigation";
++import { QuickAddTask } from "./quick-add-task";
++import { TaskSection } from "./task-section";
++import { useTaskActions } from "./use-task-actions";
++import { useOpenTasks } from "./use-tasks";
++
++export function TodayView() {
++  const t = useTranslations("Tasks.today");
++  const tc = useTranslations("Common");
++  const actions = useTaskActions();
++  const { data, isPending, isError, refetch } = useOpenTasks();
++
++  const today = localDay(new Date());
++  const { overdue, today: dueToday } = bucketTasks(data?.tasks ?? [], today);
++  const empty = data && overdue.length === 0 && dueToday.length === 0;
 +
 +  return (
 +    <div className="mx-auto grid max-w-3xl gap-6">
 +      <div className="flex flex-wrap items-center justify-between gap-3">
 +        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
 +        <Button asChild variant="outline">
-+          <Link href="/tasks/projects">{t("manageProjects")}</Link>
++          <Link href="/tasks">{t("allTasks")}</Link>
 +        </Button>
 +      </div>
 +
-+      <form onSubmit={add} className="flex gap-2">
-+        <Input
-+          dir="auto"
-+          autoComplete="off"
-+          maxLength={200}
-+          aria-label={t("quickAddLabel")}
-+          placeholder={t("quickAddPlaceholder")}
-+          value={title}
-+          onChange={(e) => setTitle(e.target.value)}
-+        />
-+        <Button type="submit" disabled={create.isPending || title.trim().length === 0}>
-+          <Plus aria-hidden />
-+          {t("add")}
-+        </Button>
-+      </form>
++      <QuickAddTask dueDate={today} />
 +
-+      <div role="group" aria-label={t("filterLabel")} className="flex flex-wrap gap-2">
-+        {[
-+          { id: "all", label: t("filterAll") },
-+          { id: "inbox", label: t("inbox") },
-+        ].map((f) => (
-+          <button
-+            key={f.id}
-+            type="button"
-+            aria-pressed={effectiveScope === f.id}
-+            onClick={() => setScope(f.id)}
-+            className={cn(
-+              chip,
-+              effectiveScope === f.id
-+                ? "border-primary bg-primary/10 text-primary"
-+                : "border-border text-muted-foreground hover:bg-muted",
-+            )}
-+          >
-+            {f.label}
-+          </button>
-+        ))}
-+        {active.map((p) => (
-+          <button
-+            key={p.id}
-+            type="button"
-+            aria-pressed={effectiveScope === p.id}
-+            onClick={() => setScope(p.id)}
-+            className={cn(
-+              chip,
-+              effectiveScope === p.id
-+                ? "border-primary bg-primary/10 text-primary"
-+                : "border-border text-muted-foreground hover:bg-muted",
-+            )}
-+          >
-+            <ProjectDot color={p.color} />
-+            <bdi>{p.name}</bdi>
-+            {p.openTasks > 0 && <span className="text-xs">{p.openTasks}</span>}
-+          </button>
-+        ))}
-+      </div>
-+
-+      {tasks.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+
-+      {tasks.isError && (
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++      {isError && (
 +        <div className="flex flex-wrap items-center gap-3">
 +          <p role="alert" className="text-destructive">
 +            {t("errorLoad")}
 +          </p>
-+          <Button variant="outline" size="sm" onClick={() => tasks.refetch()}>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
 +            {tc("retry")}
 +          </Button>
 +        </div>
 +      )}
 +
-+      {tasks.data && list.length === 0 && (
++      {empty && (
 +        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
 +          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <ListChecks aria-hidden className="size-6" />
++            <CalendarCheck aria-hidden className="size-6" />
 +          </span>
 +          <h2 className="text-xl">{t("emptyTitle")}</h2>
 +          <p className="text-muted-foreground">{t("emptyDescription")}</p>
 +        </section>
 +      )}
 +
-+      {open.length > 0 && <ul className="grid gap-2">{open.map(row)}</ul>}
-+      {tasks.data && open.length === 0 && done.length > 0 && (
-+        <p className="text-muted-foreground">{t("allDone")}</p>
-+      )}
-+
-+      {done.length > 0 && (
-+        <section className="grid gap-3">
-+          <button
-+            type="button"
-+            aria-expanded={showDone}
-+            onClick={() => setShowDone((v) => !v)}
-+            className="flex items-center gap-2 justify-self-start text-lg font-extrabold focus-visible:outline-2 focus-visible:outline-primary"
-+          >
-+            {showDone ? (
-+              <ChevronDown aria-hidden className="size-5" />
-+            ) : (
-+              <ChevronRight aria-hidden className="size-5 rtl:rotate-180" />
-+            )}
-+            {t("completed", { count: done.length })}
-+          </button>
-+          {showDone && <ul className="grid gap-2">{done.map(row)}</ul>}
-+        </section>
-+      )}
-+
-+      {tasks.data?.truncated && <p className="text-sm text-muted-foreground">{t("truncated")}</p>}
-+
-+      <TaskDialog
-+        task={editing}
-+        projects={allProjects}
-+        onOpenChange={(openState) => !openState && setEditing(null)}
++      <TaskSection
++        heading={t("overdueTitle")}
++        tone="danger"
++        tasks={overdue}
++        projects={actions.projects}
++        today={today}
++        actions={actions}
 +      />
-+      <DeleteTaskDialog
-+        task={deleting}
-+        onOpenChange={(openState) => !openState && setDeleting(null)}
++      <TaskSection
++        heading={t("todayTitle")}
++        tasks={dueToday}
++        projects={actions.projects}
++        today={today}
++        actions={actions}
 +      />
++      {actions.dialogs}
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/tasks/use-tasks.ts b/apps/web/src/features/tasks/use-tasks.ts
+diff --git a/apps/web/src/features/tasks/upcoming-view.tsx b/apps/web/src/features/tasks/upcoming-view.tsx
 new file mode 100644
-index 0000000..c050f8b
+index 0000000..1acb40a
 --- /dev/null
-+++ b/apps/web/src/features/tasks/use-tasks.ts
-@@ -0,0 +1,96 @@
++++ b/apps/web/src/features/tasks/upcoming-view.tsx
+@@ -0,0 +1,79 @@
 +"use client";
 +
-+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-+import type {
-+  CreateProjectInput,
-+  CreateTaskInput,
-+  Project,
-+  ProjectsResponse,
-+  Task,
-+  TasksResponse,
-+  UpdateProjectInput,
-+  UpdateTaskInput,
-+} from "@lifeos/shared";
-+import { api } from "@/lib/api";
++import { addDays, bucketTasks, localDay } from "@lifeos/shared";
++import { CalendarDays } from "lucide-react";
++import { useFormatter, useTranslations } from "next-intl";
++import { Button } from "@/components/ui/button";
++import { Link } from "@/i18n/navigation";
++import { QuickAddTask } from "./quick-add-task";
++import { TaskSection } from "./task-section";
++import { useTaskActions } from "./use-task-actions";
++import { useOpenTasks } from "./use-tasks";
 +
-+/** "all", "inbox" or a project id. */
-+export type Scope = string;
++export function UpcomingView() {
++  const t = useTranslations("Tasks.upcoming");
++  const tc = useTranslations("Common");
++  const format = useFormatter();
++  const actions = useTaskActions();
++  const { data, isPending, isError, refetch } = useOpenTasks();
 +
-+export const tasksKey = ["tasks"] as const;
-+export const projectsKey = [...tasksKey, "projects"] as const;
-+const itemsKey = (scope: Scope) => [...tasksKey, "items", scope] as const;
++  const today = localDay(new Date());
++  const tomorrow = addDays(today, 1);
++  const { upcoming } = bucketTasks(data?.tasks ?? [], today);
 +
-+export function useProjects() {
-+  // Includes archived ones, so showing them needs no refetch.
++  const label = (day: string) => {
++    const text = format.dateTime(new Date(`${day}T00:00:00`), {
++      weekday: "long",
++      day: "numeric",
++      month: "long",
++    });
++    return day === tomorrow ? t("tomorrow", { date: text }) : text;
++  };
++
++  return (
++    <div className="mx-auto grid max-w-3xl gap-6">
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++        <Button asChild variant="outline">
++          <Link href="/tasks">{t("allTasks")}</Link>
++        </Button>
++      </div>
++
++      <QuickAddTask dueDate={tomorrow} />
++
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++      {isError && (
++        <div className="flex flex-wrap items-center gap-3">
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
++            {tc("retry")}
++          </Button>
++        </div>
++      )}
++
++      {data && upcoming.length === 0 && (
++        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
++          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
++            <CalendarDays aria-hidden className="size-6" />
++          </span>
++          <h2 className="text-xl">{t("emptyTitle")}</h2>
++          <p className="text-muted-foreground">{t("emptyDescription")}</p>
++        </section>
++      )}
++
++      {upcoming.map((group) => (
++        <TaskSection
++          key={group.day}
++          heading={label(group.day)}
++          tasks={group.tasks}
++          projects={actions.projects}
++          today={today}
++          actions={actions}
++        />
++      ))}
++      {actions.dialogs}
++    </div>
++  );
++}
+diff --git a/apps/web/src/features/tasks/use-task-actions.tsx b/apps/web/src/features/tasks/use-task-actions.tsx
+new file mode 100644
+index 0000000..3fe49bd
+--- /dev/null
++++ b/apps/web/src/features/tasks/use-task-actions.tsx
+@@ -0,0 +1,39 @@
++"use client";
++
++import type { Task } from "@lifeos/shared";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { DeleteTaskDialog } from "./delete-task-dialog";
++import { TaskDialog } from "./task-dialog";
++import { useProjects, useUpdateTask } from "./use-tasks";
++
++/** What every task list needs: tick a task, edit it, delete it. `dialogs` must be rendered once. */
++export function useTaskActions() {
++  const t = useTranslations("Tasks");
++  const update = useUpdateTask();
++  const projects = useProjects();
++  const [editing, setEditing] = useState<Task | null>(null);
++  const [deleting, setDeleting] = useState<Task | null>(null);
++
++  return {
++    projects: projects.data?.projects ?? [],
++    toggle: (task: Task) =>
++      update.mutate(
++        { id: task.id, input: { completed: task.completedAt === null } },
++        { onError: () => toast.error(t("errorSave")) },
++      ),
++    edit: setEditing,
++    remove: setDeleting,
++    dialogs: (
++      <>
++        <TaskDialog
++          task={editing}
++          projects={projects.data?.projects ?? []}
++          onOpenChange={(open) => !open && setEditing(null)}
++        />
++        <DeleteTaskDialog task={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
++      </>
++    ),
++  };
++}
+diff --git a/apps/web/src/features/tasks/use-tasks.ts b/apps/web/src/features/tasks/use-tasks.ts
+index c050f8b..8ae8b19 100644
+--- a/apps/web/src/features/tasks/use-tasks.ts
++++ b/apps/web/src/features/tasks/use-tasks.ts
+@@ -37,6 +37,14 @@ export function useTasks(scope: Scope) {
+   });
+ }
+ 
++/** Every open task of the user, whatever its project. The Today and Upcoming views split it by day. */
++export function useOpenTasks() {
 +  return useQuery({
-+    queryKey: projectsKey,
-+    queryFn: () => api<ProjectsResponse>("/tasks/projects"),
++    queryKey: [...tasksKey, "items", "open"] as const,
++    queryFn: () => api<TasksResponse>("/tasks/items?status=open"),
 +  });
 +}
 +
-+/** Open and done tasks of one scope in a single request; the view splits them. */
-+export function useTasks(scope: Scope) {
-+  const project = scope === "all" ? "" : `&projectId=${scope}`;
-+  return useQuery({
-+    queryKey: itemsKey(scope),
-+    queryFn: () => api<TasksResponse>(`/tasks/items?status=all${project}`),
-+  });
-+}
-+
-+function useRefresh() {
-+  const qc = useQueryClient();
-+  // Task changes also move the project counters, so refresh everything under "tasks".
-+  return () => qc.invalidateQueries({ queryKey: tasksKey });
-+}
-+
-+export function useCreateTask() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (input: CreateTaskInput) =>
-+      api<Task>("/tasks/items", { method: "POST", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useUpdateTask() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ id, input }: { id: string; input: UpdateTaskInput }) =>
-+      api<Task>(`/tasks/items/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useDeleteTask() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (id: string) => api<void>(`/tasks/items/${id}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useCreateProject() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (input: CreateProjectInput) =>
-+      api<Project>("/tasks/projects", { method: "POST", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useUpdateProject() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ id, input }: { id: string; input: UpdateProjectInput }) =>
-+      api<Project>(`/tasks/projects/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useDeleteProject() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (id: string) => api<void>(`/tasks/projects/${id}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-diff --git a/apps/web/src/features/tools/registry.ts b/apps/web/src/features/tools/registry.ts
-index 8ebd158..a539b9c 100644
---- a/apps/web/src/features/tools/registry.ts
-+++ b/apps/web/src/features/tools/registry.ts
-@@ -9,6 +9,6 @@ export type Tool = { id: ToolId; icon: LucideIcon; status: ToolStatus };
- // add a preview in previews.tsx, and add it to the API (shared toolIds + Prisma ToolId).
- export const tools: readonly Tool[] = [
-   { id: "money", icon: Wallet, status: "live" },
--  { id: "tasks", icon: ListChecks, status: "soon" },
-+  { id: "tasks", icon: ListChecks, status: "live" },
-   { id: "training", icon: Dumbbell, status: "soon" },
- ];
+ function useRefresh() {
+   const qc = useQueryClient();
+   // Task changes also move the project counters, so refresh everything under "tasks".
 diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 82696bb..12b108e 100644
+index 12b108e..8f7bd48 100644
 --- a/packages/shared/src/index.ts
 +++ b/packages/shared/src/index.ts
-@@ -15,3 +15,4 @@ export * from "./reports";
- export * from "./backup";
+@@ -16,3 +16,4 @@ export * from "./backup";
  export * from "./rates";
  export * from "./feedback";
-+export * from "./tasks";
-diff --git a/packages/shared/src/tasks.ts b/packages/shared/src/tasks.ts
+ export * from "./tasks";
++export * from "./task-days";
+diff --git a/packages/shared/src/task-days.ts b/packages/shared/src/task-days.ts
 new file mode 100644
-index 0000000..28b6755
+index 0000000..1c62687
 --- /dev/null
-+++ b/packages/shared/src/tasks.ts
-@@ -0,0 +1,94 @@
-+import { z } from "zod";
-+import { categoryColorSchema } from "./categories";
-+import { transactionDateSchema } from "./transactions";
++++ b/packages/shared/src/task-days.ts
+@@ -0,0 +1,44 @@
++import type { Task } from "./tasks";
 +
-+const idSchema = z.cuid();
++/** A Date as YYYY-MM-DD in the time zone it is read in (the user's, when called in the browser). */
++export function localDay(now: Date): string {
++  const month = String(now.getMonth() + 1).padStart(2, "0");
++  const day = String(now.getDate()).padStart(2, "0");
++  return `${now.getFullYear()}-${month}-${day}`;
++}
 +
-+export const MAX_PROJECTS_PER_USER = 50;
-+export const MAX_TASKS_PER_USER = 5000;
-+/** The most tasks one list request returns. */
-+export const TASKS_LIST_LIMIT = 500;
++/** Moves a YYYY-MM-DD day by whole days. Calendar math, so daylight saving never shifts it. */
++export function addDays(day: string, by: number): string {
++  const [y, m, d] = day.split("-").map(Number);
++  const out = new Date(Date.UTC(y, m - 1, d + by));
++  return out.toISOString().slice(0, 10);
++}
 +
-+export const projectIdSchema = idSchema;
-+export const taskIdSchema = idSchema;
++export type TaskBuckets = {
++  /** Open tasks due before today, oldest first. */
++  overdue: Task[];
++  /** Open tasks due today. */
++  today: Task[];
++  /** Open tasks due after today, grouped by day, earliest day first. */
++  upcoming: { day: string; tasks: Task[] }[];
++  /** Open tasks with no due date. */
++  undated: Task[];
++};
 +
-+export const projectSchema = z.object({
-+  id: z.string(),
-+  name: z.string(),
-+  color: categoryColorSchema,
-+  /** Tasks in this project that are not done yet. Computed, never stored. */
-+  openTasks: z.number().int().nonnegative(),
-+  archivedAt: z.iso.datetime().nullable(),
-+  createdAt: z.iso.datetime(),
-+});
-+export type Project = z.infer<typeof projectSchema>;
-+
-+export const projectsResponseSchema = z.object({ projects: z.array(projectSchema) });
-+export type ProjectsResponse = z.infer<typeof projectsResponseSchema>;
-+
-+const projectNameSchema = z.string().trim().min(1).max(60);
-+
-+export const createProjectSchema = z.strictObject({
-+  name: projectNameSchema,
-+  color: categoryColorSchema.default("teal"),
-+});
-+export type CreateProjectInput = z.input<typeof createProjectSchema>;
-+
-+export const updateProjectSchema = z.strictObject({
-+  name: projectNameSchema.optional(),
-+  color: categoryColorSchema.optional(),
-+  archived: z.boolean().optional(),
-+});
-+export type UpdateProjectInput = z.input<typeof updateProjectSchema>;
-+
-+export const taskSchema = z.object({
-+  id: z.string(),
-+  /** null = the Inbox: a task that belongs to no project. */
-+  projectId: z.string().nullable(),
-+  title: z.string(),
-+  notes: z.string().nullable(),
-+  /** A calendar day, no time. */
-+  dueDate: transactionDateSchema.nullable(),
-+  completedAt: z.iso.datetime().nullable(),
-+  createdAt: z.iso.datetime(),
-+});
-+export type Task = z.infer<typeof taskSchema>;
-+
-+export const tasksResponseSchema = z.object({
-+  tasks: z.array(taskSchema),
-+  /** True when more tasks matched than TASKS_LIST_LIMIT, so the list is cut. */
-+  truncated: z.boolean(),
-+});
-+export type TasksResponse = z.infer<typeof tasksResponseSchema>;
-+
-+/** `inbox` = tasks without a project. Leave out for every project. */
-+export const taskScopeSchema = z.union([z.literal("inbox"), idSchema]);
-+
-+export const listTasksQuerySchema = z.object({
-+  projectId: taskScopeSchema.optional(),
-+  status: z.enum(["open", "done", "all"]).default("open"),
-+});
-+export type ListTasksQuery = z.infer<typeof listTasksQuerySchema>;
-+
-+const titleSchema = z.string().trim().min(1).max(200);
-+const notesSchema = z.string().trim().max(2000);
-+
-+export const createTaskSchema = z.strictObject({
-+  title: titleSchema,
-+  notes: notesSchema.optional(),
-+  /** Leave out or null for the Inbox. */
-+  projectId: idSchema.nullable().optional(),
-+  dueDate: transactionDateSchema.optional(),
-+});
-+export type CreateTaskInput = z.input<typeof createTaskSchema>;
-+
-+export const updateTaskSchema = z.strictObject({
-+  title: titleSchema.optional(),
-+  /** null or an empty string clears the notes. */
-+  notes: notesSchema.nullable().optional(),
-+  projectId: idSchema.nullable().optional(),
-+  dueDate: transactionDateSchema.nullable().optional(),
-+  /** true marks it done now, false opens it again. */
-+  completed: z.boolean().optional(),
-+});
-+export type UpdateTaskInput = z.input<typeof updateTaskSchema>;
-diff --git a/packages/shared/src/tools.ts b/packages/shared/src/tools.ts
-index aadf9d9..dd2a493 100644
---- a/packages/shared/src/tools.ts
-+++ b/packages/shared/src/tools.ts
-@@ -5,7 +5,7 @@ export const toolIdSchema = z.enum(toolIds);
- export type ToolId = z.infer<typeof toolIdSchema>;
- 
- /** Tools that exist today. A tool is added here when it ships. */
--export const availableToolIds: readonly ToolId[] = ["money"];
-+export const availableToolIds: readonly ToolId[] = ["money", "tasks"];
- 
- /** How long a tool's data is kept after the user asks to delete it. */
- export const TOOL_DATA_GRACE_DAYS = 30;
- 
++/** Splits tasks by due date relative to `today`. Done tasks are ignored. Keeps the input order inside a group. */
++export function bucketTasks(tasks: Task[], today: string): TaskBuckets {
++  const buckets: TaskBuckets = { overdue: [], today: [], upcoming: [], undated: [] };
++  const byDay = new Map<string, Task[]>();
++  for (const task of tasks) {
++    if (task.completedAt !== null) continue;
++    if (task.dueDate === null) buckets.undated.push(task);
++    else if (task.dueDate < today) buckets.overdue.push(task);
++    else if (task.dueDate === today) buckets.today.push(task);
++    else byDay.set(task.dueDate, [...(byDay.get(task.dueDate) ?? []), task]);
++  }
++  buckets.overdue.sort((a, b) => (a.dueDate as string).localeCompare(b.dueDate as string));
++  buckets.upcoming = [...byDay.entries()]
++    .sort(([a], [b]) => a.localeCompare(b))
++    .map(([day, list]) => ({ day, tasks: list }));
++  return buckets;
++}
