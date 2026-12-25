@@ -1,4 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { MAX_TASKS_PER_USER, TASKS_LIST_LIMIT } from '@lifeos/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { TasksService } from './tasks.service';
@@ -11,6 +15,9 @@ const row = (over: Record<string, unknown> = {}) => ({
   notes: null,
   dueDate: null,
   completedAt: null,
+  priority: 0,
+  parentId: null,
+  labels: [],
   createdAt: now,
   ...over,
 });
@@ -23,7 +30,9 @@ function setup() {
       count: vi.fn().mockResolvedValue(0),
       create: vi
         .fn()
-        .mockImplementation(({ data }) => Promise.resolve(row(data))),
+        .mockImplementation(({ data }) =>
+          Promise.resolve(row({ ...data, labels: [] })),
+        ),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
@@ -31,6 +40,15 @@ function setup() {
       findFirst: vi.fn().mockResolvedValue({ id: 'p1' }),
       findMany: vi.fn().mockResolvedValue([]),
     },
+    taskLabel: {
+      count: vi.fn().mockResolvedValue(1),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
+    taskLabelLink: {
+      deleteMany: vi.fn().mockReturnValue('delete-links'),
+      createMany: vi.fn().mockReturnValue('create-links'),
+    },
+    $transaction: vi.fn().mockResolvedValue([]),
   };
   return { prisma, service: new TasksService(prisma as never) };
 }
@@ -41,6 +59,7 @@ describe('TasksService.list', () => {
     await service.list('u1', { status: 'open' });
     expect(prisma.task.findMany.mock.calls[0][0].where).toEqual({
       userId: 'u1',
+      parentId: null,
       completedAt: null,
     });
   });
@@ -50,12 +69,14 @@ describe('TasksService.list', () => {
     await service.list('u1', { status: 'done', projectId: 'inbox' });
     expect(prisma.task.findMany.mock.calls[0][0].where).toEqual({
       userId: 'u1',
+      parentId: null,
       projectId: null,
       completedAt: { not: null },
     });
     await service.list('u1', { status: 'all', projectId: 'p1' });
     expect(prisma.task.findMany.mock.calls[1][0].where).toEqual({
       userId: 'u1',
+      parentId: null,
       projectId: 'p1',
     });
   });
@@ -70,6 +91,41 @@ describe('TasksService.list', () => {
     const out = await service.list('u1', { status: 'open' });
     expect(out.tasks).toHaveLength(TASKS_LIST_LIMIT);
     expect(out.truncated).toBe(true);
+  });
+});
+
+describe('TasksService.list: labels, priorities and subtasks', () => {
+  it('filters by label and puts the most important first within a day', async () => {
+    const { prisma, service } = setup();
+    await service.list('u1', { status: 'open', labelId: 'l1' });
+    const call = prisma.task.findMany.mock.calls[0][0];
+    expect(call.where.labels).toEqual({ some: { labelId: 'l1' } });
+    expect(call.orderBy).toContainEqual({ priority: 'desc' });
+    const order = call.orderBy.map((o: object) => Object.keys(o)[0]);
+    expect(order.indexOf('dueDate')).toBeLessThan(order.indexOf('priority'));
+  });
+
+  it('returns label ids, priority and subtask progress', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findMany
+      .mockResolvedValueOnce([
+        row({ priority: 3, labels: [{ labelId: 'l1' }, { labelId: 'l2' }] }),
+      ])
+      .mockResolvedValueOnce([
+        { parentId: 't1', completedAt: now },
+        { parentId: 't1', completedAt: null },
+        { parentId: 't1', completedAt: null },
+      ]);
+    const { tasks } = await service.list('u1', { status: 'open' });
+    expect(tasks[0]).toMatchObject({
+      priority: 3,
+      labelIds: ['l1', 'l2'],
+      subtasks: { total: 3, done: 1 },
+    });
+    expect(prisma.task.findMany.mock.calls[1][0].where).toEqual({
+      userId: 'u1',
+      parentId: { in: ['t1'] },
+    });
   });
 });
 
@@ -158,6 +214,121 @@ describe('TasksService.remove', () => {
     await service.remove('u1', 't1');
     expect(prisma.task.deleteMany).toHaveBeenCalledWith({
       where: { id: 't1', userId: 'u1' },
+    });
+  });
+});
+
+describe('TasksService labels and priority', () => {
+  it('files a new task with its own labels and priority', async () => {
+    const { prisma, service } = setup();
+    prisma.taskLabel.count.mockResolvedValue(2);
+    await service.create('u1', {
+      title: 'x',
+      priority: 2,
+      labelIds: ['l1', 'l1', 'l2'],
+    });
+    const data = prisma.task.create.mock.calls[0][0].data;
+    expect(data.priority).toBe(2);
+    expect(data.labels.create).toEqual([{ labelId: 'l1' }, { labelId: 'l2' }]);
+  });
+
+  it("refuses labels that aren't the user's", async () => {
+    const { prisma, service } = setup();
+    prisma.taskLabel.count.mockResolvedValue(0);
+    await expect(
+      service.create('u1', { title: 'x', labelIds: ['theirs'] }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.taskLabel.count.mock.calls[0][0].where).toEqual({
+      id: { in: ['theirs'] },
+      userId: 'u1',
+    });
+    expect(prisma.task.create).not.toHaveBeenCalled();
+  });
+
+  it('replaces the labels of an existing task in one transaction', async () => {
+    const { prisma, service } = setup();
+    await service.update('u1', 't1', { labelIds: ['l1'], priority: 1 });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.taskLabelLink.deleteMany).toHaveBeenCalledWith({
+      where: { taskId: 't1' },
+    });
+    expect(prisma.taskLabelLink.createMany).toHaveBeenCalledWith({
+      data: [{ taskId: 't1', labelId: 'l1' }],
+    });
+  });
+
+  it('clears all labels with an empty list', async () => {
+    const { prisma, service } = setup();
+    prisma.taskLabel.count.mockResolvedValue(0);
+    await service.update('u1', 't1', { labelIds: [] });
+    expect(prisma.taskLabelLink.deleteMany).toHaveBeenCalled();
+    expect(prisma.taskLabelLink.createMany).toHaveBeenCalledWith({ data: [] });
+  });
+});
+
+describe('TasksService subtasks', () => {
+  it('adds a subtask to a top-level task of the user, with only a title and notes', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue({ id: 't1' });
+    const out = await service.create('u1', {
+      title: 'Call the plumber',
+      parentId: 't1',
+      priority: 3,
+      dueDate: '2026-12-31',
+    });
+    expect(prisma.task.findFirst.mock.calls[0][0].where).toEqual({
+      id: 't1',
+      userId: 'u1',
+      parentId: null,
+    });
+    expect(prisma.task.create.mock.calls[0][0].data).toEqual({
+      userId: 'u1',
+      parentId: 't1',
+      title: 'Call the plumber',
+      notes: null,
+    });
+    expect(out.parentId).toBe('t1');
+  });
+
+  it('refuses a parent that is missing, someone else’s, or itself a subtask', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue(null);
+    await expect(
+      service.create('u1', { title: 'x', parentId: 'nope' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.task.create).not.toHaveBeenCalled();
+  });
+
+  it('stops at 50 subtasks per task', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue({ id: 't1' });
+    prisma.task.count.mockResolvedValueOnce(10).mockResolvedValueOnce(50);
+    await expect(
+      service.create('u1', { title: 'x', parentId: 't1' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('only lets a subtask change its title, notes and done state', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue(row({ parentId: 't0' }));
+    await expect(
+      service.update('u1', 't1', { priority: 3 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.update('u1', 't1', { dueDate: '2026-12-31' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await service.update('u1', 't1', { title: 'renamed', completed: true });
+    expect(prisma.task.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the subtasks of a task the user owns, oldest first', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findMany.mockResolvedValue([row({ id: 's1', parentId: 't1' })]);
+    const out = await service.subtasks('u1', 't1');
+    expect(out[0].parentId).toBe('t1');
+    expect(prisma.task.findMany.mock.calls[0][0]).toMatchObject({
+      where: { userId: 'u1', parentId: 't1' },
+      orderBy: { createdAt: 'asc' },
     });
   });
 });

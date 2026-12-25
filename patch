@@ -1,289 +1,1582 @@
-diff --git a/apps/api/src/tasks/task-days.spec.ts b/apps/api/src/tasks/task-days.spec.ts
+diff --git a/apps/api/src/tasks/labels.controller.ts b/apps/api/src/tasks/labels.controller.ts
 new file mode 100644
-index 0000000..2fdd544
+index 0000000..d858779
 --- /dev/null
-+++ b/apps/api/src/tasks/task-days.spec.ts
-@@ -0,0 +1,68 @@
-+import { addDays, bucketTasks, localDay, type Task } from '@lifeos/shared';
-+import { describe, expect, it } from 'vitest';
++++ b/apps/api/src/tasks/labels.controller.ts
+@@ -0,0 +1,76 @@
++import {
++  Body,
++  Controller,
++  Delete,
++  Get,
++  HttpCode,
++  Param,
++  Patch,
++  Post,
++} from '@nestjs/common';
++import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
++import {
++  createLabelSchema,
++  labelIdSchema,
++  labelSchema,
++  labelsResponseSchema,
++  updateLabelSchema,
++  type CreateLabelInput,
++  type UpdateLabelInput,
++} from '@lifeos/shared';
++import { CurrentUser } from '../auth/current-user.decorator';
++import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
++import { ZodValidationPipe } from '../common/zod-validation.pipe';
++import { RequireTool } from '../users/tools/tool-access';
++import { LabelsService } from './labels.service';
 +
-+const task = (id: string, dueDate: string | null, done = false): Task => ({
-+  id,
-+  projectId: null,
-+  title: id,
-+  notes: null,
-+  dueDate,
-+  completedAt: done ? '2026-12-01T00:00:00.000Z' : null,
-+  createdAt: '2026-12-01T00:00:00.000Z',
++const idPipe = new ZodValidationPipe(labelIdSchema);
++
++@ApiTags('tasks')
++@ApiBearerAuth()
++@ApiCookieAuth('access_token')
++@RequireTool('tasks')
++@Controller('tasks/labels')
++export class LabelsController {
++  constructor(private readonly labels: LabelsService) {}
++
++  @Get()
++  @ZodResponse(200, labelsResponseSchema)
++  @ApiErrors(401, 403)
++  async list(@CurrentUser() user: { id: string }) {
++    return { labels: await this.labels.list(user.id) };
++  }
++
++  @Post()
++  @ZodBody(createLabelSchema)
++  @ZodResponse(201, labelSchema)
++  @ApiErrors(400, 401, 403, 409)
++  create(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(createLabelSchema)) body: CreateLabelInput,
++  ) {
++    return this.labels.create(user.id, body);
++  }
++
++  @Patch(':id')
++  @ZodBody(updateLabelSchema)
++  @ZodResponse(200, labelSchema)
++  @ApiErrors(400, 401, 403, 404)
++  update(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Body(new ZodValidationPipe(updateLabelSchema)) body: UpdateLabelInput,
++  ) {
++    return this.labels.update(user.id, id, body);
++  }
++
++  @Delete(':id')
++  @HttpCode(204)
++  @ApiErrors(401, 403, 404)
++  async remove(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++  ) {
++    await this.labels.remove(user.id, id);
++  }
++}
+diff --git a/apps/api/src/tasks/labels.service.spec.ts b/apps/api/src/tasks/labels.service.spec.ts
+new file mode 100644
+index 0000000..f75c4e4
+--- /dev/null
++++ b/apps/api/src/tasks/labels.service.spec.ts
+@@ -0,0 +1,76 @@
++import { ConflictException, NotFoundException } from '@nestjs/common';
++import { MAX_LABELS_PER_USER } from '@lifeos/shared';
++import { describe, expect, it, vi } from 'vitest';
++import { LabelsService } from './labels.service';
++
++const created = new Date('2026-12-01T00:00:00.000Z');
++const label = (over: Record<string, unknown> = {}) => ({
++  id: 'l1',
++  name: 'urgent',
++  color: 'red',
++  createdAt: created,
++  ...over,
 +});
 +
-+describe('localDay', () => {
-+  it('uses the local calendar day, zero padded', () => {
-+    expect(localDay(new Date(2026, 0, 5, 23, 59))).toBe('2026-01-05');
-+    expect(localDay(new Date(2026, 11, 31, 0, 1))).toBe('2026-12-31');
-+  });
-+});
++function setup() {
++  const prisma = {
++    taskLabel: {
++      findMany: vi.fn().mockResolvedValue([label()]),
++      findFirst: vi.fn().mockResolvedValue(label()),
++      count: vi.fn().mockResolvedValue(0),
++      create: vi
++        .fn()
++        .mockImplementation(({ data }) => Promise.resolve(label(data))),
++      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
++      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++    },
++  };
++  return { prisma, service: new LabelsService(prisma as never) };
++}
 +
-+describe('addDays', () => {
-+  it('crosses month and year ends and leap days', () => {
-+    expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
-+    expect(addDays('2028-02-28', 1)).toBe('2028-02-29');
-+    expect(addDays('2026-03-01', -1)).toBe('2026-02-28');
-+    expect(addDays('2026-12-23', 0)).toBe('2026-12-23');
-+  });
-+});
-+
-+describe('bucketTasks', () => {
-+  const today = '2026-12-23';
-+  const all = [
-+    task('late-new', '2026-12-22'),
-+    task('late-old', '2026-12-01'),
-+    task('now', today),
-+    task('later-b', '2026-12-30'),
-+    task('later-a', '2026-12-24'),
-+    task('later-a2', '2026-12-24'),
-+    task('someday', null),
-+    task('finished', '2026-12-10', true),
-+  ];
-+
-+  it('splits open tasks by their due date', () => {
-+    const b = bucketTasks(all, today);
-+    expect(b.overdue.map((t) => t.id)).toEqual(['late-old', 'late-new']);
-+    expect(b.today.map((t) => t.id)).toEqual(['now']);
-+    expect(b.undated.map((t) => t.id)).toEqual(['someday']);
-+  });
-+
-+  it('groups upcoming tasks by day, earliest first, keeping list order inside a day', () => {
-+    const b = bucketTasks(all, today);
-+    expect(b.upcoming.map((g) => [g.day, g.tasks.map((t) => t.id)])).toEqual([
-+      ['2026-12-24', ['later-a', 'later-a2']],
-+      ['2026-12-30', ['later-b']],
++describe('LabelsService', () => {
++  it('lists only the user’s labels, by name', async () => {
++    const { prisma, service } = setup();
++    expect(await service.list('u1')).toEqual([
++      {
++        id: 'l1',
++        name: 'urgent',
++        color: 'red',
++        createdAt: '2026-12-01T00:00:00.000Z',
++      },
 +    ]);
++    expect(prisma.taskLabel.findMany).toHaveBeenCalledWith({
++      where: { userId: 'u1' },
++      orderBy: { name: 'asc' },
++    });
 +  });
 +
-+  it('ignores done tasks everywhere', () => {
-+    const b = bucketTasks(all, today);
-+    const ids = [
-+      ...b.overdue,
-+      ...b.today,
-+      ...b.undated,
-+      ...b.upcoming.flatMap((g) => g.tasks),
-+    ].map((t) => t.id);
-+    expect(ids).not.toContain('finished');
++  it('creates with the default color and enforces the limit', async () => {
++    const { prisma, service } = setup();
++    expect((await service.create('u1', { name: 'home' })).color).toBe('slate');
++    prisma.taskLabel.count.mockResolvedValue(MAX_LABELS_PER_USER);
++    await expect(service.create('u1', { name: 'more' })).rejects.toBeInstanceOf(
++      ConflictException,
++    );
++  });
++
++  it('renames and deletes only their own, and 404s otherwise', async () => {
++    const { prisma, service } = setup();
++    await service.update('u1', 'l1', { name: 'later' });
++    expect(prisma.taskLabel.updateMany.mock.calls[0][0].where).toEqual({
++      id: 'l1',
++      userId: 'u1',
++    });
++    await service.remove('u1', 'l1');
++    expect(prisma.taskLabel.deleteMany).toHaveBeenCalledWith({
++      where: { id: 'l1', userId: 'u1' },
++    });
++    prisma.taskLabel.findFirst.mockResolvedValue(null);
++    await expect(
++      service.update('u1', 'x', { name: 'n' }),
++    ).rejects.toBeInstanceOf(NotFoundException);
++    await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
++      NotFoundException,
++    );
 +  });
 +});
+diff --git a/apps/api/src/tasks/labels.service.ts b/apps/api/src/tasks/labels.service.ts
+new file mode 100644
+index 0000000..55fa81a
+--- /dev/null
++++ b/apps/api/src/tasks/labels.service.ts
+@@ -0,0 +1,70 @@
++import {
++  ConflictException,
++  Injectable,
++  NotFoundException,
++} from '@nestjs/common';
++import {
++  MAX_LABELS_PER_USER,
++  type CreateLabelInput,
++  type Label,
++  type UpdateLabelInput,
++} from '@lifeos/shared';
++import { PrismaService } from '../prisma/prisma.service';
++import { toLabelDto } from './tasks.mapper';
++
++@Injectable()
++export class LabelsService {
++  constructor(private readonly prisma: PrismaService) {}
++
++  async list(userId: string): Promise<Label[]> {
++    const rows = await this.prisma.taskLabel.findMany({
++      where: { userId },
++      orderBy: { name: 'asc' },
++    });
++    return rows.map((r: Parameters<typeof toLabelDto>[0]) => toLabelDto(r));
++  }
++
++  async create(userId: string, input: CreateLabelInput): Promise<Label> {
++    const count = await this.prisma.taskLabel.count({ where: { userId } });
++    if (count >= MAX_LABELS_PER_USER) {
++      throw new ConflictException(
++        `You can have up to ${MAX_LABELS_PER_USER} labels.`,
++      );
++    }
++    const row = await this.prisma.taskLabel.create({
++      data: { userId, name: input.name, color: input.color ?? 'slate' },
++    });
++    return toLabelDto(row);
++  }
++
++  async update(
++    userId: string,
++    id: string,
++    input: UpdateLabelInput,
++  ): Promise<Label> {
++    await this.getOwned(userId, id);
++    await this.prisma.taskLabel.updateMany({
++      where: { id, userId },
++      data: input,
++    });
++    return toLabelDto(await this.getOwned(userId, id));
++  }
++
++  /** Removes the label from every task that had it (the link rows cascade). */
++  async remove(userId: string, id: string): Promise<void> {
++    await this.getOwned(userId, id);
++    await this.prisma.taskLabel.deleteMany({ where: { id, userId } });
++  }
++
++  async removeAllForUser(userId: string): Promise<void> {
++    await this.prisma.taskLabel.deleteMany({ where: { userId } });
++  }
++
++  private async getOwned(userId: string, id: string) {
++    const row = await this.prisma.taskLabel.findFirst({
++      where: { id, userId },
++    });
++    if (!row) throw new NotFoundException('Label not found');
++    return row;
++  }
++}
+diff --git a/apps/api/src/tasks/projects.service.spec.ts b/apps/api/src/tasks/projects.service.spec.ts
+index 985156d..a9da851 100644
+--- a/apps/api/src/tasks/projects.service.spec.ts
++++ b/apps/api/src/tasks/projects.service.spec.ts
+@@ -104,16 +104,22 @@ describe('TasksDataPurger', () => {
+         .mockImplementation(async () => void order.push('tasks')),
+       exportAll: vi.fn().mockResolvedValue({ projects: [], tasks: [] }),
+     };
++    const labels = {
++      removeAllForUser: vi
++        .fn()
++        .mockImplementation(async () => void order.push('labels')),
++    };
+     const purger = new TasksDataPurger(
+       registry as never,
+       projects as never,
++      labels as never,
+       tasks as never,
+     );
+     purger.onModuleInit();
+     expect(registry.register).toHaveBeenCalledWith(purger);
+     expect(purger.toolId).toBe('tasks');
+     await purger.purge('u1');
+-    expect(order).toEqual(['tasks', 'projects']);
++    expect(order).toEqual(['tasks', 'projects', 'labels']);
+     await expect(purger.export('u1')).resolves.toEqual({
+       projects: [],
+       tasks: [],
+diff --git a/apps/api/src/tasks/task-days.spec.ts b/apps/api/src/tasks/task-days.spec.ts
+index 2fdd544..392b5d6 100644
+--- a/apps/api/src/tasks/task-days.spec.ts
++++ b/apps/api/src/tasks/task-days.spec.ts
+@@ -8,6 +8,10 @@ const task = (id: string, dueDate: string | null, done = false): Task => ({
+   notes: null,
+   dueDate,
+   completedAt: done ? '2026-12-01T00:00:00.000Z' : null,
++  priority: 0,
++  labelIds: [],
++  parentId: null,
++  subtasks: { total: 0, done: 0 },
+   createdAt: '2026-12-01T00:00:00.000Z',
+ });
+ 
+diff --git a/apps/api/src/tasks/tasks-data-purger.ts b/apps/api/src/tasks/tasks-data-purger.ts
+index 700c9d9..1b238af 100644
+--- a/apps/api/src/tasks/tasks-data-purger.ts
++++ b/apps/api/src/tasks/tasks-data-purger.ts
+@@ -3,6 +3,7 @@ import {
+   ToolDataRegistry,
+   type ToolDataPurger,
+ } from '../users/tools/tool-data';
++import { LabelsService } from './labels.service';
+ import { ProjectsService } from './projects.service';
+ import { TasksService } from './tasks.service';
+ 
+@@ -13,6 +14,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
+   constructor(
+     private readonly registry: ToolDataRegistry,
+     private readonly projects: ProjectsService,
++    private readonly labels: LabelsService,
+     private readonly tasks: TasksService,
+   ) {}
+ 
+@@ -24,9 +26,10 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
+     return this.tasks.exportAll(userId);
+   }
+ 
+-  /** Tasks first, then projects. New Tasks tables go here (children first). */
++  /** Tasks first (their label links and subtasks cascade), then projects and labels. New Tasks tables go here (children first). */
+   async purge(userId: string) {
+     await this.tasks.removeAllForUser(userId);
+     await this.projects.removeAllForUser(userId);
++    await this.labels.removeAllForUser(userId);
+   }
+ }
+diff --git a/apps/api/src/tasks/tasks.controller.ts b/apps/api/src/tasks/tasks.controller.ts
+index 22ac27c..66e5f4a 100644
+--- a/apps/api/src/tasks/tasks.controller.ts
++++ b/apps/api/src/tasks/tasks.controller.ts
+@@ -44,6 +44,7 @@ export class TasksController {
+ 
+   @Get()
+   @ApiQuery({ name: 'projectId', required: false })
++  @ApiQuery({ name: 'labelId', required: false })
+   @ApiQuery({ name: 'status', required: false, enum: ['open', 'done', 'all'] })
+   @ZodResponse(200, tasksResponseSchema)
+   @ApiErrors(400, 401, 403)
+@@ -54,6 +55,19 @@ export class TasksController {
+     return this.tasks.list(user.id, query);
+   }
+ 
++  @Get(':id/subtasks')
++  @ZodResponse(200, tasksResponseSchema)
++  @ApiErrors(401, 403, 404)
++  async subtasks(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++  ) {
++    return {
++      tasks: await this.tasks.subtasks(user.id, id),
++      truncated: false,
++    };
++  }
++
+   @Post()
+   @ZodBody(createTaskSchema)
+   @ZodResponse(201, taskSchema)
+diff --git a/apps/api/src/tasks/tasks.mapper.ts b/apps/api/src/tasks/tasks.mapper.ts
+index 2b6f688..9df714b 100644
+--- a/apps/api/src/tasks/tasks.mapper.ts
++++ b/apps/api/src/tasks/tasks.mapper.ts
+@@ -1,4 +1,4 @@
+-import type { CategoryColor, Project, Task } from '@lifeos/shared';
++import type { CategoryColor, Label, Project, Task } from '@lifeos/shared';
+ 
+ type ProjectRow = {
+   id: string;
+@@ -15,9 +15,14 @@ type TaskRow = {
+   notes: string | null;
+   dueDate: Date | null;
+   completedAt: Date | null;
++  priority: number;
++  parentId: string | null;
++  labels?: { labelId: string }[];
+   createdAt: Date;
+ };
+ 
++type LabelRow = { id: string; name: string; color: string; createdAt: Date };
++
+ /** A calendar day ("2026-12-24") stored as UTC midnight. */
+ export const toDbDay = (day: string) => new Date(`${day}T00:00:00.000Z`);
+ const fromDbDay = (date: Date) => date.toISOString().slice(0, 10);
+@@ -33,7 +38,10 @@ export function toProjectDto(row: ProjectRow, openTasks = 0): Project {
+   };
+ }
+ 
+-export function toTaskDto(row: TaskRow): Task {
++export function toTaskDto(
++  row: TaskRow,
++  subtasks: { total: number; done: number } = { total: 0, done: 0 },
++): Task {
+   return {
+     id: row.id,
+     projectId: row.projectId,
+@@ -41,6 +49,19 @@ export function toTaskDto(row: TaskRow): Task {
+     notes: row.notes,
+     dueDate: row.dueDate ? fromDbDay(row.dueDate) : null,
+     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
++    priority: row.priority as Task['priority'],
++    labelIds: (row.labels ?? []).map((l) => l.labelId),
++    parentId: row.parentId,
++    subtasks,
++    createdAt: row.createdAt.toISOString(),
++  };
++}
++
++export function toLabelDto(row: LabelRow): Label {
++  return {
++    id: row.id,
++    name: row.name,
++    color: row.color as CategoryColor,
+     createdAt: row.createdAt.toISOString(),
+   };
+ }
+diff --git a/apps/api/src/tasks/tasks.module.ts b/apps/api/src/tasks/tasks.module.ts
+index 2e2f034..24b0e5b 100644
+--- a/apps/api/src/tasks/tasks.module.ts
++++ b/apps/api/src/tasks/tasks.module.ts
+@@ -1,5 +1,7 @@
+ import { Module } from '@nestjs/common';
+ import { UsersModule } from '../users/users.module';
++import { LabelsController } from './labels.controller';
++import { LabelsService } from './labels.service';
+ import { ProjectsController } from './projects.controller';
+ import { ProjectsService } from './projects.service';
+ import { TasksController } from './tasks.controller';
+@@ -8,7 +10,7 @@ import { TasksService } from './tasks.service';
+ 
+ @Module({
+   imports: [UsersModule],
+-  controllers: [ProjectsController, TasksController],
+-  providers: [ProjectsService, TasksService, TasksDataPurger],
++  controllers: [ProjectsController, LabelsController, TasksController],
++  providers: [ProjectsService, LabelsService, TasksService, TasksDataPurger],
+ })
+ export class TasksModule {}
+diff --git a/apps/api/src/tasks/tasks.service.spec.ts b/apps/api/src/tasks/tasks.service.spec.ts
+index 242be33..0a19f0b 100644
+--- a/apps/api/src/tasks/tasks.service.spec.ts
++++ b/apps/api/src/tasks/tasks.service.spec.ts
+@@ -1,4 +1,8 @@
+-import { ConflictException, NotFoundException } from '@nestjs/common';
++import {
++  BadRequestException,
++  ConflictException,
++  NotFoundException,
++} from '@nestjs/common';
+ import { MAX_TASKS_PER_USER, TASKS_LIST_LIMIT } from '@lifeos/shared';
+ import { describe, expect, it, vi } from 'vitest';
+ import { TasksService } from './tasks.service';
+@@ -11,6 +15,9 @@ const row = (over: Record<string, unknown> = {}) => ({
+   notes: null,
+   dueDate: null,
+   completedAt: null,
++  priority: 0,
++  parentId: null,
++  labels: [],
+   createdAt: now,
+   ...over,
+ });
+@@ -23,7 +30,9 @@ function setup() {
+       count: vi.fn().mockResolvedValue(0),
+       create: vi
+         .fn()
+-        .mockImplementation(({ data }) => Promise.resolve(row(data))),
++        .mockImplementation(({ data }) =>
++          Promise.resolve(row({ ...data, labels: [] })),
++        ),
+       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+     },
+@@ -31,6 +40,15 @@ function setup() {
+       findFirst: vi.fn().mockResolvedValue({ id: 'p1' }),
+       findMany: vi.fn().mockResolvedValue([]),
+     },
++    taskLabel: {
++      count: vi.fn().mockResolvedValue(1),
++      findMany: vi.fn().mockResolvedValue([]),
++    },
++    taskLabelLink: {
++      deleteMany: vi.fn().mockReturnValue('delete-links'),
++      createMany: vi.fn().mockReturnValue('create-links'),
++    },
++    $transaction: vi.fn().mockResolvedValue([]),
+   };
+   return { prisma, service: new TasksService(prisma as never) };
+ }
+@@ -41,6 +59,7 @@ describe('TasksService.list', () => {
+     await service.list('u1', { status: 'open' });
+     expect(prisma.task.findMany.mock.calls[0][0].where).toEqual({
+       userId: 'u1',
++      parentId: null,
+       completedAt: null,
+     });
+   });
+@@ -50,12 +69,14 @@ describe('TasksService.list', () => {
+     await service.list('u1', { status: 'done', projectId: 'inbox' });
+     expect(prisma.task.findMany.mock.calls[0][0].where).toEqual({
+       userId: 'u1',
++      parentId: null,
+       projectId: null,
+       completedAt: { not: null },
+     });
+     await service.list('u1', { status: 'all', projectId: 'p1' });
+     expect(prisma.task.findMany.mock.calls[1][0].where).toEqual({
+       userId: 'u1',
++      parentId: null,
+       projectId: 'p1',
+     });
+   });
+@@ -73,6 +94,41 @@ describe('TasksService.list', () => {
+   });
+ });
+ 
++describe('TasksService.list: labels, priorities and subtasks', () => {
++  it('filters by label and puts the most important first within a day', async () => {
++    const { prisma, service } = setup();
++    await service.list('u1', { status: 'open', labelId: 'l1' });
++    const call = prisma.task.findMany.mock.calls[0][0];
++    expect(call.where.labels).toEqual({ some: { labelId: 'l1' } });
++    expect(call.orderBy).toContainEqual({ priority: 'desc' });
++    const order = call.orderBy.map((o: object) => Object.keys(o)[0]);
++    expect(order.indexOf('dueDate')).toBeLessThan(order.indexOf('priority'));
++  });
++
++  it('returns label ids, priority and subtask progress', async () => {
++    const { prisma, service } = setup();
++    prisma.task.findMany
++      .mockResolvedValueOnce([
++        row({ priority: 3, labels: [{ labelId: 'l1' }, { labelId: 'l2' }] }),
++      ])
++      .mockResolvedValueOnce([
++        { parentId: 't1', completedAt: now },
++        { parentId: 't1', completedAt: null },
++        { parentId: 't1', completedAt: null },
++      ]);
++    const { tasks } = await service.list('u1', { status: 'open' });
++    expect(tasks[0]).toMatchObject({
++      priority: 3,
++      labelIds: ['l1', 'l2'],
++      subtasks: { total: 3, done: 1 },
++    });
++    expect(prisma.task.findMany.mock.calls[1][0].where).toEqual({
++      userId: 'u1',
++      parentId: { in: ['t1'] },
++    });
++  });
++});
++
+ describe('TasksService.create', () => {
+   it('stores a day-only due date and maps it back', async () => {
+     const { prisma, service } = setup();
+@@ -161,3 +217,118 @@ describe('TasksService.remove', () => {
+     });
+   });
+ });
++
++describe('TasksService labels and priority', () => {
++  it('files a new task with its own labels and priority', async () => {
++    const { prisma, service } = setup();
++    prisma.taskLabel.count.mockResolvedValue(2);
++    await service.create('u1', {
++      title: 'x',
++      priority: 2,
++      labelIds: ['l1', 'l1', 'l2'],
++    });
++    const data = prisma.task.create.mock.calls[0][0].data;
++    expect(data.priority).toBe(2);
++    expect(data.labels.create).toEqual([{ labelId: 'l1' }, { labelId: 'l2' }]);
++  });
++
++  it("refuses labels that aren't the user's", async () => {
++    const { prisma, service } = setup();
++    prisma.taskLabel.count.mockResolvedValue(0);
++    await expect(
++      service.create('u1', { title: 'x', labelIds: ['theirs'] }),
++    ).rejects.toBeInstanceOf(NotFoundException);
++    expect(prisma.taskLabel.count.mock.calls[0][0].where).toEqual({
++      id: { in: ['theirs'] },
++      userId: 'u1',
++    });
++    expect(prisma.task.create).not.toHaveBeenCalled();
++  });
++
++  it('replaces the labels of an existing task in one transaction', async () => {
++    const { prisma, service } = setup();
++    await service.update('u1', 't1', { labelIds: ['l1'], priority: 1 });
++    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
++    expect(prisma.taskLabelLink.deleteMany).toHaveBeenCalledWith({
++      where: { taskId: 't1' },
++    });
++    expect(prisma.taskLabelLink.createMany).toHaveBeenCalledWith({
++      data: [{ taskId: 't1', labelId: 'l1' }],
++    });
++  });
++
++  it('clears all labels with an empty list', async () => {
++    const { prisma, service } = setup();
++    prisma.taskLabel.count.mockResolvedValue(0);
++    await service.update('u1', 't1', { labelIds: [] });
++    expect(prisma.taskLabelLink.deleteMany).toHaveBeenCalled();
++    expect(prisma.taskLabelLink.createMany).toHaveBeenCalledWith({ data: [] });
++  });
++});
++
++describe('TasksService subtasks', () => {
++  it('adds a subtask to a top-level task of the user, with only a title and notes', async () => {
++    const { prisma, service } = setup();
++    prisma.task.findFirst.mockResolvedValue({ id: 't1' });
++    const out = await service.create('u1', {
++      title: 'Call the plumber',
++      parentId: 't1',
++      priority: 3,
++      dueDate: '2026-12-31',
++    });
++    expect(prisma.task.findFirst.mock.calls[0][0].where).toEqual({
++      id: 't1',
++      userId: 'u1',
++      parentId: null,
++    });
++    expect(prisma.task.create.mock.calls[0][0].data).toEqual({
++      userId: 'u1',
++      parentId: 't1',
++      title: 'Call the plumber',
++      notes: null,
++    });
++    expect(out.parentId).toBe('t1');
++  });
++
++  it('refuses a parent that is missing, someone else’s, or itself a subtask', async () => {
++    const { prisma, service } = setup();
++    prisma.task.findFirst.mockResolvedValue(null);
++    await expect(
++      service.create('u1', { title: 'x', parentId: 'nope' }),
++    ).rejects.toBeInstanceOf(NotFoundException);
++    expect(prisma.task.create).not.toHaveBeenCalled();
++  });
++
++  it('stops at 50 subtasks per task', async () => {
++    const { prisma, service } = setup();
++    prisma.task.findFirst.mockResolvedValue({ id: 't1' });
++    prisma.task.count.mockResolvedValueOnce(10).mockResolvedValueOnce(50);
++    await expect(
++      service.create('u1', { title: 'x', parentId: 't1' }),
++    ).rejects.toBeInstanceOf(ConflictException);
++  });
++
++  it('only lets a subtask change its title, notes and done state', async () => {
++    const { prisma, service } = setup();
++    prisma.task.findFirst.mockResolvedValue(row({ parentId: 't0' }));
++    await expect(
++      service.update('u1', 't1', { priority: 3 }),
++    ).rejects.toBeInstanceOf(BadRequestException);
++    await expect(
++      service.update('u1', 't1', { dueDate: '2026-12-31' }),
++    ).rejects.toBeInstanceOf(BadRequestException);
++    await service.update('u1', 't1', { title: 'renamed', completed: true });
++    expect(prisma.task.updateMany).toHaveBeenCalledTimes(1);
++  });
++
++  it('lists the subtasks of a task the user owns, oldest first', async () => {
++    const { prisma, service } = setup();
++    prisma.task.findMany.mockResolvedValue([row({ id: 's1', parentId: 't1' })]);
++    const out = await service.subtasks('u1', 't1');
++    expect(out[0].parentId).toBe('t1');
++    expect(prisma.task.findMany.mock.calls[0][0]).toMatchObject({
++      where: { userId: 'u1', parentId: 't1' },
++      orderBy: { createdAt: 'asc' },
++    });
++  });
++});
+diff --git a/apps/api/src/tasks/tasks.service.ts b/apps/api/src/tasks/tasks.service.ts
+index b99bbc2..3654f57 100644
+--- a/apps/api/src/tasks/tasks.service.ts
++++ b/apps/api/src/tasks/tasks.service.ts
+@@ -1,9 +1,11 @@
+ import {
++  BadRequestException,
+   ConflictException,
+   Injectable,
+   NotFoundException,
+ } from '@nestjs/common';
+ import {
++  MAX_SUBTASKS_PER_TASK,
+   MAX_TASKS_PER_USER,
+   TASKS_LIST_LIMIT,
+   type CreateTaskInput,
+@@ -13,21 +15,26 @@ import {
+   type UpdateTaskInput,
+ } from '@lifeos/shared';
+ import { PrismaService } from '../prisma/prisma.service';
+-import { toDbDay, toProjectDto, toTaskDto } from './tasks.mapper';
++import { toDbDay, toLabelDto, toProjectDto, toTaskDto } from './tasks.mapper';
++
++const WITH_LABELS = { labels: { select: { labelId: true } } } as const;
+ 
+ @Injectable()
+ export class TasksService {
+   constructor(private readonly prisma: PrismaService) {}
+ 
++  /** Top-level tasks only: subtasks are read through `subtasks()`. */
+   async list(userId: string, query: ListTasksQuery): Promise<TasksResponse> {
+     const rows = await this.prisma.task.findMany({
+       where: {
+         userId,
++        parentId: null,
+         ...(query.projectId === 'inbox'
+           ? { projectId: null }
+           : query.projectId
+             ? { projectId: query.projectId }
+             : {}),
++        ...(query.labelId && { labels: { some: { labelId: query.labelId } } }),
+         ...(query.status === 'open' && { completedAt: null }),
+         ...(query.status === 'done' && { completedAt: { not: null } }),
+       },
+@@ -37,18 +44,38 @@ export class TasksService {
+           : [
+               { completedAt: { sort: 'asc', nulls: 'first' } },
+               { dueDate: { sort: 'asc', nulls: 'last' } },
++              // Within a day, the most important first.
++              { priority: 'desc' },
+               { createdAt: 'desc' },
+             ],
++      include: WITH_LABELS,
+       // One extra row tells us whether the list was cut.
+       take: TASKS_LIST_LIMIT + 1,
+     });
+     const truncated = rows.length > TASKS_LIST_LIMIT;
++    const page = rows.slice(0, TASKS_LIST_LIMIT);
++    const counts = await this.subtaskCounts(
++      userId,
++      page.map((r: { id: string }) => r.id),
++    );
+     return {
+-      tasks: rows.slice(0, TASKS_LIST_LIMIT).map(toTaskDto),
++      tasks: page.map((r: Parameters<typeof toTaskDto>[0]) =>
++        toTaskDto(r, counts.get(r.id)),
++      ),
+       truncated,
+     };
+   }
+ 
++  async subtasks(userId: string, parentId: string): Promise<Task[]> {
++    await this.getOwned(userId, parentId);
++    const rows = await this.prisma.task.findMany({
++      where: { userId, parentId },
++      orderBy: { createdAt: 'asc' },
++      take: MAX_SUBTASKS_PER_TASK,
++    });
++    return rows.map((r: Parameters<typeof toTaskDto>[0]) => toTaskDto(r));
++  }
++
+   async create(userId: string, input: CreateTaskInput): Promise<Task> {
+     const count = await this.prisma.task.count({ where: { userId } });
+     if (count >= MAX_TASKS_PER_USER) {
+@@ -56,7 +83,36 @@ export class TasksService {
+         `You can have up to ${MAX_TASKS_PER_USER} tasks.`,
+       );
+     }
++
++    if (input.parentId) {
++      // A subtask: a title and notes, in a top-level task of the user's own.
++      const parent = await this.prisma.task.findFirst({
++        where: { id: input.parentId, userId, parentId: null },
++        select: { id: true },
++      });
++      if (!parent) throw new NotFoundException('Task not found');
++      const siblings = await this.prisma.task.count({
++        where: { userId, parentId: input.parentId },
++      });
++      if (siblings >= MAX_SUBTASKS_PER_TASK) {
++        throw new ConflictException(
++          `A task can have up to ${MAX_SUBTASKS_PER_TASK} subtasks.`,
++        );
++      }
++      const row = await this.prisma.task.create({
++        data: {
++          userId,
++          parentId: input.parentId,
++          title: input.title,
++          notes: input.notes || null,
++        },
++      });
++      return toTaskDto(row);
++    }
++
+     if (input.projectId) await this.assertProject(userId, input.projectId);
++    const labelIds = [...new Set(input.labelIds ?? [])];
++    if (labelIds.length) await this.assertLabels(userId, labelIds);
+     const row = await this.prisma.task.create({
+       data: {
+         userId,
+@@ -64,7 +120,12 @@ export class TasksService {
+         notes: input.notes || null,
+         projectId: input.projectId ?? null,
+         dueDate: input.dueDate ? toDbDay(input.dueDate) : null,
++        priority: input.priority ?? 0,
++        ...(labelIds.length && {
++          labels: { create: labelIds.map((labelId) => ({ labelId })) },
++        }),
+       },
++      include: WITH_LABELS,
+     });
+     return toTaskDto(row);
+   }
+@@ -75,25 +136,52 @@ export class TasksService {
+     input: UpdateTaskInput,
+   ): Promise<Task> {
+     const existing = await this.getOwned(userId, id);
++    const { completed, notes, dueDate, labelIds, ...rest } = input;
++
++    if (
++      existing.parentId &&
++      (rest.projectId !== undefined ||
++        rest.priority !== undefined ||
++        dueDate !== undefined ||
++        labelIds !== undefined)
++    ) {
++      throw new BadRequestException(
++        'A subtask only has a title, notes and a done state.',
++      );
++    }
+     if (input.projectId) await this.assertProject(userId, input.projectId);
+-    const { completed, notes, dueDate, ...rest } = input;
+-    await this.prisma.task.updateMany({
+-      where: { id, userId },
+-      data: {
+-        ...rest,
+-        ...(notes !== undefined && { notes: notes || null }),
+-        ...(dueDate !== undefined && {
+-          dueDate: dueDate ? toDbDay(dueDate) : null,
+-        }),
+-        // Completing a done task again keeps its original time.
+-        ...(completed !== undefined && {
+-          completedAt: completed ? (existing.completedAt ?? new Date()) : null,
++    const labels = labelIds ? [...new Set(labelIds)] : undefined;
++    if (labels?.length) await this.assertLabels(userId, labels);
++
++    const data = {
++      ...rest,
++      ...(notes !== undefined && { notes: notes || null }),
++      ...(dueDate !== undefined && {
++        dueDate: dueDate ? toDbDay(dueDate) : null,
++      }),
++      // Completing a done task again keeps its original time.
++      ...(completed !== undefined && {
++        completedAt: completed ? (existing.completedAt ?? new Date()) : null,
++      }),
++    };
++    if (labels) {
++      await this.prisma.$transaction([
++        this.prisma.task.updateMany({ where: { id, userId }, data }),
++        this.prisma.taskLabelLink.deleteMany({ where: { taskId: id } }),
++        this.prisma.taskLabelLink.createMany({
++          data: labels.map((labelId) => ({ taskId: id, labelId })),
+         }),
+-      },
+-    });
+-    return toTaskDto(await this.getOwned(userId, id));
++      ]);
++    } else {
++      await this.prisma.task.updateMany({ where: { id, userId }, data });
++    }
++
++    const row = await this.getOwned(userId, id);
++    const counts = await this.subtaskCounts(userId, [id]);
++    return toTaskDto(row, counts.get(id));
+   }
+ 
++  /** Also deletes its subtasks (the foreign key cascades). */
+   async remove(userId: string, id: string): Promise<void> {
+     await this.getOwned(userId, id);
+     await this.prisma.task.deleteMany({ where: { id, userId } });
+@@ -105,14 +193,19 @@ export class TasksService {
+ 
+   /** Everything the user stored, for "download my data". */
+   async exportAll(userId: string) {
+-    const [projects, tasks] = await Promise.all([
++    const [projects, labels, tasks] = await Promise.all([
+       this.prisma.taskProject.findMany({
+         where: { userId },
+         orderBy: { createdAt: 'asc' },
+       }),
++      this.prisma.taskLabel.findMany({
++        where: { userId },
++        orderBy: { createdAt: 'asc' },
++      }),
+       this.prisma.task.findMany({
+         where: { userId },
+         orderBy: { createdAt: 'asc' },
++        include: WITH_LABELS,
+       }),
+     ]);
+     return {
+@@ -123,12 +216,36 @@ export class TasksService {
+         archivedAt: p.archivedAt?.toISOString() ?? null,
+         createdAt: p.createdAt.toISOString(),
+       })),
+-      tasks: tasks.map(toTaskDto),
++      labels: labels.map((l: Parameters<typeof toLabelDto>[0]) =>
++        toLabelDto(l),
++      ),
++      tasks: tasks.map((t: Parameters<typeof toTaskDto>[0]) => toTaskDto(t)),
+     };
+   }
+ 
++  private async subtaskCounts(userId: string, parentIds: string[]) {
++    const counts = new Map<string, { total: number; done: number }>();
++    if (parentIds.length === 0) return counts;
++    const rows: { parentId: string | null; completedAt: Date | null }[] =
++      await this.prisma.task.findMany({
++        where: { userId, parentId: { in: parentIds } },
++        select: { parentId: true, completedAt: true },
++      });
++    for (const { parentId, completedAt } of rows) {
++      if (!parentId) continue;
++      const c = counts.get(parentId) ?? { total: 0, done: 0 };
++      c.total += 1;
++      if (completedAt) c.done += 1;
++      counts.set(parentId, c);
++    }
++    return counts;
++  }
++
+   private async getOwned(userId: string, id: string) {
+-    const row = await this.prisma.task.findFirst({ where: { id, userId } });
++    const row = await this.prisma.task.findFirst({
++      where: { id, userId },
++      include: WITH_LABELS,
++    });
+     if (!row) throw new NotFoundException('Task not found');
+     return row;
+   }
+@@ -141,4 +258,13 @@ export class TasksService {
+     });
+     if (!found) throw new NotFoundException('Project not found');
+   }
++
++  /** ...and only given the user's own labels. */
++  private async assertLabels(userId: string, labelIds: string[]) {
++    const found = await this.prisma.taskLabel.count({
++      where: { id: { in: labelIds }, userId },
++    });
++    if (found !== labelIds.length)
++      throw new NotFoundException('Label not found');
++  }
+ }
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index d62ea76..89c3681 100644
+index 89c3681..f3eff8c 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -165,7 +165,9 @@
-     "backup": "نسخة احتياطية",
-     "rates": "الأسعار",
+@@ -167,7 +167,8 @@
      "tasks": "المهام",
--    "projects": "المشاريع"
-+    "projects": "المشاريع",
-+    "today": "اليوم",
-+    "upcoming": "القادمة"
+     "projects": "المشاريع",
+     "today": "اليوم",
+-    "upcoming": "القادمة"
++    "upcoming": "القادمة",
++    "labels": "التصنيفات"
    },
    "Feedback": {
      "menu": "إرسال ملاحظات",
-@@ -327,6 +329,23 @@
-       "deleteTitle": "حذف «{name}»؟",
-       "deleteDescription": "سيُحذف المشروع وكل مهامه نهائيًا. للاحتفاظ بالمهام، أرشف المشروع بدلًا من ذلك.",
-       "delete": "حذف"
+@@ -346,6 +347,50 @@
+       "tomorrow": "غدًا · {date}",
+       "emptyTitle": "لا شيء قادم",
+       "emptyDescription": "المهام التي موعدها بعد اليوم تظهر هنا. والمهام التي تضيفها بالأعلى تُستحق غدًا."
 +    },
-+    "today": {
-+      "description": "ما يحتاج انتباهك الآن: المهام المتأخرة أولًا ثم مهام اليوم.",
-+      "allTasks": "كل المهام",
-+      "errorLoad": "تعذّر تحميل مهامك.",
-+      "overdueTitle": "متأخرة",
-+      "todayTitle": "اليوم",
-+      "emptyTitle": "لا شيء مستحق اليوم",
-+      "emptyDescription": "استمتع بوقت فراغك، أو أضف مهمة بالأعلى وستُستحق اليوم."
++    "priorityLabel": "الأولوية",
++    "priority": {
++      "0": "بلا",
++      "1": "منخفضة",
++      "2": "متوسطة",
++      "3": "عالية"
 +    },
-+    "upcoming": {
-+      "description": "ما هو قادم، يومًا بيوم.",
-+      "allTasks": "كل المهام",
-+      "errorLoad": "تعذّر تحميل مهامك.",
-+      "tomorrow": "غدًا · {date}",
-+      "emptyTitle": "لا شيء قادم",
-+      "emptyDescription": "المهام التي موعدها بعد اليوم تظهر هنا. والمهام التي تضيفها بالأعلى تُستحق غدًا."
++    "priorityAria": "الأولوية: {level}",
++    "labelsLabel": "التصنيفات",
++    "noLabels": "لا تصنيفات بعد. أنشئ بعضها من صفحة التصنيفات.",
++    "labelsFilterLabel": "تصفية حسب التصنيف",
++    "manageLabels": "إدارة التصنيفات",
++    "subtasksLabel": "المهام الفرعية",
++    "subtaskPlaceholder": "أضف مهمة فرعية…",
++    "subtaskDelete": "حذف المهمة الفرعية «{title}»",
++    "subtaskProgress": "أُنجزت {done} من {total} مهام فرعية",
++    "errorSubtaskLimit": "يمكن أن تحتوي المهمة على حتى {max} مهمة فرعية.",
++    "labels": {
++      "description": "صنّف مهامك بتصنيفات مثل مشاوير أو اتصال أو انتظار، ثم صفِّ بها.",
++      "backToTasks": "العودة إلى المهام",
++      "add": "تصنيف جديد",
++      "errorLoad": "تعذّر تحميل تصنيفاتك.",
++      "emptyTitle": "لا تصنيفات بعد",
++      "emptyDescription": "التصنيفات تتخطى المشاريع: يمكن أن يحمل المهمة الواحدة عدة تصنيفات.",
++      "createTitle": "تصنيف جديد",
++      "editTitle": "تعديل التصنيف",
++      "dialogDescription": "أعطه اسمًا قصيرًا ولونًا.",
++      "name": "الاسم",
++      "namePlaceholder": "مثال: مشاوير",
++      "color": "اللون",
++      "save": "حفظ",
++      "saving": "جارٍ الحفظ…",
++      "toastCreated": "تم إنشاء التصنيف.",
++      "toastSaved": "تم حفظ التصنيف.",
++      "toastDeleted": "تم حذف التصنيف.",
++      "errorSave": "تعذّر حفظ التصنيف. حاول مرة أخرى.",
++      "errorLimit": "يمكنك امتلاك حتى {max} تصنيفًا.",
++      "errorDelete": "تعذّر حذف التصنيف. حاول مرة أخرى.",
++      "deleteTitle": "حذف «{name}»؟",
++      "deleteDescription": "سيُزال من كل المهام التي تحمله. وتبقى المهام نفسها.",
++      "delete": "حذف",
++      "editAria": "تعديل التصنيف «{name}»",
++      "deleteAria": "حذف التصنيف «{name}»"
      }
    },
    "Settings": {
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index d8ea82a..ad51e93 100644
+index ad51e93..9efe097 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -165,7 +165,9 @@
-     "backup": "Backup",
-     "rates": "Rates",
+@@ -167,7 +167,8 @@
      "tasks": "Tasks",
--    "projects": "Projects"
-+    "projects": "Projects",
-+    "today": "Today",
-+    "upcoming": "Upcoming"
+     "projects": "Projects",
+     "today": "Today",
+-    "upcoming": "Upcoming"
++    "upcoming": "Upcoming",
++    "labels": "Labels"
    },
    "Feedback": {
      "menu": "Send feedback",
-@@ -327,6 +329,23 @@
-       "deleteTitle": "Delete \"{name}\"?",
-       "deleteDescription": "The project and every task in it will be deleted for good. To keep the tasks, archive the project instead.",
-       "delete": "Delete"
+@@ -346,6 +347,50 @@
+       "tomorrow": "Tomorrow · {date}",
+       "emptyTitle": "Nothing coming up",
+       "emptyDescription": "Tasks with a due date after today show up here. Tasks you add above are due tomorrow."
 +    },
-+    "today": {
-+      "description": "What needs your attention now: late tasks first, then today's.",
-+      "allTasks": "All tasks",
-+      "errorLoad": "Couldn't load your tasks.",
-+      "overdueTitle": "Overdue",
-+      "todayTitle": "Today",
-+      "emptyTitle": "Nothing due today",
-+      "emptyDescription": "Enjoy the free time, or add a task above. It will be due today."
++    "priorityLabel": "Priority",
++    "priority": {
++      "0": "None",
++      "1": "Low",
++      "2": "Medium",
++      "3": "High"
 +    },
-+    "upcoming": {
-+      "description": "What's coming up, day by day.",
-+      "allTasks": "All tasks",
-+      "errorLoad": "Couldn't load your tasks.",
-+      "tomorrow": "Tomorrow · {date}",
-+      "emptyTitle": "Nothing coming up",
-+      "emptyDescription": "Tasks with a due date after today show up here. Tasks you add above are due tomorrow."
++    "priorityAria": "Priority: {level}",
++    "labelsLabel": "Labels",
++    "noLabels": "No labels yet. Create some from the Labels page.",
++    "labelsFilterLabel": "Filter by label",
++    "manageLabels": "Manage labels",
++    "subtasksLabel": "Subtasks",
++    "subtaskPlaceholder": "Add a subtask…",
++    "subtaskDelete": "Delete subtask \"{title}\"",
++    "subtaskProgress": "{done} of {total} subtasks done",
++    "errorSubtaskLimit": "A task can have up to {max} subtasks.",
++    "labels": {
++      "description": "Tag tasks with labels like errands, call or waiting, then filter by them.",
++      "backToTasks": "Back to tasks",
++      "add": "New label",
++      "errorLoad": "Couldn't load your labels.",
++      "emptyTitle": "No labels yet",
++      "emptyDescription": "Labels cut across projects: one task can have several.",
++      "createTitle": "New label",
++      "editTitle": "Edit label",
++      "dialogDescription": "Give it a short name and a color.",
++      "name": "Name",
++      "namePlaceholder": "e.g. errands",
++      "color": "Color",
++      "save": "Save",
++      "saving": "Saving…",
++      "toastCreated": "Label created.",
++      "toastSaved": "Label saved.",
++      "toastDeleted": "Label deleted.",
++      "errorSave": "Couldn't save the label. Try again.",
++      "errorLimit": "You can have up to {max} labels.",
++      "errorDelete": "Couldn't delete the label. Try again.",
++      "deleteTitle": "Delete \"{name}\"?",
++      "deleteDescription": "It is removed from every task that has it. The tasks themselves stay.",
++      "delete": "Delete",
++      "editAria": "Edit label \"{name}\"",
++      "deleteAria": "Delete label \"{name}\""
      }
    },
    "Settings": {
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index ed1400d..14bc802 100644
+index 14bc802..b3d2e06 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -165,7 +165,9 @@
-     "backup": "Sauvegarde",
-     "rates": "Taux",
+@@ -167,7 +167,8 @@
      "tasks": "Tâches",
--    "projects": "Projets"
-+    "projects": "Projets",
-+    "today": "Aujourd'hui",
-+    "upcoming": "À venir"
+     "projects": "Projets",
+     "today": "Aujourd'hui",
+-    "upcoming": "À venir"
++    "upcoming": "À venir",
++    "labels": "Étiquettes"
    },
    "Feedback": {
      "menu": "Envoyer un avis",
-@@ -327,6 +329,23 @@
-       "deleteTitle": "Supprimer « {name} » ?",
-       "deleteDescription": "Le projet et toutes ses tâches seront supprimés définitivement. Pour garder les tâches, archivez plutôt le projet.",
-       "delete": "Supprimer"
+@@ -346,6 +347,50 @@
+       "tomorrow": "Demain · {date}",
+       "emptyTitle": "Rien à venir",
+       "emptyDescription": "Les tâches avec une échéance après aujourd'hui apparaissent ici. Celles que vous ajoutez ci-dessus sont prévues pour demain."
 +    },
-+    "today": {
-+      "description": "Ce qui demande votre attention maintenant : les tâches en retard d'abord, puis celles du jour.",
-+      "allTasks": "Toutes les tâches",
-+      "errorLoad": "Impossible de charger vos tâches.",
-+      "overdueTitle": "En retard",
-+      "todayTitle": "Aujourd'hui",
-+      "emptyTitle": "Rien à faire aujourd'hui",
-+      "emptyDescription": "Profitez du temps libre, ou ajoutez une tâche ci-dessus : elle sera prévue pour aujourd'hui."
++    "priorityLabel": "Priorité",
++    "priority": {
++      "0": "Aucune",
++      "1": "Basse",
++      "2": "Moyenne",
++      "3": "Haute"
 +    },
-+    "upcoming": {
-+      "description": "Ce qui arrive, jour après jour.",
-+      "allTasks": "Toutes les tâches",
-+      "errorLoad": "Impossible de charger vos tâches.",
-+      "tomorrow": "Demain · {date}",
-+      "emptyTitle": "Rien à venir",
-+      "emptyDescription": "Les tâches avec une échéance après aujourd'hui apparaissent ici. Celles que vous ajoutez ci-dessus sont prévues pour demain."
++    "priorityAria": "Priorité : {level}",
++    "labelsLabel": "Étiquettes",
++    "noLabels": "Aucune étiquette pour l'instant. Créez-en depuis la page Étiquettes.",
++    "labelsFilterLabel": "Filtrer par étiquette",
++    "manageLabels": "Gérer les étiquettes",
++    "subtasksLabel": "Sous-tâches",
++    "subtaskPlaceholder": "Ajouter une sous-tâche…",
++    "subtaskDelete": "Supprimer la sous-tâche « {title} »",
++    "subtaskProgress": "{done} sous-tâches sur {total} terminées",
++    "errorSubtaskLimit": "Une tâche peut avoir jusqu'à {max} sous-tâches.",
++    "labels": {
++      "description": "Marquez vos tâches avec des étiquettes (courses, appel, attente…) puis filtrez par étiquette.",
++      "backToTasks": "Retour aux tâches",
++      "add": "Nouvelle étiquette",
++      "errorLoad": "Impossible de charger vos étiquettes.",
++      "emptyTitle": "Aucune étiquette pour l'instant",
++      "emptyDescription": "Les étiquettes traversent les projets : une tâche peut en avoir plusieurs.",
++      "createTitle": "Nouvelle étiquette",
++      "editTitle": "Modifier l'étiquette",
++      "dialogDescription": "Donnez-lui un nom court et une couleur.",
++      "name": "Nom",
++      "namePlaceholder": "ex. courses",
++      "color": "Couleur",
++      "save": "Enregistrer",
++      "saving": "Enregistrement…",
++      "toastCreated": "Étiquette créée.",
++      "toastSaved": "Étiquette enregistrée.",
++      "toastDeleted": "Étiquette supprimée.",
++      "errorSave": "Impossible d'enregistrer l'étiquette. Réessayez.",
++      "errorLimit": "Vous pouvez avoir jusqu'à {max} étiquettes.",
++      "errorDelete": "Impossible de supprimer l'étiquette. Réessayez.",
++      "deleteTitle": "Supprimer « {name} » ?",
++      "deleteDescription": "Elle est retirée de toutes les tâches qui l'ont. Les tâches restent.",
++      "delete": "Supprimer",
++      "editAria": "Modifier l'étiquette « {name} »",
++      "deleteAria": "Supprimer l'étiquette « {name} »"
      }
    },
    "Settings": {
-diff --git a/apps/web/src/app/[locale]/(app)/tasks/today/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/today/page.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/tasks/labels/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/labels/page.tsx
 new file mode 100644
-index 0000000..0a2cc1a
+index 0000000..39696e5
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/tasks/today/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/tasks/labels/page.tsx
 @@ -0,0 +1,5 @@
-+import { TodayView } from "@/features/tasks/today-view";
++import { LabelsView } from "@/features/tasks/labels-view";
 +
-+export default function TodayPage() {
-+  return <TodayView />;
-+}
-diff --git a/apps/web/src/app/[locale]/(app)/tasks/upcoming/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/upcoming/page.tsx
-new file mode 100644
-index 0000000..7cc55e3
---- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/tasks/upcoming/page.tsx
-@@ -0,0 +1,5 @@
-+import { UpcomingView } from "@/features/tasks/upcoming-view";
-+
-+export default function UpcomingPage() {
-+  return <UpcomingView />;
++export default function LabelsPage() {
++  return <LabelsView />;
 +}
 diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index ae84b7d..dde6e6f 100644
+index dde6e6f..9ac2359 100644
 --- a/apps/web/src/features/shell/navigation.ts
 +++ b/apps/web/src/features/shell/navigation.ts
-@@ -2,6 +2,8 @@ import {
-   ArrowLeftRight,
-   Blocks,
-   Coins,
-+  CalendarCheck,
-+  CalendarDays,
-   DatabaseBackup,
-   FolderKanban,
-   Landmark,
-@@ -31,6 +33,8 @@ export type NavKey =
-   | "reports"
-   | "rates"
-   | "backup"
-+  | "today"
-+  | "upcoming"
+@@ -11,6 +11,7 @@ import {
+   ListChecks,
+   PiggyBank,
+   Repeat,
++  Tag,
+   Settings,
+   Tags,
+   Target,
+@@ -37,6 +38,7 @@ export type NavKey =
+   | "upcoming"
    | "tasks"
    | "projects"
++  | "labels"
    | "tools";
-@@ -58,6 +62,8 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "backup", href: "/money/backup", icon: DatabaseBackup, enabled: true },
-   ],
-   tasks: [
-+    { key: "today", href: "/tasks/today", icon: CalendarCheck, enabled: true },
-+    { key: "upcoming", href: "/tasks/upcoming", icon: CalendarDays, enabled: true },
+ 
+ export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
+@@ -66,6 +68,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
+     { key: "upcoming", href: "/tasks/upcoming", icon: CalendarDays, enabled: true },
      { key: "tasks", href: "/tasks", icon: ListChecks, enabled: true },
      { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
++    { key: "labels", href: "/tasks/labels", icon: Tag, enabled: true },
    ],
-diff --git a/apps/web/src/features/tasks/quick-add-task.tsx b/apps/web/src/features/tasks/quick-add-task.tsx
+ };
+ 
+diff --git a/apps/web/src/features/tasks/delete-label-dialog.tsx b/apps/web/src/features/tasks/delete-label-dialog.tsx
 new file mode 100644
-index 0000000..3fb4af9
+index 0000000..10490a5
 --- /dev/null
-+++ b/apps/web/src/features/tasks/quick-add-task.tsx
-@@ -0,0 +1,60 @@
++++ b/apps/web/src/features/tasks/delete-label-dialog.tsx
+@@ -0,0 +1,62 @@
 +"use client";
 +
-+import { MAX_TASKS_PER_USER } from "@lifeos/shared";
-+import { Plus } from "lucide-react";
++import type { Label } from "@lifeos/shared";
++import { useTranslations } from "next-intl";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { useDeleteLabel } from "./use-tasks";
++
++export function DeleteLabelDialog({
++  label,
++  onOpenChange,
++}: {
++  label: Label | null;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Tasks.labels");
++  const tc = useTranslations("Tasks");
++  const remove = useDeleteLabel();
++
++  return (
++    <Dialog open={!!label} onOpenChange={onOpenChange}>
++      {label && (
++        <DialogContent data-tool="tasks" className="sm:max-w-md">
++          <DialogHeader>
++            <DialogTitle className="text-xl font-extrabold" dir="auto">
++              {t("deleteTitle", { name: label.name })}
++            </DialogTitle>
++            <DialogDescription>{t("deleteDescription")}</DialogDescription>
++          </DialogHeader>
++          <DialogFooter>
++            <Button variant="outline" onClick={() => onOpenChange(false)}>
++              {tc("cancel")}
++            </Button>
++            <Button
++              variant="destructive"
++              disabled={remove.isPending}
++              onClick={() =>
++                remove.mutate(label.id, {
++                  onSuccess: () => {
++                    toast.success(t("toastDeleted"));
++                    onOpenChange(false);
++                  },
++                  onError: () => toast.error(t("errorDelete")),
++                })
++              }
++            >
++              {t("delete")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      )}
++    </Dialog>
++  );
++}
+diff --git a/apps/web/src/features/tasks/label-chip.tsx b/apps/web/src/features/tasks/label-chip.tsx
+new file mode 100644
+index 0000000..f930aec
+--- /dev/null
++++ b/apps/web/src/features/tasks/label-chip.tsx
+@@ -0,0 +1,17 @@
++import type { Label } from "@lifeos/shared";
++import { cn } from "@/lib/utils";
++import { projectColorClasses } from "./colors";
++
++export function LabelChip({ label, className }: { label: Label; className?: string }) {
++  return (
++    <span
++      className={cn(
++        "inline-flex max-w-40 items-center rounded-full px-2.5 py-0.5 text-xs font-bold",
++        projectColorClasses[label.color].tint,
++        className,
++      )}
++    >
++      <bdi className="truncate">{label.name}</bdi>
++    </span>
++  );
++}
+diff --git a/apps/web/src/features/tasks/label-dialog.tsx b/apps/web/src/features/tasks/label-dialog.tsx
+new file mode 100644
+index 0000000..475d828
+--- /dev/null
++++ b/apps/web/src/features/tasks/label-dialog.tsx
+@@ -0,0 +1,144 @@
++"use client";
++
++import {
++  CATEGORY_COLORS,
++  MAX_LABELS_PER_USER,
++  type CategoryColor,
++  type Label as TaskLabel,
++} from "@lifeos/shared";
++import { Check } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { ApiRequestError } from "@/lib/api";
++import { cn } from "@/lib/utils";
++import { projectColorClasses } from "./colors";
++import { useCreateLabel, useUpdateLabel } from "./use-tasks";
++
++export function LabelDialog({
++  open,
++  label,
++  onOpenChange,
++}: {
++  open: boolean;
++  /** Present when editing, absent when adding. */
++  label?: TaskLabel;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Tasks.labels");
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      <DialogContent data-tool="tasks" className="sm:max-w-md">
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">
++            {label ? t("editTitle") : t("createTitle")}
++          </DialogTitle>
++          <DialogDescription>{t("dialogDescription")}</DialogDescription>
++        </DialogHeader>
++        {open && <LabelForm label={label} onDone={() => onOpenChange(false)} />}
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function LabelForm({ label, onDone }: { label?: TaskLabel; onDone: () => void }) {
++  const t = useTranslations("Tasks.labels");
++  const tc = useTranslations("Tasks");
++  const tv = useTranslations("Validation");
++  const create = useCreateLabel();
++  const update = useUpdateLabel();
++  const pending = create.isPending || update.isPending;
++
++  const [name, setName] = useState(label?.name ?? "");
++  const [color, setColor] = useState<CategoryColor>(label?.color ?? "slate");
++  const [missingName, setMissingName] = useState(false);
++
++  function submit(event: React.FormEvent) {
++    event.preventDefault();
++    if (name.trim().length === 0) {
++      setMissingName(true);
++      return;
++    }
++    const callbacks = {
++      onSuccess: () => {
++        toast.success(t(label ? "toastSaved" : "toastCreated"));
++        onDone();
++      },
++      onError: (error: Error) =>
++        toast.error(
++          error instanceof ApiRequestError && error.status === 409
++            ? t("errorLimit", { max: MAX_LABELS_PER_USER })
++            : t("errorSave"),
++        ),
++    };
++    if (label) update.mutate({ id: label.id, input: { name: name.trim(), color } }, callbacks);
++    else create.mutate({ name: name.trim(), color }, callbacks);
++  }
++
++  return (
++    <form noValidate className="grid gap-5" onSubmit={submit}>
++      <div className="grid gap-2">
++        <Label htmlFor="label-name">{t("name")}</Label>
++        <Input
++          id="label-name"
++          dir="auto"
++          autoFocus
++          autoComplete="off"
++          maxLength={30}
++          placeholder={t("namePlaceholder")}
++          value={name}
++          onChange={(e) => setName(e.target.value)}
++          aria-invalid={missingName}
++        />
++        {missingName && (
++          <p role="alert" className="text-sm text-destructive">
++            {tv("required")}
++          </p>
++        )}
++      </div>
++
++      <fieldset className="grid gap-2">
++        <legend className="mb-1 text-sm font-bold">{t("color")}</legend>
++        <div className="flex flex-wrap gap-2">
++          {CATEGORY_COLORS.map((value) => (
++            <button
++              key={value}
++              type="button"
++              role="radio"
++              aria-checked={color === value}
++              aria-label={value}
++              onClick={() => setColor(value)}
++              className={cn(
++                "grid size-9 place-items-center rounded-full border-2 text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                projectColorClasses[value].swatch,
++                color === value ? "border-foreground" : "border-transparent",
++              )}
++            >
++              {color === value && <Check aria-hidden className="size-4" />}
++            </button>
++          ))}
++        </div>
++      </fieldset>
++
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {tc("cancel")}
++        </Button>
++        <Button type="submit" disabled={pending}>
++          {pending ? t("saving") : t("save")}
++        </Button>
++      </DialogFooter>
++    </form>
++  );
++}
+diff --git a/apps/web/src/features/tasks/labels-view.tsx b/apps/web/src/features/tasks/labels-view.tsx
+new file mode 100644
+index 0000000..d379137
+--- /dev/null
++++ b/apps/web/src/features/tasks/labels-view.tsx
+@@ -0,0 +1,107 @@
++"use client";
++
++import type { Label } from "@lifeos/shared";
++import { Pencil, Plus, Tag, Trash2 } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { Button } from "@/components/ui/button";
++import { Link } from "@/i18n/navigation";
++import { cn } from "@/lib/utils";
++import { DeleteLabelDialog } from "./delete-label-dialog";
++import { LabelChip } from "./label-chip";
++import { LabelDialog } from "./label-dialog";
++import { useLabels } from "./use-tasks";
++
++const iconButton =
++  "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary";
++
++export function LabelsView() {
++  const t = useTranslations("Tasks.labels");
++  const tc = useTranslations("Common");
++  const { data, isPending, isError, refetch } = useLabels();
++  // null = closed, {} = add, { label } = edit
++  const [dialog, setDialog] = useState<{ label?: Label } | null>(null);
++  const [deleting, setDeleting] = useState<Label | null>(null);
++  const labels = data?.labels ?? [];
++
++  return (
++    <div className="mx-auto grid max-w-3xl gap-6">
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++        <div className="flex gap-2">
++          <Button asChild variant="outline">
++            <Link href="/tasks">{t("backToTasks")}</Link>
++          </Button>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
++        </div>
++      </div>
++
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++      {isError && (
++        <div className="flex flex-wrap items-center gap-3">
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
++            {tc("retry")}
++          </Button>
++        </div>
++      )}
++
++      {data && labels.length === 0 && (
++        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
++          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
++            <Tag aria-hidden className="size-6" />
++          </span>
++          <h2 className="text-xl">{t("emptyTitle")}</h2>
++          <p className="text-muted-foreground">{t("emptyDescription")}</p>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
++        </section>
++      )}
++
++      {labels.length > 0 && (
++        <ul className="grid gap-3">
++          {labels.map((label) => (
++            <li
++              key={label.id}
++              className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-4"
++            >
++              <div className="min-w-0 flex-1">
++                <LabelChip label={label} className="max-w-full px-3 py-1 text-sm" />
++              </div>
++              <button
++                type="button"
++                className={iconButton}
++                aria-label={t("editAria", { name: label.name })}
++                onClick={() => setDialog({ label })}
++              >
++                <Pencil aria-hidden className="size-4" />
++              </button>
++              <button
++                type="button"
++                className={cn(iconButton, "hover:text-destructive")}
++                aria-label={t("deleteAria", { name: label.name })}
++                onClick={() => setDeleting(label)}
++              >
++                <Trash2 aria-hidden className="size-4" />
++              </button>
++            </li>
++          ))}
++        </ul>
++      )}
++
++      <LabelDialog
++        open={dialog !== null}
++        label={dialog?.label}
++        onOpenChange={(open) => !open && setDialog(null)}
++      />
++      <DeleteLabelDialog label={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
++    </div>
++  );
++}
+diff --git a/apps/web/src/features/tasks/priority.ts b/apps/web/src/features/tasks/priority.ts
+new file mode 100644
+index 0000000..7701e85
+--- /dev/null
++++ b/apps/web/src/features/tasks/priority.ts
+@@ -0,0 +1,8 @@
++import type { TaskPriority } from "@lifeos/shared";
++
++// Full class names on purpose: Tailwind only generates classes it can see in the source.
++export const priorityClasses: Record<Exclude<TaskPriority, 0>, string> = {
++  1: "text-cat-blue",
++  2: "text-cat-amber",
++  3: "text-cat-red",
++};
+diff --git a/apps/web/src/features/tasks/subtasks-list.tsx b/apps/web/src/features/tasks/subtasks-list.tsx
+new file mode 100644
+index 0000000..4ed3da9
+--- /dev/null
++++ b/apps/web/src/features/tasks/subtasks-list.tsx
+@@ -0,0 +1,125 @@
++"use client";
++
++import { MAX_SUBTASKS_PER_TASK, type Task } from "@lifeos/shared";
++import { Check, Trash2 } from "lucide-react";
 +import { useTranslations } from "next-intl";
 +import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
 +import { Input } from "@/components/ui/input";
 +import { ApiRequestError } from "@/lib/api";
-+import { useCreateTask } from "./use-tasks";
++import { cn } from "@/lib/utils";
++import { useCreateTask, useDeleteTask, useSubtasks, useUpdateTask } from "./use-tasks";
 +
-+/** One field, Enter to add. New tasks get the given project and due day (both optional). */
-+export function QuickAddTask({
-+  projectId,
-+  dueDate,
-+}: {
-+  projectId?: string | null;
-+  dueDate?: string;
-+}) {
++/** The checklist inside a task's edit dialog. Changes save right away, no Save button needed. */
++export function SubtasksList({ parent }: { parent: Task }) {
 +  const t = useTranslations("Tasks");
++  const { data, isPending } = useSubtasks(parent.id);
 +  const create = useCreateTask();
++  const update = useUpdateTask();
++  const remove = useDeleteTask();
 +  const [title, setTitle] = useState("");
++  const subtasks = data?.tasks ?? [];
 +
-+  function add(event: React.FormEvent) {
-+    event.preventDefault();
++  function add() {
 +    const clean = title.trim();
 +    if (!clean) return;
 +    create.mutate(
-+      { title: clean, projectId: projectId ?? null, dueDate },
++      { title: clean, parentId: parent.id },
 +      {
 +        onSuccess: () => setTitle(""),
 +        onError: (error) =>
 +          toast.error(
 +            error instanceof ApiRequestError && error.status === 409
-+              ? t("errorLimit", { max: MAX_TASKS_PER_USER })
++              ? t("errorSubtaskLimit", { max: MAX_SUBTASKS_PER_TASK })
 +              : t("errorSave"),
 +          ),
 +      },
@@ -291,520 +1584,787 @@ index 0000000..3fb4af9
 +  }
 +
 +  return (
-+    <form onSubmit={add} className="flex gap-2">
-+      <Input
-+        dir="auto"
-+        autoComplete="off"
-+        maxLength={200}
-+        aria-label={t("quickAddLabel")}
-+        placeholder={t("quickAddPlaceholder")}
-+        value={title}
-+        onChange={(e) => setTitle(e.target.value)}
-+      />
-+      <Button type="submit" disabled={create.isPending || title.trim().length === 0}>
-+        <Plus aria-hidden />
-+        {t("add")}
-+      </Button>
-+    </form>
++    <div className="grid gap-2">
++      <p className="text-sm font-bold">{t("subtasksLabel")}</p>
++      {isPending && <p className="text-sm text-muted-foreground">…</p>}
++      {subtasks.length > 0 && (
++        <ul className="grid gap-1">
++          {subtasks.map((sub) => {
++            const done = sub.completedAt !== null;
++            return (
++              <li key={sub.id} className="flex items-center gap-2">
++                <button
++                  type="button"
++                  role="checkbox"
++                  aria-checked={done}
++                  aria-label={
++                    done ? t("markOpen", { title: sub.title }) : t("markDone", { title: sub.title })
++                  }
++                  onClick={() =>
++                    update.mutate(
++                      { id: sub.id, input: { completed: !done } },
++                      { onError: () => toast.error(t("errorSave")) },
++                    )
++                  }
++                  className={cn(
++                    "grid size-6 shrink-0 place-items-center rounded-full border-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                    done
++                      ? "border-primary bg-primary text-primary-foreground"
++                      : "border-border text-transparent hover:border-primary",
++                  )}
++                >
++                  <Check aria-hidden className="size-3.5" />
++                </button>
++                <span
++                  dir="auto"
++                  className={cn(
++                    "min-w-0 flex-1 break-words",
++                    done && "text-muted-foreground line-through",
++                  )}
++                >
++                  {sub.title}
++                </span>
++                <button
++                  type="button"
++                  aria-label={t("subtaskDelete", { title: sub.title })}
++                  onClick={() =>
++                    remove.mutate(sub.id, { onError: () => toast.error(t("errorDelete")) })
++                  }
++                  className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary"
++                >
++                  <Trash2 aria-hidden className="size-4" />
++                </button>
++              </li>
++            );
++          })}
++        </ul>
++      )}
++      <div className="flex gap-2">
++        <Input
++          dir="auto"
++          autoComplete="off"
++          maxLength={200}
++          aria-label={t("subtaskPlaceholder")}
++          placeholder={t("subtaskPlaceholder")}
++          value={title}
++          onChange={(e) => setTitle(e.target.value)}
++          onKeyDown={(e) => {
++            // Enter adds the subtask instead of submitting the whole dialog.
++            if (e.key === "Enter") {
++              e.preventDefault();
++              add();
++            }
++          }}
++        />
++        <Button
++          type="button"
++          variant="outline"
++          disabled={create.isPending || title.trim().length === 0}
++          onClick={add}
++        >
++          {t("add")}
++        </Button>
++      </div>
++    </div>
 +  );
 +}
+diff --git a/apps/web/src/features/tasks/task-dialog.tsx b/apps/web/src/features/tasks/task-dialog.tsx
+index 8e8b661..637a05c 100644
+--- a/apps/web/src/features/tasks/task-dialog.tsx
++++ b/apps/web/src/features/tasks/task-dialog.tsx
+@@ -1,6 +1,14 @@
+ "use client";
+ 
+-import { MAX_TASKS_PER_USER, type Project, type Task } from "@lifeos/shared";
++import {
++  MAX_LABELS_PER_TASK,
++  MAX_TASKS_PER_USER,
++  TASK_PRIORITIES,
++  type Label as TaskLabel,
++  type Project,
++  type Task,
++  type TaskPriority,
++} from "@lifeos/shared";
+ import { useTranslations } from "next-intl";
+ import { useState } from "react";
+ import { toast } from "sonner";
+@@ -18,6 +26,9 @@ import { Label } from "@/components/ui/label";
+ import { OptionSelect } from "@/components/ui/select";
+ import { Textarea } from "@/components/ui/textarea";
+ import { ApiRequestError } from "@/lib/api";
++import { cn } from "@/lib/utils";
++import { LabelChip } from "./label-chip";
++import { SubtasksList } from "./subtasks-list";
+ import { useUpdateTask } from "./use-tasks";
+ 
+ const INBOX = "inbox";
+@@ -26,10 +37,12 @@ const INBOX = "inbox";
+ export function TaskDialog({
+   task,
+   projects,
++  labels,
+   onOpenChange,
+ }: {
+   task: Task | null;
+   projects: Project[];
++  labels: TaskLabel[];
+   onOpenChange: (open: boolean) => void;
+ }) {
+   const t = useTranslations("Tasks");
+@@ -41,7 +54,14 @@ export function TaskDialog({
+           <DialogTitle className="text-xl font-extrabold">{t("editTitle")}</DialogTitle>
+           <DialogDescription>{t("editDescription")}</DialogDescription>
+         </DialogHeader>
+-        {task && <TaskForm task={task} projects={projects} onDone={() => onOpenChange(false)} />}
++        {task && (
++          <TaskForm
++            task={task}
++            projects={projects}
++            labels={labels}
++            onDone={() => onOpenChange(false)}
++          />
++        )}
+       </DialogContent>
+     </Dialog>
+   );
+@@ -50,10 +70,12 @@ export function TaskDialog({
+ function TaskForm({
+   task,
+   projects,
++  labels,
+   onDone,
+ }: {
+   task: Task;
+   projects: Project[];
++  labels: TaskLabel[];
+   onDone: () => void;
+ }) {
+   const t = useTranslations("Tasks");
+@@ -64,7 +86,20 @@ function TaskForm({
+   const [notes, setNotes] = useState(task.notes ?? "");
+   const [projectId, setProjectId] = useState(task.projectId ?? INBOX);
+   const [dueDate, setDueDate] = useState(task.dueDate ?? "");
++  const [priority, setPriority] = useState<TaskPriority>(task.priority);
++  const [labelIds, setLabelIds] = useState<string[]>(task.labelIds);
+   const [missingTitle, setMissingTitle] = useState(false);
++  const isSubtask = task.parentId !== null;
++
++  function toggleLabel(id: string) {
++    setLabelIds((current) =>
++      current.includes(id)
++        ? current.filter((x) => x !== id)
++        : current.length < MAX_LABELS_PER_TASK
++          ? [...current, id]
++          : current,
++    );
++  }
+ 
+   // Archived projects stay selectable only for a task already in one.
+   const choices = projects.filter((p) => p.archivedAt === null || p.id === task.projectId);
+@@ -81,8 +116,13 @@ function TaskForm({
+         input: {
+           title: title.trim(),
+           notes: notes.trim() || null,
+-          projectId: projectId === INBOX ? null : projectId,
+-          dueDate: dueDate || null,
++          // A subtask only has a title and notes: the rest belongs to its parent.
++          ...(!isSubtask && {
++            projectId: projectId === INBOX ? null : projectId,
++            dueDate: dueDate || null,
++            priority,
++            labelIds,
++          }),
+         },
+       },
+       {
+@@ -134,36 +174,92 @@ function TaskForm({
+         />
+       </div>
+ 
+-      <div className="grid gap-2">
+-        <Label htmlFor="task-project">{t("projectLabel")}</Label>
+-        <OptionSelect
+-          id="task-project"
+-          value={projectId}
+-          onValueChange={setProjectId}
+-          options={[
+-            { value: INBOX, label: t("inbox") },
+-            ...choices.map((p) => ({ value: p.id, label: p.name })),
+-          ]}
+-        />
+-      </div>
++      {!isSubtask && (
++        <>
++          <div className="grid gap-2">
++            <Label htmlFor="task-project">{t("projectLabel")}</Label>
++            <OptionSelect
++              id="task-project"
++              value={projectId}
++              onValueChange={setProjectId}
++              options={[
++                { value: INBOX, label: t("inbox") },
++                ...choices.map((p) => ({ value: p.id, label: p.name })),
++              ]}
++            />
++          </div>
+ 
+-      <div className="grid gap-2">
+-        <Label htmlFor="task-due">{t("dueLabel")}</Label>
+-        <div className="flex gap-2">
+-          <Input
+-            id="task-due"
+-            type="date"
+-            dir="ltr"
+-            value={dueDate}
+-            onChange={(e) => setDueDate(e.target.value)}
+-          />
+-          {dueDate && (
+-            <Button type="button" variant="outline" onClick={() => setDueDate("")}>
+-              {t("clearDue")}
+-            </Button>
+-          )}
+-        </div>
+-      </div>
++          <div className="grid gap-2">
++            <Label htmlFor="task-due">{t("dueLabel")}</Label>
++            <div className="flex gap-2">
++              <Input
++                id="task-due"
++                type="date"
++                dir="ltr"
++                value={dueDate}
++                onChange={(e) => setDueDate(e.target.value)}
++              />
++              {dueDate && (
++                <Button type="button" variant="outline" onClick={() => setDueDate("")}>
++                  {t("clearDue")}
++                </Button>
++              )}
++            </div>
++          </div>
++
++          <fieldset className="grid gap-2">
++            <legend className="mb-1 text-sm font-bold">{t("priorityLabel")}</legend>
++            <div role="radiogroup" className="flex flex-wrap gap-2">
++              {TASK_PRIORITIES.map((value) => (
++                <button
++                  key={value}
++                  type="button"
++                  role="radio"
++                  aria-checked={priority === value}
++                  onClick={() => setPriority(value)}
++                  className={cn(
++                    "rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                    priority === value
++                      ? "border-primary bg-primary/10 text-primary"
++                      : "border-border text-muted-foreground hover:bg-muted",
++                  )}
++                >
++                  {t(`priority.${value}`)}
++                </button>
++              ))}
++            </div>
++          </fieldset>
++
++          <fieldset className="grid gap-2">
++            <legend className="mb-1 text-sm font-bold">{t("labelsLabel")}</legend>
++            {labels.length === 0 ? (
++              <p className="text-sm text-muted-foreground">{t("noLabels")}</p>
++            ) : (
++              <div className="flex flex-wrap gap-2">
++                {labels.map((label) => {
++                  const on = labelIds.includes(label.id);
++                  return (
++                    <button
++                      key={label.id}
++                      type="button"
++                      aria-pressed={on}
++                      onClick={() => toggleLabel(label.id)}
++                      className={cn(
++                        "rounded-full border-2 p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                        on ? "border-primary" : "border-transparent opacity-60 hover:opacity-100",
++                      )}
++                    >
++                      <LabelChip label={label} className="max-w-none px-3 py-1 text-sm" />
++                    </button>
++                  );
++                })}
++              </div>
++            )}
++          </fieldset>
++
++          <SubtasksList parent={task} />
++        </>
++      )}
+ 
+       <DialogFooter>
+         <Button type="button" variant="outline" onClick={onDone}>
 diff --git a/apps/web/src/features/tasks/task-row.tsx b/apps/web/src/features/tasks/task-row.tsx
-index e281927..86ff77e 100644
+index 86ff77e..4a79c22 100644
 --- a/apps/web/src/features/tasks/task-row.tsx
 +++ b/apps/web/src/features/tasks/task-row.tsx
-@@ -6,13 +6,6 @@ import { useFormatter, useTranslations } from "next-intl";
+@@ -1,14 +1,17 @@
+ "use client";
+ 
+-import type { Project, Task } from "@lifeos/shared";
+-import { Check, Pencil, Trash2 } from "lucide-react";
++import type { Label, Project, Task } from "@lifeos/shared";
++import { Check, Flag, ListTree, Pencil, Trash2 } from "lucide-react";
+ import { useFormatter, useTranslations } from "next-intl";
  import { cn } from "@/lib/utils";
++import { LabelChip } from "./label-chip";
++import { priorityClasses } from "./priority";
  import { ProjectDot } from "./project-dot";
  
--/** Today as YYYY-MM-DD in the user's own time zone, to compare with due dates. */
--export function todayDay(now = new Date()) {
--  const month = String(now.getMonth() + 1).padStart(2, "0");
--  const day = String(now.getDate()).padStart(2, "0");
--  return `${now.getFullYear()}-${month}-${day}`;
--}
--
  export function TaskRow({
    task,
    project,
++  labels = [],
+   today,
+   onToggle,
+   onEdit,
+@@ -17,6 +20,8 @@ export function TaskRow({
+   task: Task;
+   /** Shown as a small tag when the list mixes projects. */
+   project?: Project;
++  /** Every label of the user: the row shows the ones on this task. */
++  labels?: Label[];
+   today: string;
+   onToggle: () => void;
+   onEdit: () => void;
+@@ -26,6 +31,7 @@ export function TaskRow({
+   const format = useFormatter();
+   const done = task.completedAt !== null;
+   const overdue = !done && task.dueDate !== null && task.dueDate < today;
++  const taskLabels = labels.filter((l) => task.labelIds.includes(l.id));
+   const due = task.dueDate
+     ? format.dateTime(new Date(`${task.dueDate}T00:00:00`), { dateStyle: "medium" })
+     : null;
+@@ -57,7 +63,12 @@ export function TaskRow({
+         >
+           {task.title}
+         </p>
+-        {(due || project || task.notes) && (
++        {(due ||
++          project ||
++          task.notes ||
++          task.priority > 0 ||
++          task.subtasks.total > 0 ||
++          taskLabels.length > 0) && (
+           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+             {due && (
+               <span className={cn(overdue && "font-bold text-destructive")}>
+@@ -70,9 +81,44 @@ export function TaskRow({
+                 <bdi>{project.name}</bdi>
+               </span>
+             )}
++            {task.priority > 0 && (
++              <span
++                className={cn(
++                  "inline-flex items-center gap-1 font-bold",
++                  priorityClasses[task.priority as 1 | 2 | 3],
++                )}
++                title={t("priorityAria", { level: t(`priority.${task.priority}`) })}
++              >
++                <Flag aria-hidden className="size-3.5" />
++                <span className="sr-only">
++                  {t("priorityAria", { level: t(`priority.${task.priority}`) })}
++                </span>
++              </span>
++            )}
++            {task.subtasks.total > 0 && (
++              <span
++                className="inline-flex items-center gap-1"
++                title={t("subtaskProgress", {
++                  done: task.subtasks.done,
++                  total: task.subtasks.total,
++                })}
++              >
++                <ListTree aria-hidden className="size-3.5" />
++                <bdi>
++                  {task.subtasks.done}/{task.subtasks.total}
++                </bdi>
++              </span>
++            )}
+             {task.notes && <span className="truncate">{task.notes}</span>}
+           </p>
+         )}
++        {taskLabels.length > 0 && (
++          <p className="mt-1 flex flex-wrap gap-1.5">
++            {taskLabels.map((label) => (
++              <LabelChip key={label.id} label={label} />
++            ))}
++          </p>
++        )}
+       </div>
+ 
+       <button
 diff --git a/apps/web/src/features/tasks/task-section.tsx b/apps/web/src/features/tasks/task-section.tsx
-new file mode 100644
-index 0000000..cf2d622
---- /dev/null
+index cf2d622..f7de079 100644
+--- a/apps/web/src/features/tasks/task-section.tsx
 +++ b/apps/web/src/features/tasks/task-section.tsx
-@@ -0,0 +1,46 @@
-+"use client";
-+
-+import type { Project, Task } from "@lifeos/shared";
-+import { cn } from "@/lib/utils";
-+import { TaskRow } from "./task-row";
-+import type { useTaskActions } from "./use-task-actions";
-+
-+/** A headed list of tasks. Renders nothing when it is empty. */
-+export function TaskSection({
-+  heading,
-+  tone,
-+  tasks,
-+  projects,
-+  today,
-+  actions,
-+}: {
-+  heading: string;
-+  tone?: "danger";
-+  tasks: Task[];
-+  projects: Project[];
-+  today: string;
-+  actions: ReturnType<typeof useTaskActions>;
-+}) {
-+  if (tasks.length === 0) return null;
-+  const byId = new Map(projects.map((p) => [p.id, p] as const));
-+  return (
-+    <section className="grid gap-3">
-+      <h2 className={cn("text-xl", tone === "danger" && "text-destructive")}>
-+        {heading} <span className="text-base font-bold text-muted-foreground">{tasks.length}</span>
-+      </h2>
-+      <ul className="grid gap-2">
-+        {tasks.map((task) => (
-+          <TaskRow
-+            key={task.id}
-+            task={task}
-+            today={today}
-+            project={task.projectId ? byId.get(task.projectId) : undefined}
-+            onToggle={() => actions.toggle(task)}
-+            onEdit={() => actions.edit(task)}
-+            onDelete={() => actions.remove(task)}
-+          />
-+        ))}
-+      </ul>
-+    </section>
-+  );
-+}
-diff --git a/apps/web/src/features/tasks/tasks-view.tsx b/apps/web/src/features/tasks/tasks-view.tsx
-index 17398cd..aafc65b 100644
---- a/apps/web/src/features/tasks/tasks-view.tsx
-+++ b/apps/web/src/features/tasks/tasks-view.tsx
-@@ -1,20 +1,17 @@
+@@ -1,6 +1,6 @@
  "use client";
  
--import { MAX_TASKS_PER_USER, type Task } from "@lifeos/shared";
--import { ChevronDown, ChevronRight, ListChecks, Plus } from "lucide-react";
-+import { localDay, type Task } from "@lifeos/shared";
-+import { ChevronDown, ChevronRight, ListChecks } from "lucide-react";
- import { useTranslations } from "next-intl";
- import { useState } from "react";
--import { toast } from "sonner";
- import { Button } from "@/components/ui/button";
--import { Input } from "@/components/ui/input";
- import { Link } from "@/i18n/navigation";
--import { ApiRequestError } from "@/lib/api";
+-import type { Project, Task } from "@lifeos/shared";
++import type { Label, Project, Task } from "@lifeos/shared";
  import { cn } from "@/lib/utils";
--import { DeleteTaskDialog } from "./delete-task-dialog";
- import { ProjectDot } from "./project-dot";
--import { TaskDialog } from "./task-dialog";
--import { TaskRow, todayDay } from "./task-row";
--import { useCreateTask, useProjects, useTasks, useUpdateTask, type Scope } from "./use-tasks";
-+import { QuickAddTask } from "./quick-add-task";
-+import { TaskRow } from "./task-row";
-+import { useTaskActions } from "./use-task-actions";
-+import { useProjects, useTasks, type Scope } from "./use-tasks";
+ import { TaskRow } from "./task-row";
+ import type { useTaskActions } from "./use-task-actions";
+@@ -11,6 +11,7 @@ export function TaskSection({
+   tone,
+   tasks,
+   projects,
++  labels,
+   today,
+   actions,
+ }: {
+@@ -18,6 +19,7 @@ export function TaskSection({
+   tone?: "danger";
+   tasks: Task[];
+   projects: Project[];
++  labels: Label[];
+   today: string;
+   actions: ReturnType<typeof useTaskActions>;
+ }) {
+@@ -34,6 +36,7 @@ export function TaskSection({
+             key={task.id}
+             task={task}
+             today={today}
++            labels={labels}
+             project={task.projectId ? byId.get(task.projectId) : undefined}
+             onToggle={() => actions.toggle(task)}
+             onEdit={() => actions.edit(task)}
+diff --git a/apps/web/src/features/tasks/tasks-view.tsx b/apps/web/src/features/tasks/tasks-view.tsx
+index aafc65b..dd49e69 100644
+--- a/apps/web/src/features/tasks/tasks-view.tsx
++++ b/apps/web/src/features/tasks/tasks-view.tsx
+@@ -11,7 +11,8 @@ import { ProjectDot } from "./project-dot";
+ import { QuickAddTask } from "./quick-add-task";
+ import { TaskRow } from "./task-row";
+ import { useTaskActions } from "./use-task-actions";
+-import { useProjects, useTasks, type Scope } from "./use-tasks";
++import { LabelChip } from "./label-chip";
++import { useLabels, useProjects, useTasks, type Scope } from "./use-tasks";
  
  const chip =
    "inline-flex items-center gap-2 rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-@@ -23,15 +20,11 @@ export function TasksView() {
+@@ -20,10 +21,15 @@ export function TasksView() {
    const t = useTranslations("Tasks");
    const tc = useTranslations("Common");
    const [scope, setScope] = useState<Scope>("all");
--  const [title, setTitle] = useState("");
++  const [labelId, setLabelId] = useState<string | null>(null);
    const [showDone, setShowDone] = useState(false);
--  const [editing, setEditing] = useState<Task | null>(null);
--  const [deleting, setDeleting] = useState<Task | null>(null);
  
    const projects = useProjects();
-   const tasks = useTasks(scope);
--  const create = useCreateTask();
--  const update = useUpdateTask();
-+  const actions = useTaskActions();
+-  const tasks = useTasks(scope);
++  const labels = useLabels();
++  const allLabels = labels.data?.labels ?? [];
++  // A label deleted since it was picked stops filtering.
++  const effectiveLabel = allLabels.some((l) => l.id === labelId) ? labelId : null;
++  const tasks = useTasks(scope, effectiveLabel);
+   const actions = useTaskActions();
  
    const allProjects = projects.data?.projects ?? [];
-   const active = allProjects.filter((p) => p.archivedAt === null);
-@@ -42,36 +35,7 @@ export function TasksView() {
-   const list = tasks.data?.tasks ?? [];
-   const open = list.filter((x) => x.completedAt === null);
-   const done = list.filter((x) => x.completedAt !== null);
--  const today = todayDay();
--
--  function add(event: React.FormEvent) {
--    event.preventDefault();
--    const clean = title.trim();
--    if (!clean) return;
--    create.mutate(
--      {
--        title: clean,
--        // New tasks land in the project being viewed, otherwise in the Inbox.
--        projectId: effectiveScope === "all" || effectiveScope === "inbox" ? null : effectiveScope,
--      },
--      {
--        onSuccess: () => setTitle(""),
--        onError: (error) =>
--          toast.error(
--            error instanceof ApiRequestError && error.status === 409
--              ? t("errorLimit", { max: MAX_TASKS_PER_USER })
--              : t("errorSave"),
--          ),
--      },
--    );
--  }
--
--  function toggle(task: Task) {
--    update.mutate(
--      { id: task.id, input: { completed: task.completedAt === null } },
--      { onError: () => toast.error(t("errorSave")) },
--    );
--  }
-+  const today = localDay(new Date());
- 
-   const row = (task: Task) => (
-     <TaskRow
-@@ -79,9 +43,9 @@ export function TasksView() {
+@@ -42,6 +48,7 @@ export function TasksView() {
+       key={task.id}
        task={task}
        today={today}
++      labels={allLabels}
        project={effectiveScope === "all" && task.projectId ? byId.get(task.projectId) : undefined}
--      onToggle={() => toggle(task)}
--      onEdit={() => setEditing(task)}
--      onDelete={() => setDeleting(task)}
-+      onToggle={() => actions.toggle(task)}
-+      onEdit={() => actions.edit(task)}
-+      onDelete={() => actions.remove(task)}
-     />
-   );
- 
-@@ -94,21 +58,10 @@ export function TasksView() {
-         </Button>
+       onToggle={() => actions.toggle(task)}
+       onEdit={() => actions.edit(task)}
+@@ -103,6 +110,34 @@ export function TasksView() {
+         ))}
        </div>
  
--      <form onSubmit={add} className="flex gap-2">
--        <Input
--          dir="auto"
--          autoComplete="off"
--          maxLength={200}
--          aria-label={t("quickAddLabel")}
--          placeholder={t("quickAddPlaceholder")}
--          value={title}
--          onChange={(e) => setTitle(e.target.value)}
--        />
--        <Button type="submit" disabled={create.isPending || title.trim().length === 0}>
--          <Plus aria-hidden />
--          {t("add")}
--        </Button>
--      </form>
-+      {/* New tasks land in the project being viewed, otherwise in the Inbox. */}
-+      <QuickAddTask
-+        projectId={effectiveScope === "all" || effectiveScope === "inbox" ? null : effectiveScope}
-+      />
++      {allLabels.length > 0 && (
++        <div
++          role="group"
++          aria-label={t("labelsFilterLabel")}
++          className="flex flex-wrap items-center gap-2"
++        >
++          {allLabels.map((label) => (
++            <button
++              key={label.id}
++              type="button"
++              aria-pressed={effectiveLabel === label.id}
++              onClick={() => setLabelId(effectiveLabel === label.id ? null : label.id)}
++              className={cn(
++                "rounded-full border-2 p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                effectiveLabel === label.id
++                  ? "border-primary"
++                  : "border-transparent opacity-70 hover:opacity-100",
++              )}
++            >
++              <LabelChip label={label} />
++            </button>
++          ))}
++          <Link href="/tasks/labels" className="text-sm font-bold text-primary hover:underline">
++            {t("manageLabels")}
++          </Link>
++        </div>
++      )}
++
+       {tasks.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
  
-       <div role="group" aria-label={t("filterLabel")} className="flex flex-wrap gap-2">
-         {[
-@@ -199,15 +152,7 @@ export function TasksView() {
- 
-       {tasks.data?.truncated && <p className="text-sm text-muted-foreground">{t("truncated")}</p>}
- 
--      <TaskDialog
--        task={editing}
--        projects={allProjects}
--        onOpenChange={(openState) => !openState && setEditing(null)}
--      />
--      <DeleteTaskDialog
--        task={deleting}
--        onOpenChange={(openState) => !openState && setDeleting(null)}
--      />
-+      {actions.dialogs}
-     </div>
-   );
- }
+       {tasks.isError && (
 diff --git a/apps/web/src/features/tasks/today-view.tsx b/apps/web/src/features/tasks/today-view.tsx
-new file mode 100644
-index 0000000..d0d4e1b
---- /dev/null
+index d0d4e1b..cbe24f9 100644
+--- a/apps/web/src/features/tasks/today-view.tsx
 +++ b/apps/web/src/features/tasks/today-view.tsx
-@@ -0,0 +1,74 @@
-+"use client";
-+
-+import { bucketTasks, localDay } from "@lifeos/shared";
-+import { CalendarCheck } from "lucide-react";
-+import { useTranslations } from "next-intl";
-+import { Button } from "@/components/ui/button";
-+import { Link } from "@/i18n/navigation";
-+import { QuickAddTask } from "./quick-add-task";
-+import { TaskSection } from "./task-section";
-+import { useTaskActions } from "./use-task-actions";
-+import { useOpenTasks } from "./use-tasks";
-+
-+export function TodayView() {
-+  const t = useTranslations("Tasks.today");
-+  const tc = useTranslations("Common");
-+  const actions = useTaskActions();
-+  const { data, isPending, isError, refetch } = useOpenTasks();
-+
-+  const today = localDay(new Date());
-+  const { overdue, today: dueToday } = bucketTasks(data?.tasks ?? [], today);
-+  const empty = data && overdue.length === 0 && dueToday.length === 0;
-+
-+  return (
-+    <div className="mx-auto grid max-w-3xl gap-6">
-+      <div className="flex flex-wrap items-center justify-between gap-3">
-+        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <Button asChild variant="outline">
-+          <Link href="/tasks">{t("allTasks")}</Link>
-+        </Button>
-+      </div>
-+
-+      <QuickAddTask dueDate={today} />
-+
-+      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+      {isError && (
-+        <div className="flex flex-wrap items-center gap-3">
-+          <p role="alert" className="text-destructive">
-+            {t("errorLoad")}
-+          </p>
-+          <Button variant="outline" size="sm" onClick={() => refetch()}>
-+            {tc("retry")}
-+          </Button>
-+        </div>
-+      )}
-+
-+      {empty && (
-+        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
-+          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <CalendarCheck aria-hidden className="size-6" />
-+          </span>
-+          <h2 className="text-xl">{t("emptyTitle")}</h2>
-+          <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+        </section>
-+      )}
-+
-+      <TaskSection
-+        heading={t("overdueTitle")}
-+        tone="danger"
-+        tasks={overdue}
-+        projects={actions.projects}
-+        today={today}
-+        actions={actions}
-+      />
-+      <TaskSection
-+        heading={t("todayTitle")}
-+        tasks={dueToday}
-+        projects={actions.projects}
-+        today={today}
-+        actions={actions}
-+      />
-+      {actions.dialogs}
-+    </div>
-+  );
-+}
+@@ -58,6 +58,7 @@ export function TodayView() {
+         tone="danger"
+         tasks={overdue}
+         projects={actions.projects}
++        labels={actions.labels}
+         today={today}
+         actions={actions}
+       />
+@@ -65,6 +66,7 @@ export function TodayView() {
+         heading={t("todayTitle")}
+         tasks={dueToday}
+         projects={actions.projects}
++        labels={actions.labels}
+         today={today}
+         actions={actions}
+       />
 diff --git a/apps/web/src/features/tasks/upcoming-view.tsx b/apps/web/src/features/tasks/upcoming-view.tsx
-new file mode 100644
-index 0000000..1acb40a
---- /dev/null
+index 1acb40a..7f0c364 100644
+--- a/apps/web/src/features/tasks/upcoming-view.tsx
 +++ b/apps/web/src/features/tasks/upcoming-view.tsx
-@@ -0,0 +1,79 @@
-+"use client";
-+
-+import { addDays, bucketTasks, localDay } from "@lifeos/shared";
-+import { CalendarDays } from "lucide-react";
-+import { useFormatter, useTranslations } from "next-intl";
-+import { Button } from "@/components/ui/button";
-+import { Link } from "@/i18n/navigation";
-+import { QuickAddTask } from "./quick-add-task";
-+import { TaskSection } from "./task-section";
-+import { useTaskActions } from "./use-task-actions";
-+import { useOpenTasks } from "./use-tasks";
-+
-+export function UpcomingView() {
-+  const t = useTranslations("Tasks.upcoming");
-+  const tc = useTranslations("Common");
-+  const format = useFormatter();
-+  const actions = useTaskActions();
-+  const { data, isPending, isError, refetch } = useOpenTasks();
-+
-+  const today = localDay(new Date());
-+  const tomorrow = addDays(today, 1);
-+  const { upcoming } = bucketTasks(data?.tasks ?? [], today);
-+
-+  const label = (day: string) => {
-+    const text = format.dateTime(new Date(`${day}T00:00:00`), {
-+      weekday: "long",
-+      day: "numeric",
-+      month: "long",
-+    });
-+    return day === tomorrow ? t("tomorrow", { date: text }) : text;
-+  };
-+
-+  return (
-+    <div className="mx-auto grid max-w-3xl gap-6">
-+      <div className="flex flex-wrap items-center justify-between gap-3">
-+        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <Button asChild variant="outline">
-+          <Link href="/tasks">{t("allTasks")}</Link>
-+        </Button>
-+      </div>
-+
-+      <QuickAddTask dueDate={tomorrow} />
-+
-+      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+      {isError && (
-+        <div className="flex flex-wrap items-center gap-3">
-+          <p role="alert" className="text-destructive">
-+            {t("errorLoad")}
-+          </p>
-+          <Button variant="outline" size="sm" onClick={() => refetch()}>
-+            {tc("retry")}
-+          </Button>
-+        </div>
-+      )}
-+
-+      {data && upcoming.length === 0 && (
-+        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
-+          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <CalendarDays aria-hidden className="size-6" />
-+          </span>
-+          <h2 className="text-xl">{t("emptyTitle")}</h2>
-+          <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+        </section>
-+      )}
-+
-+      {upcoming.map((group) => (
-+        <TaskSection
-+          key={group.day}
-+          heading={label(group.day)}
-+          tasks={group.tasks}
-+          projects={actions.projects}
-+          today={today}
-+          actions={actions}
-+        />
-+      ))}
-+      {actions.dialogs}
-+    </div>
-+  );
-+}
+@@ -69,6 +69,7 @@ export function UpcomingView() {
+           heading={label(group.day)}
+           tasks={group.tasks}
+           projects={actions.projects}
++          labels={actions.labels}
+           today={today}
+           actions={actions}
+         />
 diff --git a/apps/web/src/features/tasks/use-task-actions.tsx b/apps/web/src/features/tasks/use-task-actions.tsx
-new file mode 100644
-index 0000000..3fe49bd
---- /dev/null
+index 3fe49bd..7817f16 100644
+--- a/apps/web/src/features/tasks/use-task-actions.tsx
 +++ b/apps/web/src/features/tasks/use-task-actions.tsx
-@@ -0,0 +1,39 @@
-+"use client";
-+
-+import type { Task } from "@lifeos/shared";
-+import { useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { DeleteTaskDialog } from "./delete-task-dialog";
-+import { TaskDialog } from "./task-dialog";
-+import { useProjects, useUpdateTask } from "./use-tasks";
-+
-+/** What every task list needs: tick a task, edit it, delete it. `dialogs` must be rendered once. */
-+export function useTaskActions() {
-+  const t = useTranslations("Tasks");
-+  const update = useUpdateTask();
-+  const projects = useProjects();
-+  const [editing, setEditing] = useState<Task | null>(null);
-+  const [deleting, setDeleting] = useState<Task | null>(null);
-+
-+  return {
-+    projects: projects.data?.projects ?? [],
-+    toggle: (task: Task) =>
-+      update.mutate(
-+        { id: task.id, input: { completed: task.completedAt === null } },
-+        { onError: () => toast.error(t("errorSave")) },
-+      ),
-+    edit: setEditing,
-+    remove: setDeleting,
-+    dialogs: (
-+      <>
-+        <TaskDialog
-+          task={editing}
-+          projects={projects.data?.projects ?? []}
-+          onOpenChange={(open) => !open && setEditing(null)}
-+        />
-+        <DeleteTaskDialog task={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
-+      </>
-+    ),
-+  };
-+}
+@@ -6,18 +6,20 @@ import { useState } from "react";
+ import { toast } from "sonner";
+ import { DeleteTaskDialog } from "./delete-task-dialog";
+ import { TaskDialog } from "./task-dialog";
+-import { useProjects, useUpdateTask } from "./use-tasks";
++import { useLabels, useProjects, useUpdateTask } from "./use-tasks";
+ 
+ /** What every task list needs: tick a task, edit it, delete it. `dialogs` must be rendered once. */
+ export function useTaskActions() {
+   const t = useTranslations("Tasks");
+   const update = useUpdateTask();
+   const projects = useProjects();
++  const labels = useLabels();
+   const [editing, setEditing] = useState<Task | null>(null);
+   const [deleting, setDeleting] = useState<Task | null>(null);
+ 
+   return {
+     projects: projects.data?.projects ?? [],
++    labels: labels.data?.labels ?? [],
+     toggle: (task: Task) =>
+       update.mutate(
+         { id: task.id, input: { completed: task.completedAt === null } },
+@@ -30,6 +32,7 @@ export function useTaskActions() {
+         <TaskDialog
+           task={editing}
+           projects={projects.data?.projects ?? []}
++          labels={labels.data?.labels ?? []}
+           onOpenChange={(open) => !open && setEditing(null)}
+         />
+         <DeleteTaskDialog task={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
 diff --git a/apps/web/src/features/tasks/use-tasks.ts b/apps/web/src/features/tasks/use-tasks.ts
-index c050f8b..8ae8b19 100644
+index 8ae8b19..d06f06d 100644
 --- a/apps/web/src/features/tasks/use-tasks.ts
 +++ b/apps/web/src/features/tasks/use-tasks.ts
-@@ -37,6 +37,14 @@ export function useTasks(scope: Scope) {
-   });
+@@ -2,12 +2,16 @@
+ 
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import type {
++  CreateLabelInput,
+   CreateProjectInput,
+   CreateTaskInput,
++  Label,
++  LabelsResponse,
+   Project,
+   ProjectsResponse,
+   Task,
+   TasksResponse,
++  UpdateLabelInput,
+   UpdateProjectInput,
+   UpdateTaskInput,
+ } from "@lifeos/shared";
+@@ -18,7 +22,9 @@ export type Scope = string;
+ 
+ export const tasksKey = ["tasks"] as const;
+ export const projectsKey = [...tasksKey, "projects"] as const;
+-const itemsKey = (scope: Scope) => [...tasksKey, "items", scope] as const;
++const itemsKey = (scope: Scope, labelId: string | null) =>
++  [...tasksKey, "items", scope, labelId] as const;
++export const labelsKey = [...tasksKey, "labels"] as const;
+ 
+ export function useProjects() {
+   // Includes archived ones, so showing them needs no refetch.
+@@ -29,11 +35,28 @@ export function useProjects() {
  }
  
-+/** Every open task of the user, whatever its project. The Today and Upcoming views split it by day. */
-+export function useOpenTasks() {
-+  return useQuery({
-+    queryKey: [...tasksKey, "items", "open"] as const,
-+    queryFn: () => api<TasksResponse>("/tasks/items?status=open"),
+ /** Open and done tasks of one scope in a single request; the view splits them. */
+-export function useTasks(scope: Scope) {
++export function useTasks(scope: Scope, labelId: string | null = null) {
+   const project = scope === "all" ? "" : `&projectId=${scope}`;
++  const label = labelId ? `&labelId=${labelId}` : "";
+   return useQuery({
+-    queryKey: itemsKey(scope),
+-    queryFn: () => api<TasksResponse>(`/tasks/items?status=all${project}`),
++    queryKey: itemsKey(scope, labelId),
++    queryFn: () => api<TasksResponse>(`/tasks/items?status=all${project}${label}`),
 +  });
 +}
 +
- function useRefresh() {
-   const qc = useQueryClient();
-   // Task changes also move the project counters, so refresh everything under "tasks".
-diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 12b108e..8f7bd48 100644
---- a/packages/shared/src/index.ts
-+++ b/packages/shared/src/index.ts
-@@ -16,3 +16,4 @@ export * from "./backup";
- export * from "./rates";
- export * from "./feedback";
- export * from "./tasks";
-+export * from "./task-days";
-diff --git a/packages/shared/src/task-days.ts b/packages/shared/src/task-days.ts
-new file mode 100644
-index 0000000..1c62687
---- /dev/null
-+++ b/packages/shared/src/task-days.ts
-@@ -0,0 +1,44 @@
-+import type { Task } from "./tasks";
-+
-+/** A Date as YYYY-MM-DD in the time zone it is read in (the user's, when called in the browser). */
-+export function localDay(now: Date): string {
-+  const month = String(now.getMonth() + 1).padStart(2, "0");
-+  const day = String(now.getDate()).padStart(2, "0");
-+  return `${now.getFullYear()}-${month}-${day}`;
++export function useLabels() {
++  return useQuery({
++    queryKey: labelsKey,
++    queryFn: () => api<LabelsResponse>("/tasks/labels"),
++  });
 +}
 +
-+/** Moves a YYYY-MM-DD day by whole days. Calendar math, so daylight saving never shifts it. */
-+export function addDays(day: string, by: number): string {
-+  const [y, m, d] = day.split("-").map(Number);
-+  const out = new Date(Date.UTC(y, m - 1, d + by));
-+  return out.toISOString().slice(0, 10);
++/** The subtasks of one task. Only fetched while its edit dialog is open. */
++export function useSubtasks(parentId: string | null) {
++  return useQuery({
++    queryKey: [...tasksKey, "subtasks", parentId] as const,
++    enabled: parentId !== null,
++    queryFn: () => api<TasksResponse>(`/tasks/items/${parentId}/subtasks`),
+   });
+ }
+ 
+@@ -102,3 +125,29 @@ export function useDeleteProject() {
+     onSuccess,
+   });
+ }
++
++export function useCreateLabel() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (input: CreateLabelInput) =>
++      api<Label>("/tasks/labels", { method: "POST", body: JSON.stringify(input) }),
++    onSuccess,
++  });
 +}
 +
-+export type TaskBuckets = {
-+  /** Open tasks due before today, oldest first. */
-+  overdue: Task[];
-+  /** Open tasks due today. */
-+  today: Task[];
-+  /** Open tasks due after today, grouped by day, earliest day first. */
-+  upcoming: { day: string; tasks: Task[] }[];
-+  /** Open tasks with no due date. */
-+  undated: Task[];
-+};
-+
-+/** Splits tasks by due date relative to `today`. Done tasks are ignored. Keeps the input order inside a group. */
-+export function bucketTasks(tasks: Task[], today: string): TaskBuckets {
-+  const buckets: TaskBuckets = { overdue: [], today: [], upcoming: [], undated: [] };
-+  const byDay = new Map<string, Task[]>();
-+  for (const task of tasks) {
-+    if (task.completedAt !== null) continue;
-+    if (task.dueDate === null) buckets.undated.push(task);
-+    else if (task.dueDate < today) buckets.overdue.push(task);
-+    else if (task.dueDate === today) buckets.today.push(task);
-+    else byDay.set(task.dueDate, [...(byDay.get(task.dueDate) ?? []), task]);
-+  }
-+  buckets.overdue.sort((a, b) => (a.dueDate as string).localeCompare(b.dueDate as string));
-+  buckets.upcoming = [...byDay.entries()]
-+    .sort(([a], [b]) => a.localeCompare(b))
-+    .map(([day, list]) => ({ day, tasks: list }));
-+  return buckets;
++export function useUpdateLabel() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: UpdateLabelInput }) =>
++      api<Label>(`/tasks/labels/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
++    onSuccess,
++  });
 +}
++
++export function useDeleteLabel() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (id: string) => api<void>(`/tasks/labels/${id}`, { method: "DELETE" }),
++    onSuccess,
++  });
++}
+diff --git a/packages/shared/src/tasks.ts b/packages/shared/src/tasks.ts
+index 28b6755..a46d03b 100644
+--- a/packages/shared/src/tasks.ts
++++ b/packages/shared/src/tasks.ts
+@@ -6,6 +6,9 @@ const idSchema = z.cuid();
+ 
+ export const MAX_PROJECTS_PER_USER = 50;
+ export const MAX_TASKS_PER_USER = 5000;
++export const MAX_LABELS_PER_USER = 50;
++export const MAX_LABELS_PER_TASK = 10;
++export const MAX_SUBTASKS_PER_TASK = 50;
+ /** The most tasks one list request returns. */
+ export const TASKS_LIST_LIMIT = 500;
+ 
+@@ -41,6 +44,37 @@ export const updateProjectSchema = z.strictObject({
+ });
+ export type UpdateProjectInput = z.input<typeof updateProjectSchema>;
+ 
++/** 0 none, 1 low, 2 medium, 3 high. */
++export const TASK_PRIORITIES = [0, 1, 2, 3] as const;
++export const prioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
++export type TaskPriority = z.infer<typeof prioritySchema>;
++
++export const labelIdSchema = idSchema;
++const labelNameSchema = z.string().trim().min(1).max(30);
++
++export const labelSchema = z.object({
++  id: z.string(),
++  name: z.string(),
++  color: categoryColorSchema,
++  createdAt: z.iso.datetime(),
++});
++export type Label = z.infer<typeof labelSchema>;
++
++export const labelsResponseSchema = z.object({ labels: z.array(labelSchema) });
++export type LabelsResponse = z.infer<typeof labelsResponseSchema>;
++
++export const createLabelSchema = z.strictObject({
++  name: labelNameSchema,
++  color: categoryColorSchema.default("slate"),
++});
++export type CreateLabelInput = z.input<typeof createLabelSchema>;
++
++export const updateLabelSchema = z.strictObject({
++  name: labelNameSchema.optional(),
++  color: categoryColorSchema.optional(),
++});
++export type UpdateLabelInput = z.input<typeof updateLabelSchema>;
++
+ export const taskSchema = z.object({
+   id: z.string(),
+   /** null = the Inbox: a task that belongs to no project. */
+@@ -50,6 +84,15 @@ export const taskSchema = z.object({
+   /** A calendar day, no time. */
+   dueDate: transactionDateSchema.nullable(),
+   completedAt: z.iso.datetime().nullable(),
++  priority: prioritySchema,
++  labelIds: z.array(z.string()),
++  /** Set on a subtask: the task it belongs to. Subtasks are one level deep. */
++  parentId: z.string().nullable(),
++  /** How many subtasks this task has, and how many of them are done. Computed. */
++  subtasks: z.object({
++    total: z.number().int().nonnegative(),
++    done: z.number().int().nonnegative(),
++  }),
+   createdAt: z.iso.datetime(),
+ });
+ export type Task = z.infer<typeof taskSchema>;
+@@ -66,6 +109,8 @@ export const taskScopeSchema = z.union([z.literal("inbox"), idSchema]);
+ 
+ export const listTasksQuerySchema = z.object({
+   projectId: taskScopeSchema.optional(),
++  /** Only tasks carrying this label. */
++  labelId: idSchema.optional(),
+   status: z.enum(["open", "done", "all"]).default("open"),
+ });
+ export type ListTasksQuery = z.infer<typeof listTasksQuerySchema>;
+@@ -79,6 +124,10 @@ export const createTaskSchema = z.strictObject({
+   /** Leave out or null for the Inbox. */
+   projectId: idSchema.nullable().optional(),
+   dueDate: transactionDateSchema.optional(),
++  priority: prioritySchema.optional(),
++  labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
++  /** Makes this a subtask of that task. A subtask only has a title and notes. */
++  parentId: idSchema.optional(),
+ });
+ export type CreateTaskInput = z.input<typeof createTaskSchema>;
+ 
+@@ -88,6 +137,9 @@ export const updateTaskSchema = z.strictObject({
+   notes: notesSchema.nullable().optional(),
+   projectId: idSchema.nullable().optional(),
+   dueDate: transactionDateSchema.nullable().optional(),
++  priority: prioritySchema.optional(),
++  /** Replaces the task's labels. */
++  labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
+   /** true marks it done now, false opens it again. */
+   completed: z.boolean().optional(),
+ });
+ 

@@ -167,7 +167,8 @@
     "tasks": "المهام",
     "projects": "المشاريع",
     "today": "اليوم",
-    "upcoming": "القادمة"
+    "upcoming": "القادمة",
+    "labels": "التصنيفات"
   },
   "Feedback": {
     "menu": "إرسال ملاحظات",
@@ -346,6 +347,50 @@
       "tomorrow": "غدًا · {date}",
       "emptyTitle": "لا شيء قادم",
       "emptyDescription": "المهام التي موعدها بعد اليوم تظهر هنا. والمهام التي تضيفها بالأعلى تُستحق غدًا."
+    },
+    "priorityLabel": "الأولوية",
+    "priority": {
+      "0": "بلا",
+      "1": "منخفضة",
+      "2": "متوسطة",
+      "3": "عالية"
+    },
+    "priorityAria": "الأولوية: {level}",
+    "labelsLabel": "التصنيفات",
+    "noLabels": "لا تصنيفات بعد. أنشئ بعضها من صفحة التصنيفات.",
+    "labelsFilterLabel": "تصفية حسب التصنيف",
+    "manageLabels": "إدارة التصنيفات",
+    "subtasksLabel": "المهام الفرعية",
+    "subtaskPlaceholder": "أضف مهمة فرعية…",
+    "subtaskDelete": "حذف المهمة الفرعية «{title}»",
+    "subtaskProgress": "أُنجزت {done} من {total} مهام فرعية",
+    "errorSubtaskLimit": "يمكن أن تحتوي المهمة على حتى {max} مهمة فرعية.",
+    "labels": {
+      "description": "صنّف مهامك بتصنيفات مثل مشاوير أو اتصال أو انتظار، ثم صفِّ بها.",
+      "backToTasks": "العودة إلى المهام",
+      "add": "تصنيف جديد",
+      "errorLoad": "تعذّر تحميل تصنيفاتك.",
+      "emptyTitle": "لا تصنيفات بعد",
+      "emptyDescription": "التصنيفات تتخطى المشاريع: يمكن أن يحمل المهمة الواحدة عدة تصنيفات.",
+      "createTitle": "تصنيف جديد",
+      "editTitle": "تعديل التصنيف",
+      "dialogDescription": "أعطه اسمًا قصيرًا ولونًا.",
+      "name": "الاسم",
+      "namePlaceholder": "مثال: مشاوير",
+      "color": "اللون",
+      "save": "حفظ",
+      "saving": "جارٍ الحفظ…",
+      "toastCreated": "تم إنشاء التصنيف.",
+      "toastSaved": "تم حفظ التصنيف.",
+      "toastDeleted": "تم حذف التصنيف.",
+      "errorSave": "تعذّر حفظ التصنيف. حاول مرة أخرى.",
+      "errorLimit": "يمكنك امتلاك حتى {max} تصنيفًا.",
+      "errorDelete": "تعذّر حذف التصنيف. حاول مرة أخرى.",
+      "deleteTitle": "حذف «{name}»؟",
+      "deleteDescription": "سيُزال من كل المهام التي تحمله. وتبقى المهام نفسها.",
+      "delete": "حذف",
+      "editAria": "تعديل التصنيف «{name}»",
+      "deleteAria": "حذف التصنيف «{name}»"
     }
   },
   "Settings": {

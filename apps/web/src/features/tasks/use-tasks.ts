@@ -2,12 +2,16 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
+  CreateLabelInput,
   CreateProjectInput,
   CreateTaskInput,
+  Label,
+  LabelsResponse,
   Project,
   ProjectsResponse,
   Task,
   TasksResponse,
+  UpdateLabelInput,
   UpdateProjectInput,
   UpdateTaskInput,
 } from "@lifeos/shared";
@@ -18,7 +22,9 @@ export type Scope = string;
 
 export const tasksKey = ["tasks"] as const;
 export const projectsKey = [...tasksKey, "projects"] as const;
-const itemsKey = (scope: Scope) => [...tasksKey, "items", scope] as const;
+const itemsKey = (scope: Scope, labelId: string | null) =>
+  [...tasksKey, "items", scope, labelId] as const;
+export const labelsKey = [...tasksKey, "labels"] as const;
 
 export function useProjects() {
   // Includes archived ones, so showing them needs no refetch.
@@ -29,11 +35,28 @@ export function useProjects() {
 }
 
 /** Open and done tasks of one scope in a single request; the view splits them. */
-export function useTasks(scope: Scope) {
+export function useTasks(scope: Scope, labelId: string | null = null) {
   const project = scope === "all" ? "" : `&projectId=${scope}`;
+  const label = labelId ? `&labelId=${labelId}` : "";
   return useQuery({
-    queryKey: itemsKey(scope),
-    queryFn: () => api<TasksResponse>(`/tasks/items?status=all${project}`),
+    queryKey: itemsKey(scope, labelId),
+    queryFn: () => api<TasksResponse>(`/tasks/items?status=all${project}${label}`),
+  });
+}
+
+export function useLabels() {
+  return useQuery({
+    queryKey: labelsKey,
+    queryFn: () => api<LabelsResponse>("/tasks/labels"),
+  });
+}
+
+/** The subtasks of one task. Only fetched while its edit dialog is open. */
+export function useSubtasks(parentId: string | null) {
+  return useQuery({
+    queryKey: [...tasksKey, "subtasks", parentId] as const,
+    enabled: parentId !== null,
+    queryFn: () => api<TasksResponse>(`/tasks/items/${parentId}/subtasks`),
   });
 }
 
@@ -99,6 +122,32 @@ export function useDeleteProject() {
   const onSuccess = useRefresh();
   return useMutation({
     mutationFn: (id: string) => api<void>(`/tasks/projects/${id}`, { method: "DELETE" }),
+    onSuccess,
+  });
+}
+
+export function useCreateLabel() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (input: CreateLabelInput) =>
+      api<Label>("/tasks/labels", { method: "POST", body: JSON.stringify(input) }),
+    onSuccess,
+  });
+}
+
+export function useUpdateLabel() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: UpdateLabelInput }) =>
+      api<Label>(`/tasks/labels/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+    onSuccess,
+  });
+}
+
+export function useDeleteLabel() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/tasks/labels/${id}`, { method: "DELETE" }),
     onSuccess,
   });
 }

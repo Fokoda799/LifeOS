@@ -44,6 +44,7 @@ export class TasksController {
 
   @Get()
   @ApiQuery({ name: 'projectId', required: false })
+  @ApiQuery({ name: 'labelId', required: false })
   @ApiQuery({ name: 'status', required: false, enum: ['open', 'done', 'all'] })
   @ZodResponse(200, tasksResponseSchema)
   @ApiErrors(400, 401, 403)
@@ -52,6 +53,19 @@ export class TasksController {
     @Query(new ZodValidationPipe(listTasksQuerySchema)) query: ListTasksQuery,
   ) {
     return this.tasks.list(user.id, query);
+  }
+
+  @Get(':id/subtasks')
+  @ZodResponse(200, tasksResponseSchema)
+  @ApiErrors(401, 403, 404)
+  async subtasks(
+    @CurrentUser() user: { id: string },
+    @Param('id', idPipe) id: string,
+  ) {
+    return {
+      tasks: await this.tasks.subtasks(user.id, id),
+      truncated: false,
+    };
   }
 
   @Post()

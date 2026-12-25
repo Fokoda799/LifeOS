@@ -8,6 +8,10 @@ const task = (id: string, dueDate: string | null, done = false): Task => ({
   notes: null,
   dueDate,
   completedAt: done ? '2026-12-01T00:00:00.000Z' : null,
+  priority: 0,
+  labelIds: [],
+  parentId: null,
+  subtasks: { total: 0, done: 0 },
   createdAt: '2026-12-01T00:00:00.000Z',
 });
 
