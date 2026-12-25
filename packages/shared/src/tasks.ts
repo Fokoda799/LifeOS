@@ -49,6 +49,11 @@ export const TASK_PRIORITIES = [0, 1, 2, 3] as const;
 export const prioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 export type TaskPriority = z.infer<typeof prioritySchema>;
 
+/** Where a task stands on the board. `done` always goes with `completedAt` being set. */
+export const TASK_STATUSES = ["todo", "doing", "done"] as const;
+export const taskStatusSchema = z.enum(TASK_STATUSES);
+export type TaskStatus = z.infer<typeof taskStatusSchema>;
+
 export const labelIdSchema = idSchema;
 const labelNameSchema = z.string().trim().min(1).max(30);
 
@@ -84,6 +89,7 @@ export const taskSchema = z.object({
   /** A calendar day, no time. */
   dueDate: transactionDateSchema.nullable(),
   completedAt: z.iso.datetime().nullable(),
+  status: taskStatusSchema,
   priority: prioritySchema,
   labelIds: z.array(z.string()),
   /** Set on a subtask: the task it belongs to. Subtasks are one level deep. */
@@ -140,7 +146,9 @@ export const updateTaskSchema = z.strictObject({
   priority: prioritySchema.optional(),
   /** Replaces the task's labels. */
   labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
-  /** true marks it done now, false opens it again. */
+  /** true marks it done now, false opens it again (back to To do). */
   completed: z.boolean().optional(),
+  /** Moves the task on the board. `done` completes it, any other status reopens it. */
+  status: taskStatusSchema.optional(),
 });
 export type UpdateTaskInput = z.input<typeof updateTaskSchema>;

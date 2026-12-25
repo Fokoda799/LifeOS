@@ -168,7 +168,8 @@
     "projects": "Projets",
     "today": "Aujourd'hui",
     "upcoming": "À venir",
-    "labels": "Étiquettes"
+    "labels": "Étiquettes",
+    "board": "Tableau"
   },
   "Feedback": {
     "menu": "Envoyer un avis",
@@ -391,6 +392,17 @@
       "delete": "Supprimer",
       "editAria": "Modifier l'étiquette « {name} »",
       "deleteAria": "Supprimer l'étiquette « {name} »"
+    },
+    "board": {
+      "description": "Faites glisser les cartes entre les colonnes pour changer leur statut. Les cartes terminées sont des tâches accomplies.",
+      "column": {
+        "todo": "À faire",
+        "doing": "En cours",
+        "done": "Terminé"
+      },
+      "dragAria": "Déplacer {title}",
+      "moveAria": "Déplacer {title} vers",
+      "empty": "Rien ici"
     }
   },
   "Settings": {

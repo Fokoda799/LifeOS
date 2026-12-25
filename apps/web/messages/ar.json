@@ -168,7 +168,8 @@
     "projects": "المشاريع",
     "today": "اليوم",
     "upcoming": "القادمة",
-    "labels": "التصنيفات"
+    "labels": "التصنيفات",
+    "board": "اللوحة"
   },
   "Feedback": {
     "menu": "إرسال ملاحظات",
@@ -391,6 +392,17 @@
       "delete": "حذف",
       "editAria": "تعديل التصنيف «{name}»",
       "deleteAria": "حذف التصنيف «{name}»"
+    },
+    "board": {
+      "description": "اسحب البطاقات بين الأعمدة لتغيير حالتها. البطاقات في «تم» هي مهام مكتملة.",
+      "column": {
+        "todo": "للإنجاز",
+        "doing": "قيد التنفيذ",
+        "done": "تم"
+      },
+      "dragAria": "اسحب {title}",
+      "moveAria": "انقل {title} إلى",
+      "empty": "لا شيء هنا"
     }
   },
   "Settings": {

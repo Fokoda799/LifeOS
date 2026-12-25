@@ -168,7 +168,8 @@
     "projects": "Projects",
     "today": "Today",
     "upcoming": "Upcoming",
-    "labels": "Labels"
+    "labels": "Labels",
+    "board": "Board"
   },
   "Feedback": {
     "menu": "Send feedback",
@@ -391,6 +392,17 @@
       "delete": "Delete",
       "editAria": "Edit label \"{name}\"",
       "deleteAria": "Delete label \"{name}\""
+    },
+    "board": {
+      "description": "Drag cards between columns to change their status. Done cards are completed tasks.",
+      "column": {
+        "todo": "To do",
+        "doing": "In progress",
+        "done": "Done"
+      },
+      "dragAria": "Drag {title}",
+      "moveAria": "Move {title} to",
+      "empty": "Nothing here"
     }
   },
   "Settings": {
