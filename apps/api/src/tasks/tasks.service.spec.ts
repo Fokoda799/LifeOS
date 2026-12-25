@@ -15,6 +15,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   notes: null,
   dueDate: null,
   completedAt: null,
+  status: 'todo',
   priority: 0,
   parentId: null,
   labels: [],
@@ -188,6 +189,49 @@ describe('TasksService.update', () => {
     expect(prisma.task.updateMany.mock.calls[0][0].data.completedAt).toBe(
       before,
     );
+  });
+
+  it('moves a task between columns, keeping status and completedAt in step', async () => {
+    const { prisma, service } = setup();
+    await service.update('u1', 't1', { status: 'doing' });
+    expect(prisma.task.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: 'doing',
+      completedAt: null,
+    });
+    await service.update('u1', 't1', { status: 'done' });
+    const done = prisma.task.updateMany.mock.calls[1][0].data;
+    expect(done.status).toBe('done');
+    expect(done.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('reopens a done task into To do and a started one stays started', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue(
+      row({ status: 'done', completedAt: now }),
+    );
+    await service.update('u1', 't1', { status: 'doing' });
+    expect(prisma.task.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: 'doing',
+      completedAt: null,
+    });
+    await service.update('u1', 't1', { completed: false });
+    expect(prisma.task.updateMany.mock.calls[1][0].data.status).toBe('todo');
+    prisma.task.findFirst.mockResolvedValue(row({ status: 'doing' }));
+    await service.update('u1', 't1', { completed: true });
+    expect(prisma.task.updateMany.mock.calls[2][0].data.status).toBe('done');
+    await service.update('u1', 't1', { completed: false });
+    expect(prisma.task.updateMany.mock.calls[3][0].data.status).toBe('doing');
+  });
+
+  it('rejects completed and status together, and a status on a subtask', async () => {
+    const { prisma, service } = setup();
+    await expect(
+      service.update('u1', 't1', { completed: true, status: 'done' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    prisma.task.findFirst.mockResolvedValue(row({ parentId: 'p' }));
+    await expect(
+      service.update('u1', 't1', { status: 'doing' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('clears notes and due date with null or an empty string', async () => {

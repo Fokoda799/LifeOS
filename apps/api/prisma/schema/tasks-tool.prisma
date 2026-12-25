@@ -1,3 +1,9 @@
+enum TaskStatus {
+  todo
+  doing
+  done
+}
+
 model TaskProject {
   id         String    @id @default(cuid())
   userId     String
@@ -26,6 +32,8 @@ model Task {
   parent    Task?           @relation("Subtasks", fields: [parentId], references: [id], onDelete: Cascade)
   subtasks  Task[]          @relation("Subtasks")
   labels    TaskLabelLink[]
+  status TaskStatus @default(todo)
+  @@index([userId, status])
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
@@ -58,3 +66,5 @@ model TaskLabelLink {
   @@index([labelId])
   @@map("task_label_links")
 }
+
+

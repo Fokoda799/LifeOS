@@ -11,6 +11,7 @@ import {
   type CreateTaskInput,
   type ListTasksQuery,
   type Task,
+  type TaskStatus,
   type TasksResponse,
   type UpdateTaskInput,
 } from '@lifeos/shared';
@@ -136,7 +137,7 @@ export class TasksService {
     input: UpdateTaskInput,
   ): Promise<Task> {
     const existing = await this.getOwned(userId, id);
-    const { completed, notes, dueDate, labelIds, ...rest } = input;
+    const { completed, status, notes, dueDate, labelIds, ...rest } = input;
 
     if (
       existing.parentId &&
@@ -149,6 +150,16 @@ export class TasksService {
         'A subtask only has a title, notes and a done state.',
       );
     }
+    if (existing.parentId && status !== undefined) {
+      throw new BadRequestException(
+        'A subtask only has a title, notes and a done state.',
+      );
+    }
+    if (completed !== undefined && status !== undefined) {
+      throw new BadRequestException(
+        'Send either completed or status, not both.',
+      );
+    }
     if (input.projectId) await this.assertProject(userId, input.projectId);
     const labels = labelIds ? [...new Set(labelIds)] : undefined;
     if (labels?.length) await this.assertLabels(userId, labels);
@@ -159,10 +170,7 @@ export class TasksService {
       ...(dueDate !== undefined && {
         dueDate: dueDate ? toDbDay(dueDate) : null,
       }),
-      // Completing a done task again keeps its original time.
-      ...(completed !== undefined && {
-        completedAt: completed ? (existing.completedAt ?? new Date()) : null,
-      }),
+      ...this.completion(existing, completed, status),
     };
     if (labels) {
       await this.prisma.$transaction([
@@ -220,6 +228,32 @@ export class TasksService {
         toLabelDto(l),
       ),
       tasks: tasks.map((t: Parameters<typeof toTaskDto>[0]) => toTaskDto(t)),
+    };
+  }
+
+  /**
+   * `status` and `completedAt` always move together: done <=> completed.
+   * Completing a done task again keeps its original time.
+   */
+  private completion(
+    existing: { status: string; completedAt: Date | null },
+    completed: boolean | undefined,
+    status: TaskStatus | undefined,
+  ) {
+    const next: TaskStatus | undefined =
+      status ??
+      (completed === undefined
+        ? undefined
+        : completed
+          ? 'done'
+          : existing.status === 'done'
+            ? 'todo'
+            : (existing.status as TaskStatus));
+    if (next === undefined) return {};
+    return {
+      status: next,
+      completedAt:
+        next === 'done' ? (existing.completedAt ?? new Date()) : null,
     };
   }
 

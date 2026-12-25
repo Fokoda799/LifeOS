@@ -15,6 +15,7 @@ type TaskRow = {
   notes: string | null;
   dueDate: Date | null;
   completedAt: Date | null;
+  status: string;
   priority: number;
   parentId: string | null;
   labels?: { labelId: string }[];
@@ -49,6 +50,7 @@ export function toTaskDto(
     notes: row.notes,
     dueDate: row.dueDate ? fromDbDay(row.dueDate) : null,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
+    status: row.status as Task['status'],
     priority: row.priority as Task['priority'],
     labelIds: (row.labels ?? []).map((l) => l.labelId),
     parentId: row.parentId,
