@@ -21,11 +21,40 @@ model Task {
   notes       String?
   dueDate     DateTime?    @db.Date
   completedAt DateTime?
+  priority  Int             @default(0)
+  parentId  String?
+  parent    Task?           @relation("Subtasks", fields: [parentId], references: [id], onDelete: Cascade)
+  subtasks  Task[]          @relation("Subtasks")
+  labels    TaskLabelLink[]
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
   @@index([userId, completedAt])
   @@index([userId, projectId])
   @@index([userId, dueDate])
-  @@map("tasks")
+  @@index([parentId])
+  @@map("tasks")  
+}
+
+model TaskLabel {
+  id        String          @id @default(cuid())
+  userId    String
+  name      String
+  color     String          @default("slate")
+  createdAt DateTime        @default(now())
+  links     TaskLabelLink[]
+
+  @@index([userId])
+  @@map("task_labels")
+}
+
+model TaskLabelLink {
+  taskId  String
+  labelId String
+  task    Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  label   TaskLabel @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, labelId])
+  @@index([labelId])
+  @@map("task_label_links")
 }

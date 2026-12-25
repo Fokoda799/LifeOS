@@ -11,6 +11,7 @@ import {
   ListChecks,
   PiggyBank,
   Repeat,
+  Tag,
   Settings,
   Tags,
   Target,
@@ -37,6 +38,7 @@ export type NavKey =
   | "upcoming"
   | "tasks"
   | "projects"
+  | "labels"
   | "tools";
 
 export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
@@ -66,6 +68,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "upcoming", href: "/tasks/upcoming", icon: CalendarDays, enabled: true },
     { key: "tasks", href: "/tasks", icon: ListChecks, enabled: true },
     { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
+    { key: "labels", href: "/tasks/labels", icon: Tag, enabled: true },
   ],
 };
 

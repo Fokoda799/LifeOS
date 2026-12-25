@@ -1,14 +1,17 @@
 "use client";
 
-import type { Project, Task } from "@lifeos/shared";
-import { Check, Pencil, Trash2 } from "lucide-react";
+import type { Label, Project, Task } from "@lifeos/shared";
+import { Check, Flag, ListTree, Pencil, Trash2 } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
+import { LabelChip } from "./label-chip";
+import { priorityClasses } from "./priority";
 import { ProjectDot } from "./project-dot";
 
 export function TaskRow({
   task,
   project,
+  labels = [],
   today,
   onToggle,
   onEdit,
@@ -17,6 +20,8 @@ export function TaskRow({
   task: Task;
   /** Shown as a small tag when the list mixes projects. */
   project?: Project;
+  /** Every label of the user: the row shows the ones on this task. */
+  labels?: Label[];
   today: string;
   onToggle: () => void;
   onEdit: () => void;
@@ -26,6 +31,7 @@ export function TaskRow({
   const format = useFormatter();
   const done = task.completedAt !== null;
   const overdue = !done && task.dueDate !== null && task.dueDate < today;
+  const taskLabels = labels.filter((l) => task.labelIds.includes(l.id));
   const due = task.dueDate
     ? format.dateTime(new Date(`${task.dueDate}T00:00:00`), { dateStyle: "medium" })
     : null;
@@ -57,7 +63,12 @@ export function TaskRow({
         >
           {task.title}
         </p>
-        {(due || project || task.notes) && (
+        {(due ||
+          project ||
+          task.notes ||
+          task.priority > 0 ||
+          task.subtasks.total > 0 ||
+          taskLabels.length > 0) && (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
             {due && (
               <span className={cn(overdue && "font-bold text-destructive")}>
@@ -70,7 +81,42 @@ export function TaskRow({
                 <bdi>{project.name}</bdi>
               </span>
             )}
+            {task.priority > 0 && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 font-bold",
+                  priorityClasses[task.priority as 1 | 2 | 3],
+                )}
+                title={t("priorityAria", { level: t(`priority.${task.priority}`) })}
+              >
+                <Flag aria-hidden className="size-3.5" />
+                <span className="sr-only">
+                  {t("priorityAria", { level: t(`priority.${task.priority}`) })}
+                </span>
+              </span>
+            )}
+            {task.subtasks.total > 0 && (
+              <span
+                className="inline-flex items-center gap-1"
+                title={t("subtaskProgress", {
+                  done: task.subtasks.done,
+                  total: task.subtasks.total,
+                })}
+              >
+                <ListTree aria-hidden className="size-3.5" />
+                <bdi>
+                  {task.subtasks.done}/{task.subtasks.total}
+                </bdi>
+              </span>
+            )}
             {task.notes && <span className="truncate">{task.notes}</span>}
+          </p>
+        )}
+        {taskLabels.length > 0 && (
+          <p className="mt-1 flex flex-wrap gap-1.5">
+            {taskLabels.map((label) => (
+              <LabelChip key={label.id} label={label} />
+            ))}
           </p>
         )}
       </div>

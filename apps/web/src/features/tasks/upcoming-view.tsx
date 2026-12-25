@@ -69,6 +69,7 @@ export function UpcomingView() {
           heading={label(group.day)}
           tasks={group.tasks}
           projects={actions.projects}
+          labels={actions.labels}
           today={today}
           actions={actions}
         />

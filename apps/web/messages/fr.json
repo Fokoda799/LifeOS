@@ -167,7 +167,8 @@
     "tasks": "Tâches",
     "projects": "Projets",
     "today": "Aujourd'hui",
-    "upcoming": "À venir"
+    "upcoming": "À venir",
+    "labels": "Étiquettes"
   },
   "Feedback": {
     "menu": "Envoyer un avis",
@@ -346,6 +347,50 @@
       "tomorrow": "Demain · {date}",
       "emptyTitle": "Rien à venir",
       "emptyDescription": "Les tâches avec une échéance après aujourd'hui apparaissent ici. Celles que vous ajoutez ci-dessus sont prévues pour demain."
+    },
+    "priorityLabel": "Priorité",
+    "priority": {
+      "0": "Aucune",
+      "1": "Basse",
+      "2": "Moyenne",
+      "3": "Haute"
+    },
+    "priorityAria": "Priorité : {level}",
+    "labelsLabel": "Étiquettes",
+    "noLabels": "Aucune étiquette pour l'instant. Créez-en depuis la page Étiquettes.",
+    "labelsFilterLabel": "Filtrer par étiquette",
+    "manageLabels": "Gérer les étiquettes",
+    "subtasksLabel": "Sous-tâches",
+    "subtaskPlaceholder": "Ajouter une sous-tâche…",
+    "subtaskDelete": "Supprimer la sous-tâche « {title} »",
+    "subtaskProgress": "{done} sous-tâches sur {total} terminées",
+    "errorSubtaskLimit": "Une tâche peut avoir jusqu'à {max} sous-tâches.",
+    "labels": {
+      "description": "Marquez vos tâches avec des étiquettes (courses, appel, attente…) puis filtrez par étiquette.",
+      "backToTasks": "Retour aux tâches",
+      "add": "Nouvelle étiquette",
+      "errorLoad": "Impossible de charger vos étiquettes.",
+      "emptyTitle": "Aucune étiquette pour l'instant",
+      "emptyDescription": "Les étiquettes traversent les projets : une tâche peut en avoir plusieurs.",
+      "createTitle": "Nouvelle étiquette",
+      "editTitle": "Modifier l'étiquette",
+      "dialogDescription": "Donnez-lui un nom court et une couleur.",
+      "name": "Nom",
+      "namePlaceholder": "ex. courses",
+      "color": "Couleur",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "toastCreated": "Étiquette créée.",
+      "toastSaved": "Étiquette enregistrée.",
+      "toastDeleted": "Étiquette supprimée.",
+      "errorSave": "Impossible d'enregistrer l'étiquette. Réessayez.",
+      "errorLimit": "Vous pouvez avoir jusqu'à {max} étiquettes.",
+      "errorDelete": "Impossible de supprimer l'étiquette. Réessayez.",
+      "deleteTitle": "Supprimer « {name} » ?",
+      "deleteDescription": "Elle est retirée de toutes les tâches qui l'ont. Les tâches restent.",
+      "delete": "Supprimer",
+      "editAria": "Modifier l'étiquette « {name} »",
+      "deleteAria": "Supprimer l'étiquette « {name} »"
     }
   },
   "Settings": {

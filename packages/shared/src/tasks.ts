@@ -6,6 +6,9 @@ const idSchema = z.cuid();
 
 export const MAX_PROJECTS_PER_USER = 50;
 export const MAX_TASKS_PER_USER = 5000;
+export const MAX_LABELS_PER_USER = 50;
+export const MAX_LABELS_PER_TASK = 10;
+export const MAX_SUBTASKS_PER_TASK = 50;
 /** The most tasks one list request returns. */
 export const TASKS_LIST_LIMIT = 500;
 
@@ -41,6 +44,37 @@ export const updateProjectSchema = z.strictObject({
 });
 export type UpdateProjectInput = z.input<typeof updateProjectSchema>;
 
+/** 0 none, 1 low, 2 medium, 3 high. */
+export const TASK_PRIORITIES = [0, 1, 2, 3] as const;
+export const prioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
+export type TaskPriority = z.infer<typeof prioritySchema>;
+
+export const labelIdSchema = idSchema;
+const labelNameSchema = z.string().trim().min(1).max(30);
+
+export const labelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: categoryColorSchema,
+  createdAt: z.iso.datetime(),
+});
+export type Label = z.infer<typeof labelSchema>;
+
+export const labelsResponseSchema = z.object({ labels: z.array(labelSchema) });
+export type LabelsResponse = z.infer<typeof labelsResponseSchema>;
+
+export const createLabelSchema = z.strictObject({
+  name: labelNameSchema,
+  color: categoryColorSchema.default("slate"),
+});
+export type CreateLabelInput = z.input<typeof createLabelSchema>;
+
+export const updateLabelSchema = z.strictObject({
+  name: labelNameSchema.optional(),
+  color: categoryColorSchema.optional(),
+});
+export type UpdateLabelInput = z.input<typeof updateLabelSchema>;
+
 export const taskSchema = z.object({
   id: z.string(),
   /** null = the Inbox: a task that belongs to no project. */
@@ -50,6 +84,15 @@ export const taskSchema = z.object({
   /** A calendar day, no time. */
   dueDate: transactionDateSchema.nullable(),
   completedAt: z.iso.datetime().nullable(),
+  priority: prioritySchema,
+  labelIds: z.array(z.string()),
+  /** Set on a subtask: the task it belongs to. Subtasks are one level deep. */
+  parentId: z.string().nullable(),
+  /** How many subtasks this task has, and how many of them are done. Computed. */
+  subtasks: z.object({
+    total: z.number().int().nonnegative(),
+    done: z.number().int().nonnegative(),
+  }),
   createdAt: z.iso.datetime(),
 });
 export type Task = z.infer<typeof taskSchema>;
@@ -66,6 +109,8 @@ export const taskScopeSchema = z.union([z.literal("inbox"), idSchema]);
 
 export const listTasksQuerySchema = z.object({
   projectId: taskScopeSchema.optional(),
+  /** Only tasks carrying this label. */
+  labelId: idSchema.optional(),
   status: z.enum(["open", "done", "all"]).default("open"),
 });
 export type ListTasksQuery = z.infer<typeof listTasksQuerySchema>;
@@ -79,6 +124,10 @@ export const createTaskSchema = z.strictObject({
   /** Leave out or null for the Inbox. */
   projectId: idSchema.nullable().optional(),
   dueDate: transactionDateSchema.optional(),
+  priority: prioritySchema.optional(),
+  labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
+  /** Makes this a subtask of that task. A subtask only has a title and notes. */
+  parentId: idSchema.optional(),
 });
 export type CreateTaskInput = z.input<typeof createTaskSchema>;
 
@@ -88,6 +137,9 @@ export const updateTaskSchema = z.strictObject({
   notes: notesSchema.nullable().optional(),
   projectId: idSchema.nullable().optional(),
   dueDate: transactionDateSchema.nullable().optional(),
+  priority: prioritySchema.optional(),
+  /** Replaces the task's labels. */
+  labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
   /** true marks it done now, false opens it again. */
   completed: z.boolean().optional(),
 });

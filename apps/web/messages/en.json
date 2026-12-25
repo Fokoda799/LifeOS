@@ -167,7 +167,8 @@
     "tasks": "Tasks",
     "projects": "Projects",
     "today": "Today",
-    "upcoming": "Upcoming"
+    "upcoming": "Upcoming",
+    "labels": "Labels"
   },
   "Feedback": {
     "menu": "Send feedback",
@@ -346,6 +347,50 @@
       "tomorrow": "Tomorrow · {date}",
       "emptyTitle": "Nothing coming up",
       "emptyDescription": "Tasks with a due date after today show up here. Tasks you add above are due tomorrow."
+    },
+    "priorityLabel": "Priority",
+    "priority": {
+      "0": "None",
+      "1": "Low",
+      "2": "Medium",
+      "3": "High"
+    },
+    "priorityAria": "Priority: {level}",
+    "labelsLabel": "Labels",
+    "noLabels": "No labels yet. Create some from the Labels page.",
+    "labelsFilterLabel": "Filter by label",
+    "manageLabels": "Manage labels",
+    "subtasksLabel": "Subtasks",
+    "subtaskPlaceholder": "Add a subtask…",
+    "subtaskDelete": "Delete subtask \"{title}\"",
+    "subtaskProgress": "{done} of {total} subtasks done",
+    "errorSubtaskLimit": "A task can have up to {max} subtasks.",
+    "labels": {
+      "description": "Tag tasks with labels like errands, call or waiting, then filter by them.",
+      "backToTasks": "Back to tasks",
+      "add": "New label",
+      "errorLoad": "Couldn't load your labels.",
+      "emptyTitle": "No labels yet",
+      "emptyDescription": "Labels cut across projects: one task can have several.",
+      "createTitle": "New label",
+      "editTitle": "Edit label",
+      "dialogDescription": "Give it a short name and a color.",
+      "name": "Name",
+      "namePlaceholder": "e.g. errands",
+      "color": "Color",
+      "save": "Save",
+      "saving": "Saving…",
+      "toastCreated": "Label created.",
+      "toastSaved": "Label saved.",
+      "toastDeleted": "Label deleted.",
+      "errorSave": "Couldn't save the label. Try again.",
+      "errorLimit": "You can have up to {max} labels.",
+      "errorDelete": "Couldn't delete the label. Try again.",
+      "deleteTitle": "Delete \"{name}\"?",
+      "deleteDescription": "It is removed from every task that has it. The tasks themselves stay.",
+      "delete": "Delete",
+      "editAria": "Edit label \"{name}\"",
+      "deleteAria": "Delete label \"{name}\""
     }
   },
   "Settings": {

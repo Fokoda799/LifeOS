@@ -11,7 +11,8 @@ import { ProjectDot } from "./project-dot";
 import { QuickAddTask } from "./quick-add-task";
 import { TaskRow } from "./task-row";
 import { useTaskActions } from "./use-task-actions";
-import { useProjects, useTasks, type Scope } from "./use-tasks";
+import { LabelChip } from "./label-chip";
+import { useLabels, useProjects, useTasks, type Scope } from "./use-tasks";
 
 const chip =
   "inline-flex items-center gap-2 rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
@@ -20,10 +21,15 @@ export function TasksView() {
   const t = useTranslations("Tasks");
   const tc = useTranslations("Common");
   const [scope, setScope] = useState<Scope>("all");
+  const [labelId, setLabelId] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
 
   const projects = useProjects();
-  const tasks = useTasks(scope);
+  const labels = useLabels();
+  const allLabels = labels.data?.labels ?? [];
+  // A label deleted since it was picked stops filtering.
+  const effectiveLabel = allLabels.some((l) => l.id === labelId) ? labelId : null;
+  const tasks = useTasks(scope, effectiveLabel);
   const actions = useTaskActions();
 
   const allProjects = projects.data?.projects ?? [];
@@ -42,6 +48,7 @@ export function TasksView() {
       key={task.id}
       task={task}
       today={today}
+      labels={allLabels}
       project={effectiveScope === "all" && task.projectId ? byId.get(task.projectId) : undefined}
       onToggle={() => actions.toggle(task)}
       onEdit={() => actions.edit(task)}
@@ -102,6 +109,34 @@ export function TasksView() {
           </button>
         ))}
       </div>
+
+      {allLabels.length > 0 && (
+        <div
+          role="group"
+          aria-label={t("labelsFilterLabel")}
+          className="flex flex-wrap items-center gap-2"
+        >
+          {allLabels.map((label) => (
+            <button
+              key={label.id}
+              type="button"
+              aria-pressed={effectiveLabel === label.id}
+              onClick={() => setLabelId(effectiveLabel === label.id ? null : label.id)}
+              className={cn(
+                "rounded-full border-2 p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                effectiveLabel === label.id
+                  ? "border-primary"
+                  : "border-transparent opacity-70 hover:opacity-100",
+              )}
+            >
+              <LabelChip label={label} />
+            </button>
+          ))}
+          <Link href="/tasks/labels" className="text-sm font-bold text-primary hover:underline">
+            {t("manageLabels")}
+          </Link>
+        </div>
+      )}
 
       {tasks.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
 

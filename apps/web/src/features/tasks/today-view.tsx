@@ -58,6 +58,7 @@ export function TodayView() {
         tone="danger"
         tasks={overdue}
         projects={actions.projects}
+        labels={actions.labels}
         today={today}
         actions={actions}
       />
@@ -65,6 +66,7 @@ export function TodayView() {
         heading={t("todayTitle")}
         tasks={dueToday}
         projects={actions.projects}
+        labels={actions.labels}
         today={today}
         actions={actions}
       />

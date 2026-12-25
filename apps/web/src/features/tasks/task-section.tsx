@@ -1,6 +1,6 @@
 "use client";
 
-import type { Project, Task } from "@lifeos/shared";
+import type { Label, Project, Task } from "@lifeos/shared";
 import { cn } from "@/lib/utils";
 import { TaskRow } from "./task-row";
 import type { useTaskActions } from "./use-task-actions";
@@ -11,6 +11,7 @@ export function TaskSection({
   tone,
   tasks,
   projects,
+  labels,
   today,
   actions,
 }: {
@@ -18,6 +19,7 @@ export function TaskSection({
   tone?: "danger";
   tasks: Task[];
   projects: Project[];
+  labels: Label[];
   today: string;
   actions: ReturnType<typeof useTaskActions>;
 }) {
@@ -34,6 +36,7 @@ export function TaskSection({
             key={task.id}
             task={task}
             today={today}
+            labels={labels}
             project={task.projectId ? byId.get(task.projectId) : undefined}
             onToggle={() => actions.toggle(task)}
             onEdit={() => actions.edit(task)}

@@ -3,6 +3,7 @@ import {
   ToolDataRegistry,
   type ToolDataPurger,
 } from '../users/tools/tool-data';
+import { LabelsService } from './labels.service';
 import { ProjectsService } from './projects.service';
 import { TasksService } from './tasks.service';
 
@@ -13,6 +14,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
   constructor(
     private readonly registry: ToolDataRegistry,
     private readonly projects: ProjectsService,
+    private readonly labels: LabelsService,
     private readonly tasks: TasksService,
   ) {}
 
@@ -24,9 +26,10 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
     return this.tasks.exportAll(userId);
   }
 
-  /** Tasks first, then projects. New Tasks tables go here (children first). */
+  /** Tasks first (their label links and subtasks cascade), then projects and labels. New Tasks tables go here (children first). */
   async purge(userId: string) {
     await this.tasks.removeAllForUser(userId);
     await this.projects.removeAllForUser(userId);
+    await this.labels.removeAllForUser(userId);
   }
 }
