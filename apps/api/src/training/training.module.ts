@@ -18,7 +18,6 @@ import { TrainingDataPurger } from './training-data-purger';
     SessionsController,
     FootballController,
   ],
-  controllers: [ExercisesController, TemplatesController, SessionsController],
   providers: [
     ExercisesService,
     TemplatesService,
