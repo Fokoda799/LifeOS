@@ -9,6 +9,7 @@ import { UsersModule } from './users/users.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { MoneyModule } from './money/money.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
+import { TrainingModule } from './training/training.module.js';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottleModule } from './common/throttle.module.js';
 import { CronModule } from './common/cron.js';
@@ -26,6 +27,7 @@ import { FeedbackModule } from './feedback/feedback.module.js';
     }),
     MoneyModule,
     TasksModule,
+    TrainingModule,
     PrismaModule,
     // Off on a serverless host (INTERNAL_SCHEDULER=false): nothing keeps running there, so the
     // jobs are started by GET /api/v1/cron/<job> instead. Read here, after ConfigModule has

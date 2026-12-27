@@ -1,824 +1,1104 @@
-diff --git a/apps/api/src/tasks/habits.controller.ts b/apps/api/src/tasks/habits.controller.ts
+diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
+index 5b4ec45..cc1e860 100644
+--- a/apps/api/src/app.module.ts
++++ b/apps/api/src/app.module.ts
+@@ -9,6 +9,7 @@ import { UsersModule } from './users/users.module.js';
+ import { AuthModule } from './auth/auth.module.js';
+ import { MoneyModule } from './money/money.module.js';
+ import { TasksModule } from './tasks/tasks.module.js';
++import { TrainingModule } from './training/training.module.js';
+ import { ScheduleModule } from '@nestjs/schedule';
+ import { ThrottleModule } from './common/throttle.module.js';
+ import { CronModule } from './common/cron.js';
+@@ -26,6 +27,7 @@ import { FeedbackModule } from './feedback/feedback.module.js';
+     }),
+     MoneyModule,
+     TasksModule,
++    TrainingModule,
+     PrismaModule,
+     // Off on a serverless host (INTERNAL_SCHEDULER=false): nothing keeps running there, so the
+     // jobs are started by GET /api/v1/cron/<job> instead. Read here, after ConfigModule has
+diff --git a/apps/api/src/training/exercises.controller.ts b/apps/api/src/training/exercises.controller.ts
 new file mode 100644
-index 0000000..6e53dbd
+index 0000000..690d2b1
 --- /dev/null
-+++ b/apps/api/src/tasks/habits.controller.ts
-@@ -0,0 +1,97 @@
-+import {
-+  Body,
-+  Controller,
-+  Delete,
-+  Get,
-+  HttpCode,
-+  Param,
-+  Patch,
-+  Post,
-+  Query,
-+} from '@nestjs/common';
++++ b/apps/api/src/training/exercises.controller.ts
+@@ -0,0 +1,73 @@
++import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
 +import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 +import {
-+  createHabitSchema,
-+  habitCheckinSchema,
-+  habitIdSchema,
-+  habitSchema,
-+  habitsResponseSchema,
-+  listHabitsQuerySchema,
-+  updateHabitSchema,
-+  type CreateHabitInput,
-+  type HabitCheckinInput,
-+  type ListHabitsQuery,
-+  type UpdateHabitInput,
++  addCatalogExercisesSchema,
++  createExerciseSchema,
++  exerciseIdSchema,
++  exerciseSchema,
++  exercisesResponseSchema,
++  updateExerciseSchema,
++  type AddCatalogExercisesInput,
++  type CreateExerciseInput,
++  type UpdateExerciseInput,
 +} from '@lifeos/shared';
 +import { CurrentUser } from '../auth/current-user.decorator';
 +import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
 +import { ZodValidationPipe } from '../common/zod-validation.pipe';
 +import { RequireTool } from '../users/tools/tool-access';
-+import { HabitsService } from './habits.service';
++import { ExercisesService } from './exercises.service';
 +
-+const idPipe = new ZodValidationPipe(habitIdSchema);
++const idPipe = new ZodValidationPipe(exerciseIdSchema);
 +
-+@ApiTags('tasks')
++@ApiTags('training')
 +@ApiBearerAuth()
 +@ApiCookieAuth('access_token')
-+@RequireTool('tasks')
-+@Controller('tasks/habits')
-+export class HabitsController {
-+  constructor(private readonly habits: HabitsService) {}
++@RequireTool('training')
++@Controller('training/exercises')
++export class ExercisesController {
++  constructor(private readonly exercises: ExercisesService) {}
 +
 +  @Get()
-+  @ZodResponse(200, habitsResponseSchema)
-+  @ApiErrors(400, 401, 403)
-+  async list(
-+    @CurrentUser() user: { id: string },
-+    @Query(new ZodValidationPipe(listHabitsQuerySchema))
-+    query: ListHabitsQuery,
-+  ) {
-+    return { habits: await this.habits.list(user.id, query.today) };
++  @ZodResponse(200, exercisesResponseSchema)
++  @ApiErrors(401, 403)
++  async list(@CurrentUser() user: { id: string }) {
++    return { exercises: await this.exercises.list(user.id) };
 +  }
 +
 +  @Post()
-+  @ZodBody(createHabitSchema)
-+  @ZodResponse(201, habitSchema)
++  @ZodBody(createExerciseSchema)
++  @ZodResponse(201, exerciseSchema)
 +  @ApiErrors(400, 401, 403, 409)
 +  create(
 +    @CurrentUser() user: { id: string },
-+    @Body(new ZodValidationPipe(createHabitSchema)) body: CreateHabitInput,
++    @Body(new ZodValidationPipe(createExerciseSchema))
++    body: CreateExerciseInput,
 +  ) {
-+    return this.habits.create(user.id, body);
++    return this.exercises.create(user.id, body);
++  }
++
++  @Post('catalog')
++  @ZodBody(addCatalogExercisesSchema)
++  @ZodResponse(201, exercisesResponseSchema)
++  @ApiErrors(400, 401, 403, 409)
++  async addFromCatalog(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(addCatalogExercisesSchema))
++    body: AddCatalogExercisesInput,
++  ) {
++    return { exercises: await this.exercises.addFromCatalog(user.id, body) };
 +  }
 +
 +  @Patch(':id')
-+  @ZodBody(updateHabitSchema)
-+  @ZodResponse(200, habitSchema)
++  @ZodBody(updateExerciseSchema)
++  @ZodResponse(200, exerciseSchema)
 +  @ApiErrors(400, 401, 403, 404)
 +  update(
 +    @CurrentUser() user: { id: string },
 +    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(updateHabitSchema)) body: UpdateHabitInput,
++    @Body(new ZodValidationPipe(updateExerciseSchema))
++    body: UpdateExerciseInput,
 +  ) {
-+    return this.habits.update(user.id, id, body);
-+  }
-+
-+  @Post(':id/checkins')
-+  @HttpCode(204)
-+  @ZodBody(habitCheckinSchema)
-+  @ApiErrors(400, 401, 403, 404)
-+  async checkin(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+    @Body(new ZodValidationPipe(habitCheckinSchema)) body: HabitCheckinInput,
-+  ) {
-+    await this.habits.checkin(user.id, id, body);
-+  }
-+
-+  @Delete(':id')
-+  @HttpCode(204)
-+  @ApiErrors(401, 403, 404)
-+  async remove(
-+    @CurrentUser() user: { id: string },
-+    @Param('id', idPipe) id: string,
-+  ) {
-+    await this.habits.remove(user.id, id);
++    return this.exercises.update(user.id, id, body);
 +  }
 +}
-diff --git a/apps/api/src/tasks/habits.service.spec.ts b/apps/api/src/tasks/habits.service.spec.ts
+diff --git a/apps/api/src/training/exercises.service.spec.ts b/apps/api/src/training/exercises.service.spec.ts
 new file mode 100644
-index 0000000..aaa3e57
+index 0000000..d1fa409
 --- /dev/null
-+++ b/apps/api/src/tasks/habits.service.spec.ts
-@@ -0,0 +1,173 @@
-+import {
-+  BadRequestException,
-+  ConflictException,
-+  NotFoundException,
-+} from '@nestjs/common';
-+import { MAX_HABITS_PER_USER, habitStats } from '@lifeos/shared';
++++ b/apps/api/src/training/exercises.service.spec.ts
+@@ -0,0 +1,161 @@
++import { ConflictException, NotFoundException } from '@nestjs/common';
++import { MAX_EXERCISES_PER_USER, EXERCISE_CATALOG } from '@lifeos/shared';
 +import { describe, expect, it, vi } from 'vitest';
-+import { HabitsService } from './habits.service';
++import { ExercisesService } from './exercises.service';
++import { TrainingDataPurger } from './training-data-purger';
 +
 +const created = new Date('2026-12-01T00:00:00.000Z');
-+const habit = (over: Record<string, unknown> = {}) => ({
-+  id: 'h1',
-+  name: 'Read',
-+  color: 'green',
-+  days: [0, 1, 2, 3, 4, 5, 6],
++const row = (over: Record<string, unknown> = {}) => ({
++  id: 'e1',
++  name: 'Bench press',
++  muscleGroup: 'chest',
++  equipment: 'barbell',
++  kind: 'weight_reps',
++  notes: null,
++  catalogSlug: null,
++  archivedAt: null,
 +  createdAt: created,
 +  ...over,
 +});
-+const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
 +
 +function setup() {
 +  const prisma = {
-+    habit: {
-+      findMany: vi.fn().mockResolvedValue([habit()]),
-+      findFirst: vi.fn().mockResolvedValue(habit()),
++    exercise: {
++      findMany: vi.fn().mockResolvedValue([row()]),
++      findFirst: vi.fn().mockResolvedValue(row()),
 +      count: vi.fn().mockResolvedValue(0),
 +      create: vi
 +        .fn()
-+        .mockImplementation(({ data }) => Promise.resolve(habit(data))),
++        .mockImplementation(({ data }) => Promise.resolve(row(data))),
++      createMany: vi.fn().mockResolvedValue({ count: 1 }),
 +      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
 +      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
 +    },
-+    habitCheckin: {
-+      findMany: vi.fn().mockResolvedValue([]),
-+      createMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
 +  };
-+  return { prisma, service: new HabitsService(prisma as never) };
++  return { prisma, service: new ExercisesService(prisma as never) };
 +}
 +
-+describe('habitStats', () => {
-+  // 2026-12-26 is a Saturday.
-+  const all = [0, 1, 2, 3, 4, 5, 6];
-+  it('counts consecutive days up to today', () => {
-+    const s = habitStats(
-+      all,
-+      ['2026-12-24', '2026-12-25', '2026-12-26'],
-+      '2026-12-26',
-+    );
-+    expect(s).toEqual({ streak: 3, bestStreak: 3, doneToday: true });
-+  });
-+
-+  it('keeps the streak while today is still open', () => {
-+    const s = habitStats(all, ['2026-12-24', '2026-12-25'], '2026-12-26');
-+    expect(s).toEqual({ streak: 2, bestStreak: 2, doneToday: false });
-+  });
-+
-+  it('resets after a missed scheduled day and remembers the best run', () => {
-+    const s = habitStats(
-+      all,
-+      ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-25'],
-+      '2026-12-26',
-+    );
-+    expect(s).toEqual({ streak: 1, bestStreak: 3, doneToday: false });
-+    expect(habitStats(all, ['2026-12-20'], '2026-12-26').streak).toBe(0);
-+  });
-+
-+  it('skips days off without breaking the run', () => {
-+    // Monday to Friday only: Friday the 25th, then Thursday the 24th ... weekend in between.
-+    const weekdays = [1, 2, 3, 4, 5];
-+    const s = habitStats(
-+      weekdays,
-+      ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'],
-+      '2026-12-28', // Monday, still open
-+    );
-+    expect(s.streak).toBe(5);
-+    // Missing Friday breaks it even though the weekend follows.
-+    expect(
-+      habitStats(weekdays, ['2026-12-23', '2026-12-24'], '2026-12-28').streak,
-+    ).toBe(0);
-+  });
-+
-+  it('has no streak without check-ins', () => {
-+    expect(habitStats(all, [], '2026-12-26')).toEqual({
-+      streak: 0,
-+      bestStreak: 0,
-+      doneToday: false,
-+    });
-+  });
-+});
-+
-+describe('HabitsService', () => {
-+  it('lists habits with their streak and recent days', async () => {
++describe('ExercisesService', () => {
++  it('lists only the user’s exercises', async () => {
 +    const { prisma, service } = setup();
-+    prisma.habitCheckin.findMany.mockResolvedValue([
-+      { habitId: 'h1', day: day('2026-12-25') },
-+      { habitId: 'h1', day: day('2026-12-26') },
-+      { habitId: 'other', day: day('2026-12-26') },
-+    ]);
-+    const [h] = await service.list('u1', '2026-12-26');
-+    expect(h).toMatchObject({
-+      id: 'h1',
-+      streak: 2,
-+      doneToday: true,
-+      recentDone: ['2026-12-25', '2026-12-26'],
-+    });
-+    expect(prisma.habit.findMany.mock.calls[0][0].where).toEqual({
++    const list = await service.list('u1');
++    expect(list[0]).toMatchObject({ id: 'e1', archivedAt: null });
++    expect(prisma.exercise.findMany.mock.calls[0][0].where).toEqual({
 +      userId: 'u1',
 +    });
-+    expect(prisma.habitCheckin.findMany.mock.calls[0][0].where.userId).toBe(
-+      'u1',
-+    );
-+  });
-+
-+  it('returns nothing without querying check-ins when there are no habits', async () => {
-+    const { prisma, service } = setup();
-+    prisma.habit.findMany.mockResolvedValue([]);
-+    await expect(service.list('u1', '2026-12-26')).resolves.toEqual([]);
-+    expect(prisma.habitCheckin.findMany).not.toHaveBeenCalled();
 +  });
 +
 +  it('creates with defaults and refuses past the limit', async () => {
 +    const { prisma, service } = setup();
-+    const h = await service.create('u1', { name: 'Read' });
-+    expect(h).toMatchObject({ color: 'green', days: [0, 1, 2, 3, 4, 5, 6] });
-+    prisma.habit.count.mockResolvedValue(MAX_HABITS_PER_USER);
-+    await expect(service.create('u1', { name: 'x' })).rejects.toBeInstanceOf(
-+      ConflictException,
-+    );
-+  });
-+
-+  it('only touches the owner’s habits', async () => {
-+    const { prisma, service } = setup();
-+    prisma.habit.findFirst.mockResolvedValue(null);
-+    await expect(
-+      service.update('u1', 'h1', { name: 'x' }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+    await expect(service.remove('u1', 'h1')).rejects.toBeInstanceOf(
-+      NotFoundException,
-+    );
-+    await expect(
-+      service.checkin('u1', 'h1', { day: '2026-12-26', done: true }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+  });
-+
-+  it('checks a day in and out, once per day', async () => {
-+    const { prisma, service } = setup();
-+    const now = new Date('2026-12-26T10:00:00.000Z');
-+    await service.checkin('u1', 'h1', { day: '2026-12-26', done: true }, now);
-+    expect(prisma.habitCheckin.createMany.mock.calls[0][0]).toMatchObject({
-+      data: [{ habitId: 'h1', userId: 'u1', day: day('2026-12-26') }],
-+      skipDuplicates: true,
-+    });
-+    await service.checkin('u1', 'h1', { day: '2026-12-25', done: false }, now);
-+    expect(prisma.habitCheckin.deleteMany.mock.calls[0][0].where).toEqual({
-+      habitId: 'h1',
++    await service.create('u1', { name: 'Curl', muscleGroup: 'arms' });
++    expect(prisma.exercise.create.mock.calls[0][0].data).toMatchObject({
 +      userId: 'u1',
-+      day: day('2026-12-25'),
++      equipment: 'other',
++      kind: 'weight_reps',
++      notes: null,
++    });
++    prisma.exercise.count.mockResolvedValue(MAX_EXERCISES_PER_USER);
++    await expect(
++      service.create('u1', { name: 'x', muscleGroup: 'arms' }),
++    ).rejects.toBeInstanceOf(ConflictException);
++  });
++
++  it('adds starter exercises from the catalog, skipping ones already owned', async () => {
++    const { prisma, service } = setup();
++    prisma.exercise.findMany
++      .mockResolvedValueOnce([{ catalogSlug: 'squat' }])
++      .mockResolvedValueOnce([row({ catalogSlug: 'plank' })]);
++    await service.addFromCatalog('u1', {
++      items: [
++        { slug: 'squat', name: 'Squat' },
++        { slug: 'plank', name: 'Planche' },
++        { slug: 'plank', name: 'Planche again' },
++      ],
++    });
++    const { data } = prisma.exercise.createMany.mock.calls[0][0];
++    expect(data).toHaveLength(1);
++    expect(data[0]).toMatchObject({
++      userId: 'u1',
++      name: 'Planche',
++      catalogSlug: 'plank',
++      muscleGroup: 'core',
++      kind: 'time',
 +    });
 +  });
 +
-+  it('refuses days in the future or too far back', async () => {
-+    const { service } = setup();
-+    const now = new Date('2026-12-26T10:00:00.000Z');
++  it('does nothing when every starter exercise is already there, and respects the limit', async () => {
++    const { prisma, service } = setup();
++    prisma.exercise.findMany.mockResolvedValueOnce([{ catalogSlug: 'squat' }]);
 +    await expect(
-+      service.checkin('u1', 'h1', { day: '2026-12-28', done: true }, now),
-+    ).rejects.toBeInstanceOf(BadRequestException);
++      service.addFromCatalog('u1', { items: [{ slug: 'squat', name: 'S' }] }),
++    ).resolves.toEqual([]);
++    expect(prisma.exercise.createMany).not.toHaveBeenCalled();
++
++    prisma.exercise.findMany.mockResolvedValueOnce([]);
++    prisma.exercise.count.mockResolvedValue(MAX_EXERCISES_PER_USER - 1);
 +    await expect(
-+      service.checkin('u1', 'h1', { day: '2026-10-01', done: true }, now),
-+    ).rejects.toBeInstanceOf(BadRequestException);
++      service.addFromCatalog('u1', {
++        items: [
++          { slug: 'squat', name: 'A' },
++          { slug: 'plank', name: 'B' },
++        ],
++      }),
++    ).rejects.toBeInstanceOf(ConflictException);
++  });
++
++  it('archives, restores and clears notes', async () => {
++    const { prisma, service } = setup();
++    await service.update('u1', 'e1', { archived: true, notes: '' });
++    let data = prisma.exercise.updateMany.mock.calls[0][0].data;
++    expect(data.archivedAt).toBeInstanceOf(Date);
++    expect(data.notes).toBeNull();
++    expect(prisma.exercise.updateMany.mock.calls[0][0].where).toEqual({
++      id: 'e1',
++      userId: 'u1',
++    });
++    await service.update('u1', 'e1', { archived: false });
++    data = prisma.exercise.updateMany.mock.calls[1][0].data;
++    expect(data.archivedAt).toBeNull();
++  });
++
++  it('keeps the first archive time and hides other users’ exercises', async () => {
++    const { prisma, service } = setup();
++    const before = new Date('2026-12-10T00:00:00.000Z');
++    prisma.exercise.findFirst.mockResolvedValue(row({ archivedAt: before }));
++    await service.update('u1', 'e1', { archived: true });
++    expect(prisma.exercise.updateMany.mock.calls[0][0].data.archivedAt).toBe(
++      before,
++    );
++    prisma.exercise.findFirst.mockResolvedValue(null);
++    await expect(
++      service.update('u1', 'nope', { name: 'x' }),
++    ).rejects.toBeInstanceOf(NotFoundException);
 +  });
 +});
-diff --git a/apps/api/src/tasks/habits.service.ts b/apps/api/src/tasks/habits.service.ts
++
++describe('catalog', () => {
++  it('has unique slugs', () => {
++    const slugs = EXERCISE_CATALOG.map((e) => e.slug);
++    expect(new Set(slugs).size).toBe(slugs.length);
++  });
++});
++
++describe('TrainingDataPurger', () => {
++  it('registers itself, erases and exports', async () => {
++    const registry = { register: vi.fn() };
++    const exercises = {
++      removeAllForUser: vi.fn().mockResolvedValue(undefined),
++      exportAll: vi.fn().mockResolvedValue({ exercises: [] }),
++    };
++    const purger = new TrainingDataPurger(
++      registry as never,
++      exercises as never,
++    );
++    purger.onModuleInit();
++    expect(registry.register).toHaveBeenCalledWith(purger);
++    expect(purger.toolId).toBe('training');
++    await purger.purge('u1');
++    expect(exercises.removeAllForUser).toHaveBeenCalledWith('u1');
++    await expect(purger.export('u1')).resolves.toEqual({ exercises: [] });
++  });
++});
+diff --git a/apps/api/src/training/exercises.service.ts b/apps/api/src/training/exercises.service.ts
 new file mode 100644
-index 0000000..7e37019
+index 0000000..c1dec39
 --- /dev/null
-+++ b/apps/api/src/tasks/habits.service.ts
-@@ -0,0 +1,201 @@
++++ b/apps/api/src/training/exercises.service.ts
+@@ -0,0 +1,154 @@
 +import {
-+  BadRequestException,
 +  ConflictException,
 +  Injectable,
 +  NotFoundException,
 +} from '@nestjs/common';
 +import {
-+  HABIT_EDIT_DAYS,
-+  HABIT_LOOKBACK_DAYS,
-+  HABIT_RECENT_DAYS,
-+  MAX_HABITS_PER_USER,
-+  addDays,
-+  habitStats,
-+  type CategoryColor,
-+  type CreateHabitInput,
-+  type Habit,
-+  type HabitCheckinInput,
-+  type UpdateHabitInput,
++  EXERCISE_CATALOG,
++  MAX_EXERCISES_PER_USER,
++  type AddCatalogExercisesInput,
++  type CreateExerciseInput,
++  type Exercise,
++  type UpdateExerciseInput,
 +} from '@lifeos/shared';
 +import { PrismaService } from '../prisma/prisma.service';
-+import { fromDbDay, toDbDay } from './tasks.mapper';
 +
-+type HabitRow = {
++type Row = {
 +  id: string;
 +  name: string;
-+  color: string;
-+  days: number[];
++  muscleGroup: string;
++  equipment: string;
++  kind: string;
++  notes: string | null;
++  catalogSlug: string | null;
++  archivedAt: Date | null;
 +  createdAt: Date;
 +};
 +
-+const sortDays = (days: number[]) => [...days].sort((a, b) => a - b);
-+
-+export function toHabitDto(
-+  row: HabitRow,
-+  doneDays: string[],
-+  today: string,
-+): Habit {
-+  const recentFrom = addDays(today, -(HABIT_RECENT_DAYS - 1));
++export function toExerciseDto(row: Row): Exercise {
 +  return {
 +    id: row.id,
 +    name: row.name,
-+    color: row.color as CategoryColor,
-+    days: sortDays(row.days),
-+    ...habitStats(row.days, doneDays, today),
-+    recentDone: doneDays.filter((d) => d >= recentFrom && d <= today).sort(),
++    muscleGroup: row.muscleGroup as Exercise['muscleGroup'],
++    equipment: row.equipment as Exercise['equipment'],
++    kind: row.kind as Exercise['kind'],
++    notes: row.notes,
++    catalogSlug: row.catalogSlug,
++    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
 +    createdAt: row.createdAt.toISOString(),
 +  };
 +}
 +
 +@Injectable()
-+export class HabitsService {
++export class ExercisesService {
 +  constructor(private readonly prisma: PrismaService) {}
 +
-+  async list(userId: string, today: string): Promise<Habit[]> {
-+    const habits: HabitRow[] = await this.prisma.habit.findMany({
++  async list(userId: string): Promise<Exercise[]> {
++    const rows: Row[] = await this.prisma.exercise.findMany({
 +      where: { userId },
-+      orderBy: { createdAt: 'asc' },
-+      take: MAX_HABITS_PER_USER,
++      orderBy: { name: 'asc' },
++      take: MAX_EXERCISES_PER_USER,
 +    });
-+    if (habits.length === 0) return [];
-+    const rows: { habitId: string; day: Date }[] =
-+      await this.prisma.habitCheckin.findMany({
-+        where: {
-+          userId,
-+          day: {
-+            gte: toDbDay(addDays(today, -(HABIT_LOOKBACK_DAYS - 1))),
-+            lte: toDbDay(today),
-+          },
-+        },
-+        select: { habitId: true, day: true },
-+      });
-+    const byHabit = new Map<string, string[]>();
-+    for (const { habitId, day } of rows) {
-+      byHabit.set(habitId, [...(byHabit.get(habitId) ?? []), fromDbDay(day)]);
-+    }
-+    return habits.map((h) => toHabitDto(h, byHabit.get(h.id) ?? [], today));
++    return rows.map(toExerciseDto);
 +  }
 +
-+  async create(userId: string, input: CreateHabitInput): Promise<Habit> {
-+    const count = await this.prisma.habit.count({ where: { userId } });
-+    if (count >= MAX_HABITS_PER_USER) {
-+      throw new ConflictException(
-+        `You can have up to ${MAX_HABITS_PER_USER} habits.`,
-+      );
-+    }
-+    const row = await this.prisma.habit.create({
++  async create(userId: string, input: CreateExerciseInput): Promise<Exercise> {
++    await this.assertRoom(userId, 1);
++    const row = await this.prisma.exercise.create({
 +      data: {
 +        userId,
 +        name: input.name,
-+        color: input.color ?? 'green',
-+        days: sortDays(input.days ?? [0, 1, 2, 3, 4, 5, 6]),
++        muscleGroup: input.muscleGroup,
++        equipment: input.equipment ?? 'other',
++        kind: input.kind ?? 'weight_reps',
++        notes: input.notes || null,
 +      },
 +    });
-+    return toHabitDto(row, [], utcDay());
++    return toExerciseDto(row);
++  }
++
++  /** Starter exercises the user does not have yet. Asking for one twice is harmless. */
++  async addFromCatalog(
++    userId: string,
++    input: AddCatalogExercisesInput,
++  ): Promise<Exercise[]> {
++    const have: { catalogSlug: string | null }[] =
++      await this.prisma.exercise.findMany({
++        where: { userId, catalogSlug: { not: null } },
++        select: { catalogSlug: true },
++      });
++    const owned = new Set(have.map((h) => h.catalogSlug));
++    const wanted = new Map<string, string>();
++    for (const item of input.items) {
++      if (!owned.has(item.slug) && !wanted.has(item.slug)) {
++        wanted.set(item.slug, item.name);
++      }
++    }
++    if (wanted.size === 0) return [];
++    await this.assertRoom(userId, wanted.size);
++
++    const data = [...wanted].map(([slug, name]) => {
++      const base = EXERCISE_CATALOG.find((e) => e.slug === slug)!;
++      return {
++        userId,
++        name,
++        catalogSlug: slug,
++        muscleGroup: base.muscleGroup,
++        equipment: base.equipment,
++        kind: base.kind,
++      };
++    });
++    await this.prisma.exercise.createMany({ data, skipDuplicates: true });
++    const rows: Row[] = await this.prisma.exercise.findMany({
++      where: { userId, catalogSlug: { in: [...wanted.keys()] } },
++      orderBy: { name: 'asc' },
++    });
++    return rows.map(toExerciseDto);
 +  }
 +
 +  async update(
 +    userId: string,
 +    id: string,
-+    input: UpdateHabitInput,
-+  ): Promise<Habit> {
-+    await this.getOwned(userId, id);
-+    await this.prisma.habit.updateMany({
++    input: UpdateExerciseInput,
++  ): Promise<Exercise> {
++    const existing = await this.getOwned(userId, id);
++    const { archived, notes, ...rest } = input;
++    await this.prisma.exercise.updateMany({
 +      where: { id, userId },
-+      data: { ...input, ...(input.days && { days: sortDays(input.days) }) },
++      data: {
++        ...rest,
++        ...(notes !== undefined && { notes: notes || null }),
++        // Archiving twice keeps the first time.
++        ...(archived !== undefined && {
++          archivedAt: archived ? (existing.archivedAt ?? new Date()) : null,
++        }),
++      },
 +    });
-+    const row = await this.getOwned(userId, id);
-+    return toHabitDto(row, await this.doneDays(userId, id), utcDay());
-+  }
-+
-+  /** Also deletes its check-ins (the foreign key cascades). */
-+  async remove(userId: string, id: string): Promise<void> {
-+    await this.getOwned(userId, id);
-+    await this.prisma.habit.deleteMany({ where: { id, userId } });
-+  }
-+
-+  /** Marks a day done or clears it. Only recent days, never the future. */
-+  async checkin(
-+    userId: string,
-+    id: string,
-+    input: HabitCheckinInput,
-+    now = new Date(),
-+  ): Promise<void> {
-+    await this.getOwned(userId, id);
-+    const today = now.toISOString().slice(0, 10);
-+    // One day of slack either side: the user's day may be ahead of or behind UTC.
-+    if (
-+      input.day > addDays(today, 1) ||
-+      input.day < addDays(today, -(HABIT_EDIT_DAYS + 1))
-+    ) {
-+      throw new BadRequestException(
-+        `You can only change the last ${HABIT_EDIT_DAYS} days.`,
-+      );
-+    }
-+    const day = toDbDay(input.day);
-+    if (input.done) {
-+      await this.prisma.habitCheckin.createMany({
-+        data: [{ habitId: id, userId, day }],
-+        skipDuplicates: true,
-+      });
-+    } else {
-+      await this.prisma.habitCheckin.deleteMany({
-+        where: { habitId: id, userId, day },
-+      });
-+    }
++    return toExerciseDto(await this.getOwned(userId, id));
 +  }
 +
 +  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.habit.deleteMany({ where: { userId } });
++    await this.prisma.exercise.deleteMany({ where: { userId } });
 +  }
 +
 +  async exportAll(userId: string) {
-+    const [habits, checkins] = await Promise.all([
-+      this.prisma.habit.findMany({
-+        where: { userId },
-+        orderBy: { createdAt: 'asc' },
-+      }),
-+      this.prisma.habitCheckin.findMany({
-+        where: { userId },
-+        orderBy: { day: 'asc' },
-+      }),
-+    ]);
 +    return {
-+      habits: habits.map((h: HabitRow) => ({
-+        id: h.id,
-+        name: h.name,
-+        color: h.color,
-+        days: sortDays(h.days),
-+        createdAt: h.createdAt.toISOString(),
-+      })),
-+      habitCheckins: checkins.map((c: { habitId: string; day: Date }) => ({
-+        habitId: c.habitId,
-+        day: fromDbDay(c.day),
-+      })),
++      exercises: await this.list(userId),
 +    };
 +  }
 +
-+  private async doneDays(userId: string, habitId: string): Promise<string[]> {
-+    const today = utcDay();
-+    const rows: { day: Date }[] = await this.prisma.habitCheckin.findMany({
-+      where: {
-+        userId,
-+        habitId,
-+        day: {
-+          gte: toDbDay(addDays(today, -(HABIT_LOOKBACK_DAYS - 1))),
-+          lte: toDbDay(today),
-+        },
-+      },
-+      select: { day: true },
-+    });
-+    return rows.map((r) => fromDbDay(r.day));
++  private async assertRoom(userId: string, adding: number) {
++    const count = await this.prisma.exercise.count({ where: { userId } });
++    if (count + adding > MAX_EXERCISES_PER_USER) {
++      throw new ConflictException(
++        `You can have up to ${MAX_EXERCISES_PER_USER} exercises.`,
++      );
++    }
 +  }
 +
-+  private async getOwned(userId: string, id: string): Promise<HabitRow> {
-+    const row = await this.prisma.habit.findFirst({ where: { id, userId } });
-+    if (!row) throw new NotFoundException('Habit not found');
++  private async getOwned(userId: string, id: string): Promise<Row> {
++    const row = await this.prisma.exercise.findFirst({ where: { id, userId } });
++    if (!row) throw new NotFoundException('Exercise not found');
 +    return row;
 +  }
 +}
+diff --git a/apps/api/src/training/training-data-purger.ts b/apps/api/src/training/training-data-purger.ts
+new file mode 100644
+index 0000000..33284b2
+--- /dev/null
++++ b/apps/api/src/training/training-data-purger.ts
+@@ -0,0 +1,29 @@
++import { Injectable, OnModuleInit } from '@nestjs/common';
++import {
++  ToolDataRegistry,
++  type ToolDataPurger,
++} from '../users/tools/tool-data';
++import { ExercisesService } from './exercises.service';
 +
-+const utcDay = () => new Date().toISOString().slice(0, 10);
-diff --git a/apps/api/src/tasks/projects.service.spec.ts b/apps/api/src/tasks/projects.service.spec.ts
-index 4e05b7c..a05b43f 100644
---- a/apps/api/src/tasks/projects.service.spec.ts
-+++ b/apps/api/src/tasks/projects.service.spec.ts
-@@ -115,22 +115,37 @@ describe('TasksDataPurger', () => {
-         .mockImplementation(async () => void order.push('settings')),
-       exportOne: vi.fn().mockResolvedValue({ emailReminders: true }),
-     };
-+    const habits = {
-+      removeAllForUser: vi
-+        .fn()
-+        .mockImplementation(async () => void order.push('habits')),
-+      exportAll: vi.fn().mockResolvedValue({ habits: [], habitCheckins: [] }),
-+    };
-     const purger = new TasksDataPurger(
-       registry as never,
-       projects as never,
-       labels as never,
-       tasks as never,
-       settings as never,
-+      habits as never,
-     );
-     purger.onModuleInit();
-     expect(registry.register).toHaveBeenCalledWith(purger);
-     expect(purger.toolId).toBe('tasks');
-     await purger.purge('u1');
--    expect(order).toEqual(['tasks', 'projects', 'labels', 'settings']);
-+    expect(order).toEqual([
-+      'tasks',
-+      'projects',
-+      'labels',
-+      'settings',
-+      'habits',
-+    ]);
-     await expect(purger.export('u1')).resolves.toEqual({
-       projects: [],
-       tasks: [],
-       settings: { emailReminders: true },
-+      habits: [],
-+      habitCheckins: [],
-     });
-   });
- });
-diff --git a/apps/api/src/tasks/tasks-data-purger.ts b/apps/api/src/tasks/tasks-data-purger.ts
-index a87db3f..82dd278 100644
---- a/apps/api/src/tasks/tasks-data-purger.ts
-+++ b/apps/api/src/tasks/tasks-data-purger.ts
-@@ -3,6 +3,7 @@ import {
-   ToolDataRegistry,
-   type ToolDataPurger,
- } from '../users/tools/tool-data';
-+import { HabitsService } from './habits.service';
- import { LabelsService } from './labels.service';
- import { ProjectsService } from './projects.service';
- import { TaskSettingsService } from './task-settings.service';
-@@ -18,6 +19,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
-     private readonly labels: LabelsService,
-     private readonly tasks: TasksService,
-     private readonly settings: TaskSettingsService,
-+    private readonly habits: HabitsService,
-   ) {}
- 
-   onModuleInit() {
-@@ -28,6 +30,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
-     return {
-       ...(await this.tasks.exportAll(userId)),
-       settings: await this.settings.exportOne(userId),
-+      ...(await this.habits.exportAll(userId)),
-     };
-   }
- 
-@@ -37,5 +40,6 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
-     await this.projects.removeAllForUser(userId);
-     await this.labels.removeAllForUser(userId);
-     await this.settings.removeAllForUser(userId);
-+    await this.habits.removeAllForUser(userId);
-   }
- }
-diff --git a/apps/api/src/tasks/tasks.module.ts b/apps/api/src/tasks/tasks.module.ts
-index 92c23d8..a8e0e90 100644
---- a/apps/api/src/tasks/tasks.module.ts
-+++ b/apps/api/src/tasks/tasks.module.ts
-@@ -1,6 +1,8 @@
- import { Module } from '@nestjs/common';
- import { MailModule } from '../mail/mail.module';
- import { UsersModule } from '../users/users.module';
-+import { HabitsController } from './habits.controller';
-+import { HabitsService } from './habits.service';
- import { LabelsController } from './labels.controller';
- import { LabelsService } from './labels.service';
- import { ProjectsController } from './projects.controller';
-@@ -18,12 +20,14 @@ import { TasksService } from './tasks.service';
-   controllers: [
-     ProjectsController,
-     LabelsController,
-+    HabitsController,
-     TaskSettingsController,
-     TasksController,
-   ],
-   providers: [
-     ProjectsService,
-     LabelsService,
-+    HabitsService,
-     TasksService,
-     TaskSettingsService,
-     TaskRemindersService,
++@Injectable()
++export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
++  readonly toolId = 'training' as const;
++
++  constructor(
++    private readonly registry: ToolDataRegistry,
++    private readonly exercises: ExercisesService,
++  ) {}
++
++  onModuleInit() {
++    this.registry.register(this);
++  }
++
++  export(userId: string) {
++    return this.exercises.exportAll(userId);
++  }
++
++  /** New Training tables go here, children first. */
++  async purge(userId: string) {
++    await this.exercises.removeAllForUser(userId);
++  }
++}
+diff --git a/apps/api/src/training/training.module.ts b/apps/api/src/training/training.module.ts
+new file mode 100644
+index 0000000..1aaa93c
+--- /dev/null
++++ b/apps/api/src/training/training.module.ts
+@@ -0,0 +1,12 @@
++import { Module } from '@nestjs/common';
++import { UsersModule } from '../users/users.module';
++import { ExercisesController } from './exercises.controller';
++import { ExercisesService } from './exercises.service';
++import { TrainingDataPurger } from './training-data-purger';
++
++@Module({
++  imports: [UsersModule],
++  controllers: [ExercisesController],
++  providers: [ExercisesService, TrainingDataPurger],
++})
++export class TrainingModule {}
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index b5b55a8..b8052a3 100644
+index b8052a3..a0a5677 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -169,7 +169,8 @@
-     "today": "اليوم",
+@@ -170,7 +170,8 @@
      "upcoming": "القادمة",
      "labels": "التصنيفات",
--    "board": "اللوحة"
-+    "board": "اللوحة",
-+    "habits": "العادات"
+     "board": "اللوحة",
+-    "habits": "العادات"
++    "habits": "العادات",
++    "exercises": "التمارين"
    },
    "Feedback": {
      "menu": "إرسال ملاحظات",
-@@ -427,6 +428,42 @@
-       "overdue": "متأخرة",
-       "more": "والمزيد",
-       "open": "فتح اليوم"
+@@ -1039,5 +1040,119 @@
+       "missingNote": "لا يوجد سعر صرف لـ{currencies}، لذا تُعرض العملات منفصلة.",
+       "budgetsNote": "يُحتسب الإنفاق بعملات أخرى ضمن ميزانياتك بـ{currency} حسب هذه الأسعار."
+     }
++  },
++  "Training": {
++    "muscle": {
++      "chest": "الصدر",
++      "back": "الظهر",
++      "shoulders": "الأكتاف",
++      "arms": "الذراعان",
++      "legs": "الساقان",
++      "core": "البطن",
++      "cardio": "الكارديو",
++      "full_body": "الجسم كامل"
 +    },
-+    "habits": {
-+      "description": "أشياء صغيرة تريد تكرارها. علّم اليوم وحافظ على سلسلتك.",
-+      "add": "عادة جديدة",
-+      "emptyTitle": "لا توجد عادات بعد",
-+      "emptyDescription": "أضف عادة مثل القراءة أو المشي وعلّمها كل يوم.",
-+      "progressToday": "{done} من {total} أُنجزت اليوم",
-+      "streak": "{count, plural, one {# يوم} two {# يومان} few {# أيام} many {# يومًا} other {# يوم}}",
-+      "best": "الأفضل: {count}",
-+      "markTodayDone": "تعليم {name} كمنجزة اليوم",
-+      "markTodayUndone": "إلغاء إنجاز {name} اليوم",
-+      "dayAria": "{name} في {date}",
-+      "weekAria": "آخر 7 أيام لـ {name}",
-+      "editAria": "تعديل العادة {name}",
-+      "deleteAria": "حذف العادة {name}",
-+      "createTitle": "عادة جديدة",
-+      "editTitle": "تعديل العادة",
-+      "dialogDescription": "اختر الأيام المطلوبة. أيام الراحة لا تقطع سلسلتك.",
++    "equipment": {
++      "barbell": "بار",
++      "dumbbell": "دمبل",
++      "machine": "جهاز",
++      "cable": "كابل",
++      "bodyweight": "وزن الجسم",
++      "band": "شريط مطاطي",
++      "other": "أخرى"
++    },
++    "kind": {
++      "weight_reps": "الوزن والتكرارات",
++      "reps": "التكرارات فقط",
++      "time": "المدة",
++      "distance_time": "المسافة والزمن"
++    },
++    "catalog": {
++      "bench_press": "ضغط الصدر بالبار",
++      "incline_dumbbell_press": "ضغط دمبل مائل",
++      "push_up": "تمرين الضغط",
++      "cable_fly": "فتح كابل",
++      "pull_up": "العقلة",
++      "barbell_row": "سحب البار",
++      "lat_pulldown": "سحب أمامي",
++      "seated_cable_row": "سحب كابل جالس",
++      "deadlift": "الرفعة الميتة",
++      "overhead_press": "ضغط الكتف بالبار",
++      "lateral_raise": "رفرفة جانبية",
++      "face_pull": "سحب الوجه",
++      "biceps_curl": "تمرين البايسبس",
++      "hammer_curl": "تمرين المطرقة",
++      "triceps_pushdown": "دفع الترايسبس بالكابل",
++      "triceps_dip": "غطس الترايسبس",
++      "squat": "القرفصاء",
++      "leg_press": "ضغط الساقين",
++      "romanian_deadlift": "رفعة ميتة رومانية",
++      "lunge": "الطعنات",
++      "leg_curl": "ثني الساق",
++      "leg_extension": "فرد الساق",
++      "calf_raise": "رفع السمانة",
++      "hip_thrust": "رفع الورك",
++      "nordic_curl": "ثني نورديك",
++      "plank": "البلانك",
++      "side_plank": "بلانك جانبي",
++      "crunch": "تمرين الكرنش",
++      "hanging_leg_raise": "رفع الساقين معلقًا",
++      "russian_twist": "التفاف روسي",
++      "running": "الجري",
++      "sprints": "الركض السريع",
++      "walking": "المشي",
++      "cycling": "ركوب الدراجة",
++      "rowing_machine": "آلة التجديف",
++      "swimming": "السباحة",
++      "jump_rope": "نط الحبل",
++      "burpee": "البيربي",
++      "box_jump": "قفز الصندوق",
++      "kettlebell_swing": "أرجحة الكيتل بيل"
++    },
++    "exercises": {
++      "description": "تمارينك. أضفها مرة واحدة ثم استخدمها في حصصك.",
++      "browse": "القائمة الجاهزة",
++      "add": "تمرين جديد",
++      "emptyTitle": "مكتبتك فارغة",
++      "emptyDescription": "اختر من القائمة الجاهزة أو أنشئ تمارينك.",
++      "search": "ابحث عن تمرين",
++      "filterLabel": "التصفية حسب العضلة",
++      "filterAll": "الكل",
++      "noMatches": "لا توجد تمارين مطابقة.",
++      "editAria": "تعديل {name}",
++      "archiveAria": "أرشفة {name}",
++      "restoreAria": "استعادة {name}",
++      "showArchived": "عرض المؤرشفة ({count})",
++      "hideArchived": "إخفاء المؤرشفة",
++      "createTitle": "تمرين جديد",
++      "editTitle": "تعديل التمرين",
++      "dialogDescription": "صف التمرين ليسهل تسجيله.",
 +      "name": "الاسم",
-+      "namePlaceholder": "القراءة 20 دقيقة",
-+      "daysLabel": "الأيام",
-+      "daysRequired": "اختر يومًا واحدًا على الأقل.",
-+      "color": "اللون",
++      "namePlaceholder": "ضغط الصدر",
++      "muscle": "مجموعة العضلات",
++      "equipment": "المعدات",
++      "kind": "ما تسجّله",
++      "kindHint": "يحدد هذا حقول المجموعة عند تسجيل الحصة.",
++      "notes": "ملاحظات",
++      "notesPlaceholder": "نصائح، إعدادات الجهاز…",
++      "cancel": "إلغاء",
 +      "save": "حفظ",
 +      "saving": "جارٍ الحفظ…",
-+      "toastCreated": "تم إنشاء العادة.",
-+      "toastSaved": "تم حفظ العادة.",
-+      "toastDeleted": "تم حذف العادة.",
-+      "errorLimit": "يمكنك امتلاك حتى {max} عادة.",
-+      "errorSave": "تعذّر حفظ العادة. حاول مرة أخرى.",
-+      "errorDelete": "تعذّر حذف العادة. حاول مرة أخرى.",
-+      "errorLoad": "تعذّر تحميل عاداتك.",
-+      "errorCheckin": "تعذّر حفظ هذا اليوم. حاول مرة أخرى.",
-+      "deleteTitle": "حذف «{name}»؟",
-+      "deleteDescription": "ستُحذف سلسلتها وسجلها أيضًا. لا يمكن التراجع.",
-+      "delete": "حذف"
-     }
-   },
-   "Settings": {
++      "toastCreated": "تم إنشاء التمرين.",
++      "toastSaved": "تم حفظ التمرين.",
++      "toastArchived": "تمت أرشفة التمرين.",
++      "toastRestored": "تمت استعادة التمرين.",
++      "errorLimit": "يمكنك امتلاك حتى {max} تمرين.",
++      "errorSave": "تعذّر حفظ التمرين. حاول مرة أخرى.",
++      "errorLoad": "تعذّر تحميل تمارينك."
++    },
++    "catalogDialog": {
++      "title": "تمارين جاهزة",
++      "description": "حدد ما تريده. ستُضاف إلى مكتبتك ويمكنك تعديلها لاحقًا.",
++      "added": "مضاف",
++      "add": "{count, plural, =0 {إضافة} one {إضافة تمرين} two {إضافة تمرينين} few {إضافة # تمارين} other {إضافة # تمرينًا}}",
++      "toastAdded": "{count, plural, one {تمت إضافة تمرين.} two {تمت إضافة تمرينين.} few {تمت إضافة # تمارين.} other {تمت إضافة # تمرينًا.}}",
++      "errorAdd": "تعذّرت إضافة التمارين. حاول مرة أخرى."
++    }
+   }
+ }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index b6084c1..ccee537 100644
+index ccee537..a902879 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -169,7 +169,8 @@
-     "today": "Today",
+@@ -170,7 +170,8 @@
      "upcoming": "Upcoming",
      "labels": "Labels",
--    "board": "Board"
-+    "board": "Board",
-+    "habits": "Habits"
+     "board": "Board",
+-    "habits": "Habits"
++    "habits": "Habits",
++    "exercises": "Exercises"
    },
    "Feedback": {
      "menu": "Send feedback",
-@@ -427,6 +428,42 @@
-       "overdue": "Overdue",
-       "more": "and more",
-       "open": "Open Today"
+@@ -1039,5 +1040,119 @@
+       "missingNote": "No exchange rate for {currencies}, so currencies are shown separately.",
+       "budgetsNote": "Spending in other currencies counts toward your {currency} budgets at these rates."
+     }
++  },
++  "Training": {
++    "muscle": {
++      "chest": "Chest",
++      "back": "Back",
++      "shoulders": "Shoulders",
++      "arms": "Arms",
++      "legs": "Legs",
++      "core": "Core",
++      "cardio": "Cardio",
++      "full_body": "Full body"
 +    },
-+    "habits": {
-+      "description": "Small things you want to do on repeat. Tick today, keep the streak going.",
-+      "add": "New habit",
-+      "emptyTitle": "No habits yet",
-+      "emptyDescription": "Add one, like reading or a walk, and tick it each day.",
-+      "progressToday": "{done} of {total} done today",
-+      "streak": "{count, plural, one {# day} other {# days}}",
-+      "best": "Best: {count}",
-+      "markTodayDone": "Mark {name} done today",
-+      "markTodayUndone": "Mark {name} not done today",
-+      "dayAria": "{name} on {date}",
-+      "weekAria": "Last 7 days of {name}",
-+      "editAria": "Edit habit {name}",
-+      "deleteAria": "Delete habit {name}",
-+      "createTitle": "New habit",
-+      "editTitle": "Edit habit",
-+      "dialogDescription": "Pick the days it is due. Days off never break your streak.",
++    "equipment": {
++      "barbell": "Barbell",
++      "dumbbell": "Dumbbell",
++      "machine": "Machine",
++      "cable": "Cable",
++      "bodyweight": "Bodyweight",
++      "band": "Band",
++      "other": "Other"
++    },
++    "kind": {
++      "weight_reps": "Weight and reps",
++      "reps": "Reps only",
++      "time": "Duration",
++      "distance_time": "Distance and time"
++    },
++    "catalog": {
++      "bench_press": "Bench press",
++      "incline_dumbbell_press": "Incline dumbbell press",
++      "push_up": "Push-up",
++      "cable_fly": "Cable fly",
++      "pull_up": "Pull-up",
++      "barbell_row": "Barbell row",
++      "lat_pulldown": "Lat pulldown",
++      "seated_cable_row": "Seated cable row",
++      "deadlift": "Deadlift",
++      "overhead_press": "Overhead press",
++      "lateral_raise": "Lateral raise",
++      "face_pull": "Face pull",
++      "biceps_curl": "Biceps curl",
++      "hammer_curl": "Hammer curl",
++      "triceps_pushdown": "Triceps pushdown",
++      "triceps_dip": "Triceps dip",
++      "squat": "Squat",
++      "leg_press": "Leg press",
++      "romanian_deadlift": "Romanian deadlift",
++      "lunge": "Lunge",
++      "leg_curl": "Leg curl",
++      "leg_extension": "Leg extension",
++      "calf_raise": "Calf raise",
++      "hip_thrust": "Hip thrust",
++      "nordic_curl": "Nordic curl",
++      "plank": "Plank",
++      "side_plank": "Side plank",
++      "crunch": "Crunch",
++      "hanging_leg_raise": "Hanging leg raise",
++      "russian_twist": "Russian twist",
++      "running": "Running",
++      "sprints": "Sprints",
++      "walking": "Walking",
++      "cycling": "Cycling",
++      "rowing_machine": "Rowing machine",
++      "swimming": "Swimming",
++      "jump_rope": "Jump rope",
++      "burpee": "Burpee",
++      "box_jump": "Box jump",
++      "kettlebell_swing": "Kettlebell swing"
++    },
++    "exercises": {
++      "description": "Your exercises. Add them once, then use them in workouts.",
++      "browse": "Starter list",
++      "add": "New exercise",
++      "emptyTitle": "Your library is empty",
++      "emptyDescription": "Pick from the starter list or create your own.",
++      "search": "Search exercises",
++      "filterLabel": "Filter by muscle group",
++      "filterAll": "All",
++      "noMatches": "No exercises match.",
++      "editAria": "Edit {name}",
++      "archiveAria": "Archive {name}",
++      "restoreAria": "Restore {name}",
++      "showArchived": "Show archived ({count})",
++      "hideArchived": "Hide archived",
++      "createTitle": "New exercise",
++      "editTitle": "Edit exercise",
++      "dialogDescription": "Describe the exercise so logging it is quick.",
 +      "name": "Name",
-+      "namePlaceholder": "Read for 20 minutes",
-+      "daysLabel": "Days",
-+      "daysRequired": "Pick at least one day.",
-+      "color": "Color",
++      "namePlaceholder": "Bench press",
++      "muscle": "Muscle group",
++      "equipment": "Equipment",
++      "kind": "What you record",
++      "kindHint": "This decides which fields a set has when you log a workout.",
++      "notes": "Notes",
++      "notesPlaceholder": "Cues, machine settings…",
++      "cancel": "Cancel",
 +      "save": "Save",
 +      "saving": "Saving…",
-+      "toastCreated": "Habit created.",
-+      "toastSaved": "Habit saved.",
-+      "toastDeleted": "Habit deleted.",
-+      "errorLimit": "You can have up to {max} habits.",
-+      "errorSave": "Couldn't save the habit. Try again.",
-+      "errorDelete": "Couldn't delete the habit. Try again.",
-+      "errorLoad": "Couldn't load your habits.",
-+      "errorCheckin": "Couldn't save that day. Try again.",
-+      "deleteTitle": "Delete \"{name}\"?",
-+      "deleteDescription": "Its streak and history are deleted too. This can't be undone.",
-+      "delete": "Delete"
-     }
-   },
-   "Settings": {
++      "toastCreated": "Exercise created.",
++      "toastSaved": "Exercise saved.",
++      "toastArchived": "Exercise archived.",
++      "toastRestored": "Exercise restored.",
++      "errorLimit": "You can have up to {max} exercises.",
++      "errorSave": "Couldn't save the exercise. Try again.",
++      "errorLoad": "Couldn't load your exercises."
++    },
++    "catalogDialog": {
++      "title": "Starter exercises",
++      "description": "Tick the ones you want. They are added to your library and you can edit them later.",
++      "added": "Added",
++      "add": "{count, plural, =0 {Add} one {Add # exercise} other {Add # exercises}}",
++      "toastAdded": "{count, plural, one {# exercise added.} other {# exercises added.}}",
++      "errorAdd": "Couldn't add the exercises. Try again."
++    }
+   }
+ }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index 2f777c3..a2ebd09 100644
+index a2ebd09..86f010b 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -169,7 +169,8 @@
-     "today": "Aujourd'hui",
+@@ -170,7 +170,8 @@
      "upcoming": "À venir",
      "labels": "Étiquettes",
--    "board": "Tableau"
-+    "board": "Tableau",
-+    "habits": "Habitudes"
+     "board": "Tableau",
+-    "habits": "Habitudes"
++    "habits": "Habitudes",
++    "exercises": "Exercices"
    },
    "Feedback": {
      "menu": "Envoyer un avis",
-@@ -427,6 +428,42 @@
-       "overdue": "En retard",
-       "more": "et d’autres",
-       "open": "Ouvrir Aujourd’hui"
+@@ -1039,5 +1040,119 @@
+       "missingNote": "Pas de taux de change pour {currencies} : les devises sont affichées séparément.",
+       "budgetsNote": "Les dépenses dans d'autres devises comptent dans vos budgets en {currency} à ces taux."
+     }
++  },
++  "Training": {
++    "muscle": {
++      "chest": "Pectoraux",
++      "back": "Dos",
++      "shoulders": "Épaules",
++      "arms": "Bras",
++      "legs": "Jambes",
++      "core": "Abdos",
++      "cardio": "Cardio",
++      "full_body": "Corps entier"
 +    },
-+    "habits": {
-+      "description": "De petites choses à répéter. Cochez aujourd’hui et gardez votre série.",
-+      "add": "Nouvelle habitude",
-+      "emptyTitle": "Pas encore d’habitude",
-+      "emptyDescription": "Ajoutez-en une, comme lire ou marcher, et cochez-la chaque jour.",
-+      "progressToday": "{done} sur {total} faites aujourd’hui",
-+      "streak": "{count, plural, one {# jour} other {# jours}}",
-+      "best": "Record : {count}",
-+      "markTodayDone": "Marquer {name} comme faite aujourd’hui",
-+      "markTodayUndone": "Marquer {name} comme non faite aujourd’hui",
-+      "dayAria": "{name} le {date}",
-+      "weekAria": "7 derniers jours de {name}",
-+      "editAria": "Modifier l’habitude {name}",
-+      "deleteAria": "Supprimer l’habitude {name}",
-+      "createTitle": "Nouvelle habitude",
-+      "editTitle": "Modifier l’habitude",
-+      "dialogDescription": "Choisissez les jours prévus. Les jours de repos ne cassent jamais la série.",
++    "equipment": {
++      "barbell": "Barre",
++      "dumbbell": "Haltère",
++      "machine": "Machine",
++      "cable": "Poulie",
++      "bodyweight": "Poids du corps",
++      "band": "Élastique",
++      "other": "Autre"
++    },
++    "kind": {
++      "weight_reps": "Poids et répétitions",
++      "reps": "Répétitions seulement",
++      "time": "Durée",
++      "distance_time": "Distance et temps"
++    },
++    "catalog": {
++      "bench_press": "Développé couché",
++      "incline_dumbbell_press": "Développé incliné haltères",
++      "push_up": "Pompe",
++      "cable_fly": "Écarté à la poulie",
++      "pull_up": "Traction",
++      "barbell_row": "Rowing barre",
++      "lat_pulldown": "Tirage vertical",
++      "seated_cable_row": "Tirage horizontal à la poulie",
++      "deadlift": "Soulevé de terre",
++      "overhead_press": "Développé militaire",
++      "lateral_raise": "Élévation latérale",
++      "face_pull": "Face pull",
++      "biceps_curl": "Curl biceps",
++      "hammer_curl": "Curl marteau",
++      "triceps_pushdown": "Extension triceps à la poulie",
++      "triceps_dip": "Dips triceps",
++      "squat": "Squat",
++      "leg_press": "Presse à cuisses",
++      "romanian_deadlift": "Soulevé de terre roumain",
++      "lunge": "Fente",
++      "leg_curl": "Curl jambes",
++      "leg_extension": "Extension jambes",
++      "calf_raise": "Extension mollets",
++      "hip_thrust": "Hip thrust",
++      "nordic_curl": "Nordic curl",
++      "plank": "Planche",
++      "side_plank": "Planche latérale",
++      "crunch": "Crunch",
++      "hanging_leg_raise": "Relevé de jambes suspendu",
++      "russian_twist": "Rotation russe",
++      "running": "Course à pied",
++      "sprints": "Sprints",
++      "walking": "Marche",
++      "cycling": "Vélo",
++      "rowing_machine": "Rameur",
++      "swimming": "Natation",
++      "jump_rope": "Corde à sauter",
++      "burpee": "Burpee",
++      "box_jump": "Saut sur box",
++      "kettlebell_swing": "Swing kettlebell"
++    },
++    "exercises": {
++      "description": "Vos exercices. Ajoutez-les une fois, puis utilisez-les dans vos séances.",
++      "browse": "Liste de départ",
++      "add": "Nouvel exercice",
++      "emptyTitle": "Votre bibliothèque est vide",
++      "emptyDescription": "Choisissez dans la liste de départ ou créez les vôtres.",
++      "search": "Rechercher un exercice",
++      "filterLabel": "Filtrer par groupe musculaire",
++      "filterAll": "Tous",
++      "noMatches": "Aucun exercice ne correspond.",
++      "editAria": "Modifier {name}",
++      "archiveAria": "Archiver {name}",
++      "restoreAria": "Restaurer {name}",
++      "showArchived": "Afficher les archivés ({count})",
++      "hideArchived": "Masquer les archivés",
++      "createTitle": "Nouvel exercice",
++      "editTitle": "Modifier l’exercice",
++      "dialogDescription": "Décrivez l’exercice pour le saisir plus vite.",
 +      "name": "Nom",
-+      "namePlaceholder": "Lire 20 minutes",
-+      "daysLabel": "Jours",
-+      "daysRequired": "Choisissez au moins un jour.",
-+      "color": "Couleur",
++      "namePlaceholder": "Développé couché",
++      "muscle": "Groupe musculaire",
++      "equipment": "Équipement",
++      "kind": "Ce que vous notez",
++      "kindHint": "Cela détermine les champs d’une série lors d’une séance.",
++      "notes": "Notes",
++      "notesPlaceholder": "Conseils, réglages de la machine…",
++      "cancel": "Annuler",
 +      "save": "Enregistrer",
 +      "saving": "Enregistrement…",
-+      "toastCreated": "Habitude créée.",
-+      "toastSaved": "Habitude enregistrée.",
-+      "toastDeleted": "Habitude supprimée.",
-+      "errorLimit": "Vous pouvez avoir jusqu’à {max} habitudes.",
-+      "errorSave": "Impossible d’enregistrer l’habitude. Réessayez.",
-+      "errorDelete": "Impossible de supprimer l’habitude. Réessayez.",
-+      "errorLoad": "Impossible de charger vos habitudes.",
-+      "errorCheckin": "Impossible d’enregistrer ce jour. Réessayez.",
-+      "deleteTitle": "Supprimer « {name} » ?",
-+      "deleteDescription": "Sa série et son historique sont aussi supprimés. Action irréversible.",
-+      "delete": "Supprimer"
-     }
-   },
-   "Settings": {
-diff --git a/apps/web/src/app/[locale]/(app)/tasks/habits/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/habits/page.tsx
++      "toastCreated": "Exercice créé.",
++      "toastSaved": "Exercice enregistré.",
++      "toastArchived": "Exercice archivé.",
++      "toastRestored": "Exercice restauré.",
++      "errorLimit": "Vous pouvez avoir jusqu’à {max} exercices.",
++      "errorSave": "Impossible d’enregistrer l’exercice. Réessayez.",
++      "errorLoad": "Impossible de charger vos exercices."
++    },
++    "catalogDialog": {
++      "title": "Exercices de départ",
++      "description": "Cochez ceux que vous voulez. Ils sont ajoutés à votre bibliothèque et modifiables ensuite.",
++      "added": "Ajouté",
++      "add": "{count, plural, =0 {Ajouter} one {Ajouter # exercice} other {Ajouter # exercices}}",
++      "toastAdded": "{count, plural, one {# exercice ajouté.} other {# exercices ajoutés.}}",
++      "errorAdd": "Impossible d’ajouter les exercices. Réessayez."
++    }
+   }
+ }
+diff --git a/apps/web/src/app/[locale]/(app)/training/layout.tsx b/apps/web/src/app/[locale]/(app)/training/layout.tsx
 new file mode 100644
-index 0000000..61ac2c2
+index 0000000..ac9d162
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/tasks/habits/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/training/layout.tsx
 @@ -0,0 +1,5 @@
-+import { HabitsView } from "@/features/tasks/habits-view";
++import { ToolGate } from "@/features/tools/tool-gate";
 +
-+export default function HabitsPage() {
-+  return <HabitsView />;
++export default function TrainingLayout({ children }: { children: React.ReactNode }) {
++  return <ToolGate toolId="training">{children}</ToolGate>;
++}
+diff --git a/apps/web/src/app/[locale]/(app)/training/page.tsx b/apps/web/src/app/[locale]/(app)/training/page.tsx
+new file mode 100644
+index 0000000..95ed07e
+--- /dev/null
++++ b/apps/web/src/app/[locale]/(app)/training/page.tsx
+@@ -0,0 +1,5 @@
++import { ExercisesView } from "@/features/training/exercises-view";
++
++export default function TrainingPage() {
++  return <ExercisesView />;
 +}
 diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 2458695..855ba49 100644
+index 855ba49..db8257b 100644
 --- a/apps/web/src/features/shell/navigation.ts
 +++ b/apps/web/src/features/shell/navigation.ts
 @@ -6,6 +6,7 @@ import {
    CalendarDays,
    Columns3,
    DatabaseBackup,
-+  Flame,
++  Dumbbell,
+   Flame,
    FolderKanban,
    Landmark,
-   LayoutDashboard,
-@@ -41,6 +42,7 @@ export type NavKey =
-   | "board"
+@@ -43,6 +44,7 @@ export type NavKey =
    | "projects"
    | "labels"
-+  | "habits"
+   | "habits"
++  | "exercises"
    | "tools";
  
  export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
-@@ -72,6 +74,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-     { key: "board", href: "/tasks/board", icon: Columns3, enabled: true },
-     { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
+@@ -76,6 +78,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
      { key: "labels", href: "/tasks/labels", icon: Tag, enabled: true },
-+    { key: "habits", href: "/tasks/habits", icon: Flame, enabled: true },
+     { key: "habits", href: "/tasks/habits", icon: Flame, enabled: true },
    ],
++  training: [{ key: "exercises", href: "/training", icon: Dumbbell, enabled: true }],
  };
  
-diff --git a/apps/web/src/features/tasks/habit-dialog.tsx b/apps/web/src/features/tasks/habit-dialog.tsx
+ /** Which tool the current path belongs to (pathname has no locale prefix). */
+diff --git a/apps/web/src/features/tools/registry.ts b/apps/web/src/features/tools/registry.ts
+index a539b9c..c4a1fdb 100644
+--- a/apps/web/src/features/tools/registry.ts
++++ b/apps/web/src/features/tools/registry.ts
+@@ -10,5 +10,5 @@ export type Tool = { id: ToolId; icon: LucideIcon; status: ToolStatus };
+ export const tools: readonly Tool[] = [
+   { id: "money", icon: Wallet, status: "live" },
+   { id: "tasks", icon: ListChecks, status: "live" },
+-  { id: "training", icon: Dumbbell, status: "soon" },
++  { id: "training", icon: Dumbbell, status: "live" },
+ ];
+diff --git a/apps/web/src/features/training/catalog-dialog.tsx b/apps/web/src/features/training/catalog-dialog.tsx
 new file mode 100644
-index 0000000..92cf387
+index 0000000..36da321
 --- /dev/null
-+++ b/apps/web/src/features/tasks/habit-dialog.tsx
-@@ -0,0 +1,184 @@
++++ b/apps/web/src/features/training/catalog-dialog.tsx
+@@ -0,0 +1,134 @@
++"use client";
++
++import { EXERCISE_CATALOG, MUSCLE_GROUPS, type Exercise } from "@lifeos/shared";
++import { Check } from "lucide-react";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { cn } from "@/lib/utils";
++import { useAddCatalogExercises } from "./use-exercises";
++
++export function CatalogDialog({
++  open,
++  owned,
++  onOpenChange,
++}: {
++  open: boolean;
++  /** The user's exercises: the ones from the starter list are shown as already added. */
++  owned: Exercise[];
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Training.catalogDialog");
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      <DialogContent data-tool="training" className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">{t("title")}</DialogTitle>
++          <DialogDescription>{t("description")}</DialogDescription>
++        </DialogHeader>
++        {open && <CatalogForm owned={owned} onDone={() => onOpenChange(false)} />}
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function CatalogForm({ owned, onDone }: { owned: Exercise[]; onDone: () => void }) {
++  const t = useTranslations("Training.catalogDialog");
++  const tt = useTranslations("Training");
++  const tc = useTranslations("Training.exercises");
++  const add = useAddCatalogExercises();
++  const have = new Set(owned.map((e) => e.catalogSlug).filter(Boolean));
++  const [picked, setPicked] = useState<Set<string>>(new Set());
++
++  function toggle(slug: string) {
++    setPicked((cur) => {
++      const next = new Set(cur);
++      if (next.has(slug)) next.delete(slug);
++      else next.add(slug);
++      return next;
++    });
++  }
++
++  function submit() {
++    add.mutate(
++      {
++        items: [...picked].map((slug) => ({
++          slug,
++          name: tt(`catalog.${slug}` as Parameters<typeof tt>[0]),
++        })),
++      },
++      {
++        onSuccess: () => {
++          toast.success(t("toastAdded", { count: picked.size }));
++          onDone();
++        },
++        onError: () => toast.error(t("errorAdd")),
++      },
++    );
++  }
++
++  return (
++    <div className="grid gap-5">
++      {MUSCLE_GROUPS.map((group) => (
++        <fieldset key={group} className="grid gap-2">
++          <legend className="mb-1 text-sm font-extrabold text-muted-foreground">
++            {tt(`muscle.${group}`)}
++          </legend>
++          <div className="grid gap-2 sm:grid-cols-2">
++            {EXERCISE_CATALOG.filter((e) => e.muscleGroup === group).map((e) => {
++              const added = have.has(e.slug);
++              const on = added || picked.has(e.slug);
++              return (
++                <button
++                  key={e.slug}
++                  type="button"
++                  role="checkbox"
++                  aria-checked={on}
++                  disabled={added}
++                  onClick={() => toggle(e.slug)}
++                  className={cn(
++                    "flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-start text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                    on
++                      ? "border-primary bg-primary/10 text-primary"
++                      : "border-border hover:bg-muted",
++                    added && "opacity-60",
++                  )}
++                >
++                  <span
++                    className={cn(
++                      "grid size-5 shrink-0 place-items-center rounded-md border-2",
++                      on ? "border-primary bg-primary text-primary-foreground" : "border-border",
++                    )}
++                  >
++                    {on && <Check aria-hidden className="size-3.5" />}
++                  </span>
++                  <span className="min-w-0 flex-1">
++                    {tt(`catalog.${e.slug}` as Parameters<typeof tt>[0])}
++                  </span>
++                  {added && <span className="text-xs font-normal">{t("added")}</span>}
++                </button>
++              );
++            })}
++          </div>
++        </fieldset>
++      ))}
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {tc("cancel")}
++        </Button>
++        <Button type="button" disabled={picked.size === 0 || add.isPending} onClick={submit}>
++          {t("add", { count: picked.size })}
++        </Button>
++      </DialogFooter>
++    </div>
++  );
++}
+diff --git a/apps/web/src/features/training/exercise-dialog.tsx b/apps/web/src/features/training/exercise-dialog.tsx
+new file mode 100644
+index 0000000..5bdea4d
+--- /dev/null
++++ b/apps/web/src/features/training/exercise-dialog.tsx
+@@ -0,0 +1,180 @@
 +"use client";
 +
 +import {
-+  CATEGORY_COLORS,
-+  MAX_HABITS_PER_USER,
-+  type CategoryColor,
-+  type Habit,
++  EQUIPMENT,
++  EXERCISE_KINDS,
++  MAX_EXERCISES_PER_USER,
++  MUSCLE_GROUPS,
++  type Equipment,
++  type Exercise,
++  type ExerciseKind,
++  type MuscleGroup,
 +} from "@lifeos/shared";
-+import { Check } from "lucide-react";
-+import { useFormatter, useTranslations } from "next-intl";
++import { useTranslations } from "next-intl";
 +import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
@@ -832,59 +1112,51 @@ index 0000000..92cf387
 +} from "@/components/ui/dialog";
 +import { Input } from "@/components/ui/input";
 +import { Label } from "@/components/ui/label";
++import { OptionSelect } from "@/components/ui/select";
++import { Textarea } from "@/components/ui/textarea";
 +import { ApiRequestError } from "@/lib/api";
-+import { cn } from "@/lib/utils";
-+import { projectColorClasses } from "./colors";
-+import { useCreateHabit, useUpdateHabit } from "./use-tasks";
++import { useCreateExercise, useUpdateExercise } from "./use-exercises";
 +
-+const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
-+
-+export function HabitDialog({
++export function ExerciseDialog({
 +  open,
-+  habit,
++  exercise,
 +  onOpenChange,
 +}: {
 +  open: boolean;
 +  /** Present when editing, absent when adding. */
-+  habit?: Habit;
++  exercise?: Exercise;
 +  onOpenChange: (open: boolean) => void;
 +}) {
-+  const t = useTranslations("Tasks.habits");
++  const t = useTranslations("Training.exercises");
 +  return (
 +    <Dialog open={open} onOpenChange={onOpenChange}>
-+      <DialogContent data-tool="tasks" className="sm:max-w-md">
++      <DialogContent data-tool="training" className="sm:max-w-md">
 +        <DialogHeader>
 +          <DialogTitle className="text-xl font-extrabold">
-+            {habit ? t("editTitle") : t("createTitle")}
++            {exercise ? t("editTitle") : t("createTitle")}
 +          </DialogTitle>
 +          <DialogDescription>{t("dialogDescription")}</DialogDescription>
 +        </DialogHeader>
-+        {open && <HabitForm habit={habit} onDone={() => onOpenChange(false)} />}
++        {open && <ExerciseForm exercise={exercise} onDone={() => onOpenChange(false)} />}
 +      </DialogContent>
 +    </Dialog>
 +  );
 +}
 +
-+function HabitForm({ habit, onDone }: { habit?: Habit; onDone: () => void }) {
-+  const t = useTranslations("Tasks.habits");
-+  const tc = useTranslations("Tasks");
++function ExerciseForm({ exercise, onDone }: { exercise?: Exercise; onDone: () => void }) {
++  const t = useTranslations("Training.exercises");
++  const tt = useTranslations("Training");
 +  const tv = useTranslations("Validation");
-+  const format = useFormatter();
-+  const create = useCreateHabit();
-+  const update = useUpdateHabit();
++  const create = useCreateExercise();
++  const update = useUpdateExercise();
 +  const pending = create.isPending || update.isPending;
 +
-+  const [name, setName] = useState(habit?.name ?? "");
-+  const [color, setColor] = useState<CategoryColor>(habit?.color ?? "green");
-+  const [days, setDays] = useState<number[]>(habit?.days ?? ALL_DAYS);
++  const [name, setName] = useState(exercise?.name ?? "");
++  const [muscle, setMuscle] = useState<MuscleGroup>(exercise?.muscleGroup ?? "chest");
++  const [equipment, setEquipment] = useState<Equipment>(exercise?.equipment ?? "other");
++  const [kind, setKind] = useState<ExerciseKind>(exercise?.kind ?? "weight_reps");
++  const [notes, setNotes] = useState(exercise?.notes ?? "");
 +  const [missingName, setMissingName] = useState(false);
-+
-+  // 2026-01-04 is a Sunday, so index = weekday number.
-+  const weekday = (d: number) => format.dateTime(new Date(2026, 0, 4 + d), { weekday: "short" });
-+
-+  function toggleDay(d: number) {
-+    setDays((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d]));
-+  }
 +
 +  function submit(event: React.FormEvent) {
 +    event.preventDefault();
@@ -892,34 +1164,42 @@ index 0000000..92cf387
 +      setMissingName(true);
 +      return;
 +    }
-+    if (days.length === 0) return;
 +    const callbacks = {
 +      onSuccess: () => {
-+        toast.success(t(habit ? "toastSaved" : "toastCreated"));
++        toast.success(t(exercise ? "toastSaved" : "toastCreated"));
 +        onDone();
 +      },
 +      onError: (error: Error) =>
 +        toast.error(
 +          error instanceof ApiRequestError && error.status === 409
-+            ? t("errorLimit", { max: MAX_HABITS_PER_USER })
++            ? t("errorLimit", { max: MAX_EXERCISES_PER_USER })
 +            : t("errorSave"),
 +        ),
 +    };
-+    const input = { name: name.trim(), color, days };
-+    if (habit) update.mutate({ id: habit.id, input }, callbacks);
-+    else create.mutate(input, callbacks);
++    const input = {
++      name: name.trim(),
++      muscleGroup: muscle,
++      equipment,
++      kind,
++    };
++    if (exercise)
++      update.mutate(
++        { id: exercise.id, input: { ...input, notes: notes.trim() || null } },
++        callbacks,
++      );
++    else create.mutate({ ...input, notes: notes.trim() || undefined }, callbacks);
 +  }
 +
 +  return (
-+    <form noValidate className="grid gap-5" onSubmit={submit}>
++    <form noValidate className="grid gap-4" onSubmit={submit}>
 +      <div className="grid gap-2">
-+        <Label htmlFor="habit-name">{t("name")}</Label>
++        <Label htmlFor="exercise-name">{t("name")}</Label>
 +        <Input
-+          id="habit-name"
++          id="exercise-name"
 +          dir="auto"
 +          autoFocus
 +          autoComplete="off"
-+          maxLength={60}
++          maxLength={80}
 +          placeholder={t("namePlaceholder")}
 +          value={name}
 +          onChange={(e) => setName(e.target.value)}
@@ -932,59 +1212,52 @@ index 0000000..92cf387
 +        )}
 +      </div>
 +
-+      <fieldset className="grid gap-2">
-+        <legend className="mb-1 text-sm font-bold">{t("daysLabel")}</legend>
-+        <div className="flex flex-wrap gap-2">
-+          {ALL_DAYS.map((d) => (
-+            <button
-+              key={d}
-+              type="button"
-+              aria-pressed={days.includes(d)}
-+              onClick={() => toggleDay(d)}
-+              className={cn(
-+                "rounded-full border-2 px-3 py-1 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+                days.includes(d)
-+                  ? "border-primary bg-primary/10 text-primary"
-+                  : "border-border text-muted-foreground hover:bg-muted",
-+              )}
-+            >
-+              {weekday(d)}
-+            </button>
-+          ))}
-+        </div>
-+        {days.length === 0 && (
-+          <p role="alert" className="text-sm text-destructive">
-+            {t("daysRequired")}
-+          </p>
-+        )}
-+      </fieldset>
++      <div className="grid gap-2">
++        <Label htmlFor="exercise-muscle">{t("muscle")}</Label>
++        <OptionSelect
++          id="exercise-muscle"
++          value={muscle}
++          onValueChange={(v) => setMuscle(v as MuscleGroup)}
++          options={MUSCLE_GROUPS.map((m) => ({ value: m, label: tt(`muscle.${m}`) }))}
++        />
++      </div>
 +
-+      <fieldset className="grid gap-2">
-+        <legend className="mb-1 text-sm font-bold">{t("color")}</legend>
-+        <div className="flex flex-wrap gap-2">
-+          {CATEGORY_COLORS.map((value) => (
-+            <button
-+              key={value}
-+              type="button"
-+              role="radio"
-+              aria-checked={color === value}
-+              aria-label={value}
-+              onClick={() => setColor(value)}
-+              className={cn(
-+                "grid size-9 place-items-center rounded-full border-2 text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+                projectColorClasses[value].swatch,
-+                color === value ? "border-foreground" : "border-transparent",
-+              )}
-+            >
-+              {color === value && <Check aria-hidden className="size-4" />}
-+            </button>
-+          ))}
-+        </div>
-+      </fieldset>
++      <div className="grid gap-2">
++        <Label htmlFor="exercise-equipment">{t("equipment")}</Label>
++        <OptionSelect
++          id="exercise-equipment"
++          value={equipment}
++          onValueChange={(v) => setEquipment(v as Equipment)}
++          options={EQUIPMENT.map((e) => ({ value: e, label: tt(`equipment.${e}`) }))}
++        />
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="exercise-kind">{t("kind")}</Label>
++        <OptionSelect
++          id="exercise-kind"
++          value={kind}
++          onValueChange={(v) => setKind(v as ExerciseKind)}
++          options={EXERCISE_KINDS.map((k) => ({ value: k, label: tt(`kind.${k}`) }))}
++        />
++        <p className="text-sm text-muted-foreground">{t("kindHint")}</p>
++      </div>
++
++      <div className="grid gap-2">
++        <Label htmlFor="exercise-notes">{t("notes")}</Label>
++        <Textarea
++          id="exercise-notes"
++          dir="auto"
++          maxLength={500}
++          placeholder={t("notesPlaceholder")}
++          value={notes}
++          onChange={(e) => setNotes(e.target.value)}
++        />
++      </div>
 +
 +      <DialogFooter>
 +        <Button type="button" variant="outline" onClick={onDone}>
-+          {tc("cancel")}
++          {t("cancel")}
 +        </Button>
 +        <Button type="submit" disabled={pending}>
 +          {pending ? t("saving") : t("save")}
@@ -993,232 +1266,78 @@ index 0000000..92cf387
 +    </form>
 +  );
 +}
-diff --git a/apps/web/src/features/tasks/habits-view.tsx b/apps/web/src/features/tasks/habits-view.tsx
+diff --git a/apps/web/src/features/training/exercises-view.tsx b/apps/web/src/features/training/exercises-view.tsx
 new file mode 100644
-index 0000000..96584e6
+index 0000000..9f7da23
 --- /dev/null
-+++ b/apps/web/src/features/tasks/habits-view.tsx
-@@ -0,0 +1,276 @@
++++ b/apps/web/src/features/training/exercises-view.tsx
+@@ -0,0 +1,217 @@
 +"use client";
 +
-+import { addDays, localDay, type Habit } from "@lifeos/shared";
-+import { Check, Flame, Pencil, Plus, Repeat, Trash2 } from "lucide-react";
-+import { useFormatter, useTranslations } from "next-intl";
++import { MUSCLE_GROUPS, type Exercise, type MuscleGroup } from "@lifeos/shared";
++import { Archive, ArchiveRestore, Dumbbell, ListPlus, Pencil, Plus, Search } from "lucide-react";
++import { useTranslations } from "next-intl";
 +import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
-+import {
-+  Dialog,
-+  DialogContent,
-+  DialogDescription,
-+  DialogFooter,
-+  DialogHeader,
-+  DialogTitle,
-+} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
 +import { cn } from "@/lib/utils";
-+import { projectColorClasses } from "./colors";
-+import { HabitDialog } from "./habit-dialog";
-+import { useDeleteHabit, useHabitCheckin, useHabits } from "./use-tasks";
++import { CatalogDialog } from "./catalog-dialog";
++import { ExerciseDialog } from "./exercise-dialog";
++import { useExercises, useUpdateExercise } from "./use-exercises";
 +
 +const iconButton =
 +  "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary";
++const chip =
++  "inline-flex items-center rounded-full border-2 px-4 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 +
-+const WEEK = 7;
++export function ExercisesView() {
++  const t = useTranslations("Training.exercises");
++  const tt = useTranslations("Training");
++  const tc = useTranslations("Common");
++  const { data, isPending, isError, refetch } = useExercises();
++  const update = useUpdateExercise();
++  const [muscle, setMuscle] = useState<MuscleGroup | "all">("all");
++  const [query, setQuery] = useState("");
++  const [showArchived, setShowArchived] = useState(false);
++  // null = closed, {} = add, { exercise } = edit
++  const [dialog, setDialog] = useState<{ exercise?: Exercise } | null>(null);
++  const [catalogOpen, setCatalogOpen] = useState(false);
 +
-+function HabitCard({
-+  habit,
-+  today,
-+  onEdit,
-+  onDelete,
-+}: {
-+  habit: Habit;
-+  today: string;
-+  onEdit: () => void;
-+  onDelete: () => void;
-+}) {
-+  const t = useTranslations("Tasks.habits");
-+  const format = useFormatter();
-+  const checkin = useHabitCheckin();
-+  const done = new Set(habit.recentDone);
-+  const week = Array.from({ length: WEEK }, (_, i) => addDays(today, i - (WEEK - 1)));
-+  const swatch = projectColorClasses[habit.color].swatch;
++  const all = data?.exercises ?? [];
++  const archivedCount = all.filter((e) => e.archivedAt !== null).length;
++  const needle = query.trim().toLowerCase();
++  const shown = all.filter(
++    (e) =>
++      (showArchived ? e.archivedAt !== null : e.archivedAt === null) &&
++      (muscle === "all" || e.muscleGroup === muscle) &&
++      (needle === "" || e.name.toLowerCase().includes(needle)),
++  );
 +
-+  function toggle(day: string) {
-+    checkin.mutate(
-+      { id: habit.id, input: { day, done: !done.has(day) } },
-+      { onError: () => toast.error(t("errorCheckin")) },
++  function setArchived(exercise: Exercise, archived: boolean) {
++    update.mutate(
++      { id: exercise.id, input: { archived } },
++      {
++        onSuccess: () => toast.success(t(archived ? "toastArchived" : "toastRestored")),
++        onError: () => toast.error(t("errorSave")),
++      },
 +    );
 +  }
-+
-+  return (
-+    <li className="grid gap-4 rounded-2xl border-2 border-border bg-card p-4">
-+      <div className="flex items-center gap-3">
-+        <button
-+          type="button"
-+          role="checkbox"
-+          aria-checked={habit.doneToday}
-+          aria-label={
-+            habit.doneToday
-+              ? t("markTodayUndone", { name: habit.name })
-+              : t("markTodayDone", { name: habit.name })
-+          }
-+          disabled={checkin.isPending}
-+          onClick={() => toggle(today)}
-+          className={cn(
-+            "grid size-10 shrink-0 place-items-center rounded-full border-2 text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+            habit.doneToday
-+              ? cn(swatch, "border-transparent")
-+              : "border-border text-transparent hover:border-primary",
-+          )}
-+        >
-+          <Check aria-hidden className="size-5" />
-+        </button>
-+        <div className="min-w-0 flex-1">
-+          <p dir="auto" className="break-words text-lg font-extrabold">
-+            {habit.name}
-+          </p>
-+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
-+            <span
-+              className={cn(
-+                "inline-flex items-center gap-1 font-bold",
-+                habit.streak > 0 && "text-cat-orange",
-+              )}
-+            >
-+              <Flame aria-hidden className="size-4" />
-+              {t("streak", { count: habit.streak })}
-+            </span>
-+            <span>{t("best", { count: habit.bestStreak })}</span>
-+            {habit.days.length < 7 && (
-+              <span className="inline-flex items-center gap-1">
-+                <Repeat aria-hidden className="size-3.5" />
-+                {habit.days
-+                  .map((d) => format.dateTime(new Date(2026, 0, 4 + d), { weekday: "short" }))
-+                  .join(" · ")}
-+              </span>
-+            )}
-+          </p>
-+        </div>
-+        <button
-+          type="button"
-+          className={iconButton}
-+          onClick={onEdit}
-+          aria-label={t("editAria", { name: habit.name })}
-+        >
-+          <Pencil aria-hidden className="size-4" />
-+        </button>
-+        <button
-+          type="button"
-+          className={cn(iconButton, "hover:text-destructive")}
-+          onClick={onDelete}
-+          aria-label={t("deleteAria", { name: habit.name })}
-+        >
-+          <Trash2 aria-hidden className="size-4" />
-+        </button>
-+      </div>
-+
-+      <ol className="grid grid-cols-7 gap-1.5" aria-label={t("weekAria", { name: habit.name })}>
-+        {week.map((day) => {
-+          const weekdayNum = new Date(`${day}T00:00:00Z`).getUTCDay();
-+          const scheduled = habit.days.includes(weekdayNum);
-+          const isDone = done.has(day);
-+          const label = format.dateTime(new Date(`${day}T00:00:00`), { dateStyle: "medium" });
-+          return (
-+            <li key={day} className="grid justify-items-center gap-1">
-+              <span className="text-xs font-bold text-muted-foreground">
-+                {format.dateTime(new Date(`${day}T00:00:00`), { weekday: "narrow" })}
-+              </span>
-+              <button
-+                type="button"
-+                role="checkbox"
-+                aria-checked={isDone}
-+                aria-label={t("dayAria", { name: habit.name, date: label })}
-+                disabled={checkin.isPending}
-+                onClick={() => toggle(day)}
-+                className={cn(
-+                  "grid size-8 place-items-center rounded-full border-2 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+                  isDone
-+                    ? cn(swatch, "border-transparent text-white")
-+                    : scheduled
-+                      ? "border-border text-muted-foreground hover:border-primary"
-+                      : "border-dashed border-border/60 text-muted-foreground/50 hover:border-primary",
-+                  day === today && !isDone && "border-primary",
-+                )}
-+              >
-+                {isDone ? <Check aria-hidden className="size-4" /> : Number(day.slice(8))}
-+              </button>
-+            </li>
-+          );
-+        })}
-+      </ol>
-+    </li>
-+  );
-+}
-+
-+function DeleteHabitDialog({
-+  habit,
-+  onOpenChange,
-+}: {
-+  habit: Habit | null;
-+  onOpenChange: (open: boolean) => void;
-+}) {
-+  const t = useTranslations("Tasks.habits");
-+  const tc = useTranslations("Tasks");
-+  const remove = useDeleteHabit();
-+  return (
-+    <Dialog open={!!habit} onOpenChange={onOpenChange}>
-+      {habit && (
-+        <DialogContent data-tool="tasks" className="sm:max-w-md">
-+          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold" dir="auto">
-+              {t("deleteTitle", { name: habit.name })}
-+            </DialogTitle>
-+            <DialogDescription>{t("deleteDescription")}</DialogDescription>
-+          </DialogHeader>
-+          <DialogFooter>
-+            <Button variant="outline" onClick={() => onOpenChange(false)}>
-+              {tc("cancel")}
-+            </Button>
-+            <Button
-+              variant="destructive"
-+              disabled={remove.isPending}
-+              onClick={() =>
-+                remove.mutate(habit.id, {
-+                  onSuccess: () => {
-+                    toast.success(t("toastDeleted"));
-+                    onOpenChange(false);
-+                  },
-+                  onError: () => toast.error(t("errorDelete")),
-+                })
-+              }
-+            >
-+              {t("delete")}
-+            </Button>
-+          </DialogFooter>
-+        </DialogContent>
-+      )}
-+    </Dialog>
-+  );
-+}
-+
-+export function HabitsView() {
-+  const t = useTranslations("Tasks.habits");
-+  const tc = useTranslations("Common");
-+  const today = localDay(new Date());
-+  const { data, isPending, isError, refetch } = useHabits(today);
-+  // null = closed, {} = add, { habit } = edit
-+  const [dialog, setDialog] = useState<{ habit?: Habit } | null>(null);
-+  const [deleting, setDeleting] = useState<Habit | null>(null);
-+  const habits = data?.habits ?? [];
-+  const doneCount = habits.filter((h) => h.doneToday).length;
 +
 +  return (
 +    <div className="mx-auto grid max-w-3xl gap-6">
 +      <div className="flex flex-wrap items-center justify-between gap-3">
 +        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
-+        <Button onClick={() => setDialog({})}>
-+          <Plus aria-hidden />
-+          {t("add")}
-+        </Button>
++        <div className="flex flex-wrap gap-2">
++          <Button variant="outline" onClick={() => setCatalogOpen(true)}>
++            <ListPlus aria-hidden />
++            {t("browse")}
++          </Button>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
++        </div>
 +      </div>
 +
 +      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
@@ -1233,233 +1352,385 @@ index 0000000..96584e6
 +        </div>
 +      )}
 +
-+      {data && habits.length === 0 && (
++      {data && all.length === 0 && (
 +        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
 +          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <Flame aria-hidden className="size-6" />
++            <Dumbbell aria-hidden className="size-6" />
 +          </span>
 +          <h2 className="text-xl">{t("emptyTitle")}</h2>
 +          <p className="text-muted-foreground">{t("emptyDescription")}</p>
-+          <Button onClick={() => setDialog({})}>
-+            <Plus aria-hidden />
-+            {t("add")}
-+          </Button>
++          <div className="flex flex-wrap gap-2">
++            <Button onClick={() => setCatalogOpen(true)}>
++              <ListPlus aria-hidden />
++              {t("browse")}
++            </Button>
++            <Button variant="outline" onClick={() => setDialog({})}>
++              <Plus aria-hidden />
++              {t("add")}
++            </Button>
++          </div>
 +        </section>
 +      )}
 +
-+      {habits.length > 0 && (
++      {all.length > 0 && (
 +        <>
-+          <p className="font-bold text-muted-foreground">
-+            {t("progressToday", { done: doneCount, total: habits.length })}
-+          </p>
-+          <ul className="grid gap-3">
-+            {habits.map((habit) => (
-+              <HabitCard
-+                key={habit.id}
-+                habit={habit}
-+                today={today}
-+                onEdit={() => setDialog({ habit })}
-+                onDelete={() => setDeleting(habit)}
-+              />
++          <div className="relative">
++            <Search
++              aria-hidden
++              className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
++            />
++            <Input
++              dir="auto"
++              className="ps-9"
++              aria-label={t("search")}
++              placeholder={t("search")}
++              value={query}
++              onChange={(e) => setQuery(e.target.value)}
++            />
++          </div>
++
++          <div role="group" aria-label={t("filterLabel")} className="flex flex-wrap gap-2">
++            {(["all", ...MUSCLE_GROUPS] as const).map((m) => (
++              <button
++                key={m}
++                type="button"
++                aria-pressed={muscle === m}
++                onClick={() => setMuscle(m)}
++                className={cn(
++                  chip,
++                  muscle === m
++                    ? "border-primary bg-primary/10 text-primary"
++                    : "border-border text-muted-foreground hover:bg-muted",
++                )}
++              >
++                {m === "all" ? t("filterAll") : tt(`muscle.${m}`)}
++              </button>
 +            ))}
-+          </ul>
++          </div>
++
++          {shown.length === 0 && <p className="text-muted-foreground">{t("noMatches")}</p>}
++
++          {shown.length > 0 && (
++            <ul className="grid gap-2">
++              {shown.map((exercise) => (
++                <li
++                  key={exercise.id}
++                  className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3"
++                >
++                  <div className="min-w-0 flex-1">
++                    <p
++                      dir="auto"
++                      className={cn(
++                        "break-words font-bold",
++                        exercise.archivedAt && "text-muted-foreground",
++                      )}
++                    >
++                      {exercise.name}
++                    </p>
++                    <p className="text-sm text-muted-foreground">
++                      {tt(`muscle.${exercise.muscleGroup}`)} ·{" "}
++                      {tt(`equipment.${exercise.equipment}`)} · {tt(`kind.${exercise.kind}`)}
++                    </p>
++                    {exercise.notes && (
++                      <p dir="auto" className="mt-0.5 truncate text-sm text-muted-foreground">
++                        {exercise.notes}
++                      </p>
++                    )}
++                  </div>
++                  <button
++                    type="button"
++                    className={iconButton}
++                    onClick={() => setDialog({ exercise })}
++                    aria-label={t("editAria", { name: exercise.name })}
++                  >
++                    <Pencil aria-hidden className="size-4" />
++                  </button>
++                  <button
++                    type="button"
++                    className={iconButton}
++                    disabled={update.isPending}
++                    onClick={() => setArchived(exercise, exercise.archivedAt === null)}
++                    aria-label={
++                      exercise.archivedAt === null
++                        ? t("archiveAria", { name: exercise.name })
++                        : t("restoreAria", { name: exercise.name })
++                    }
++                  >
++                    {exercise.archivedAt === null ? (
++                      <Archive aria-hidden className="size-4" />
++                    ) : (
++                      <ArchiveRestore aria-hidden className="size-4" />
++                    )}
++                  </button>
++                </li>
++              ))}
++            </ul>
++          )}
++
++          {(archivedCount > 0 || showArchived) && (
++            <button
++              type="button"
++              aria-pressed={showArchived}
++              onClick={() => setShowArchived((v) => !v)}
++              className="justify-self-start text-sm font-bold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary"
++            >
++              {showArchived ? t("hideArchived") : t("showArchived", { count: archivedCount })}
++            </button>
++          )}
 +        </>
 +      )}
 +
-+      <HabitDialog
++      <ExerciseDialog
 +        open={dialog !== null}
-+        habit={dialog?.habit}
++        exercise={dialog?.exercise}
 +        onOpenChange={(open) => !open && setDialog(null)}
 +      />
-+      <DeleteHabitDialog habit={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
++      <CatalogDialog open={catalogOpen} owned={all} onOpenChange={setCatalogOpen} />
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/tasks/use-tasks.ts b/apps/web/src/features/tasks/use-tasks.ts
-index 4cf1834..775cd5a 100644
---- a/apps/web/src/features/tasks/use-tasks.ts
-+++ b/apps/web/src/features/tasks/use-tasks.ts
-@@ -2,9 +2,13 @@
- 
- import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
- import type {
-+  CreateHabitInput,
-+  HabitCheckinInput,
-   CreateLabelInput,
-   CreateProjectInput,
-   CreateTaskInput,
-+  Habit,
-+  HabitsResponse,
-   Label,
-   LabelsResponse,
-   Project,
-@@ -12,6 +16,7 @@ import type {
-   Task,
-   TaskSettings,
-   TasksResponse,
-+  UpdateHabitInput,
-   UpdateLabelInput,
-   UpdateProjectInput,
-   UpdateTaskInput,
-@@ -172,3 +177,48 @@ export function useUpdateTaskSettings() {
-     onSuccess: (data) => qc.setQueryData(taskSettingsKey, data),
-   });
- }
-+
-+export const habitsKey = [...tasksKey, "habits"] as const;
-+
-+/** `today` is the user's own day (YYYY-MM-DD): streaks depend on their time zone. */
-+export function useHabits(today: string) {
-+  return useQuery({
-+    queryKey: [...habitsKey, today] as const,
-+    queryFn: () => api<HabitsResponse>(`/tasks/habits?today=${today}`),
-+  });
-+}
-+
-+export function useCreateHabit() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (input: CreateHabitInput) =>
-+      api<Habit>("/tasks/habits", { method: "POST", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useUpdateHabit() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ id, input }: { id: string; input: UpdateHabitInput }) =>
-+      api<Habit>(`/tasks/habits/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useDeleteHabit() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: (id: string) => api<void>(`/tasks/habits/${id}`, { method: "DELETE" }),
-+    onSuccess,
-+  });
-+}
-+
-+export function useHabitCheckin() {
-+  const onSuccess = useRefresh();
-+  return useMutation({
-+    mutationFn: ({ id, input }: { id: string; input: HabitCheckinInput }) =>
-+      api<void>(`/tasks/habits/${id}/checkins`, { method: "POST", body: JSON.stringify(input) }),
-+    onSuccess,
-+  });
-+}
-diff --git a/packages/shared/src/habits.ts b/packages/shared/src/habits.ts
+diff --git a/apps/web/src/features/training/use-exercises.ts b/apps/web/src/features/training/use-exercises.ts
 new file mode 100644
-index 0000000..6ea61b9
+index 0000000..2bf5f6e
 --- /dev/null
-+++ b/packages/shared/src/habits.ts
-@@ -0,0 +1,98 @@
-+import { z } from "zod";
-+import { categoryColorSchema } from "./categories";
-+import { addDays } from "./task-days";
-+import { transactionDateSchema } from "./transactions";
++++ b/apps/web/src/features/training/use-exercises.ts
+@@ -0,0 +1,56 @@
++"use client";
 +
-+export const MAX_HABITS_PER_USER = 30;
-+/** How far back streaks are counted. A longer run shows as this many days. */
-+export const HABIT_LOOKBACK_DAYS = 366;
-+/** How far back a check-in may be added or removed. */
-+export const HABIT_EDIT_DAYS = 30;
-+/** How many recent days a habit lists as done, for its week strip. */
-+export const HABIT_RECENT_DAYS = 14;
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import type {
++  AddCatalogExercisesInput,
++  CreateExerciseInput,
++  Exercise,
++  ExercisesResponse,
++  UpdateExerciseInput,
++} from "@lifeos/shared";
++import { api } from "@/lib/api";
 +
-+const idSchema = z.cuid();
-+export const habitIdSchema = idSchema;
++export const trainingKey = ["training"] as const;
++export const exercisesKey = [...trainingKey, "exercises"] as const;
 +
-+/** Days of the week a habit is due: 0 = Sunday ... 6 = Saturday. */
-+export const weekdaySchema = z.number().int().min(0).max(6);
-+export const habitDaysSchema = z
-+  .array(weekdaySchema)
-+  .min(1)
-+  .max(7)
-+  .refine((d) => new Set(d).size === d.length, "Days must not repeat");
-+
-+const nameSchema = z.string().trim().min(1).max(60);
-+
-+export const habitSchema = z.object({
-+  id: z.string(),
-+  name: z.string(),
-+  color: categoryColorSchema,
-+  /** Sorted weekdays the habit is due. */
-+  days: z.array(weekdaySchema),
-+  /** Scheduled days done in a row, up to today. A pending today does not break it yet. */
-+  streak: z.number().int().nonnegative(),
-+  bestStreak: z.number().int().nonnegative(),
-+  doneToday: z.boolean(),
-+  /** Days (YYYY-MM-DD) done within the last HABIT_RECENT_DAYS days. */
-+  recentDone: z.array(transactionDateSchema),
-+  createdAt: z.iso.datetime(),
-+});
-+export type Habit = z.infer<typeof habitSchema>;
-+
-+export const habitsResponseSchema = z.object({ habits: z.array(habitSchema) });
-+export type HabitsResponse = z.infer<typeof habitsResponseSchema>;
-+
-+/** The user's own "today": streaks depend on their time zone, so the browser says which day it is. */
-+export const listHabitsQuerySchema = z.object({ today: transactionDateSchema });
-+export type ListHabitsQuery = z.infer<typeof listHabitsQuerySchema>;
-+
-+export const createHabitSchema = z.strictObject({
-+  name: nameSchema,
-+  color: categoryColorSchema.default("green"),
-+  days: habitDaysSchema.default([0, 1, 2, 3, 4, 5, 6]),
-+});
-+export type CreateHabitInput = z.input<typeof createHabitSchema>;
-+
-+export const updateHabitSchema = z.strictObject({
-+  name: nameSchema.optional(),
-+  color: categoryColorSchema.optional(),
-+  days: habitDaysSchema.optional(),
-+});
-+export type UpdateHabitInput = z.input<typeof updateHabitSchema>;
-+
-+export const habitCheckinSchema = z.strictObject({
-+  day: transactionDateSchema,
-+  /** true marks the day done, false clears it. */
-+  done: z.boolean(),
-+});
-+export type HabitCheckinInput = z.input<typeof habitCheckinSchema>;
-+
-+const weekdayOf = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay();
-+
-+/**
-+ * Streaks of one habit. A day done always counts. A scheduled day not done breaks the run, except
-+ * today, which is still open. Days off neither break nor extend it.
-+ */
-+export function habitStats(
-+  days: readonly number[],
-+  doneDays: Iterable<string>,
-+  today: string,
-+): { streak: number; bestStreak: number; doneToday: boolean } {
-+  const done = new Set(doneDays);
-+  const due = (day: string) => days.includes(weekdayOf(day));
-+  const start = addDays(today, -(HABIT_LOOKBACK_DAYS - 1));
-+
-+  let run = 0;
-+  let best = 0;
-+  for (let day = start; day <= today; day = addDays(day, 1)) {
-+    if (done.has(day)) {
-+      run += 1;
-+      best = Math.max(best, run);
-+    } else if (due(day) && day !== today) {
-+      run = 0;
-+    }
-+  }
-+  // `run` now is the streak: today pending (or off) leaves it standing, a missed scheduled day reset it.
-+  return { streak: run, bestStreak: best, doneToday: done.has(today) };
++export function useExercises() {
++  return useQuery({
++    queryKey: exercisesKey,
++    queryFn: () => api<ExercisesResponse>("/training/exercises"),
++  });
 +}
++
++function useRefresh() {
++  const qc = useQueryClient();
++  return () => qc.invalidateQueries({ queryKey: trainingKey });
++}
++
++export function useCreateExercise() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (input: CreateExerciseInput) =>
++      api<Exercise>("/training/exercises", { method: "POST", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++export function useUpdateExercise() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: UpdateExerciseInput }) =>
++      api<Exercise>(`/training/exercises/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++export function useAddCatalogExercises() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (input: AddCatalogExercisesInput) =>
++      api<ExercisesResponse>("/training/exercises/catalog", {
++        method: "POST",
++        body: JSON.stringify(input),
++      }),
++    onSuccess,
++  });
++}
+diff --git a/packages/shared/src/exercise-catalog.ts b/packages/shared/src/exercise-catalog.ts
+new file mode 100644
+index 0000000..8ecea9f
+--- /dev/null
++++ b/packages/shared/src/exercise-catalog.ts
+@@ -0,0 +1,61 @@
++import type { ExerciseKind, Equipment, MuscleGroup } from "./training";
++
++export type CatalogExercise = {
++  slug: string;
++  muscleGroup: MuscleGroup;
++  equipment: Equipment;
++  kind: ExerciseKind;
++};
++
++const x = (
++  slug: string,
++  muscleGroup: MuscleGroup,
++  equipment: Equipment,
++  kind: ExerciseKind,
++): CatalogExercise => ({ slug, muscleGroup, equipment, kind });
++
++/** Starter exercises. Names live in the web messages (Training.catalog.<slug>), so they are translated. */
++export const EXERCISE_CATALOG: readonly CatalogExercise[] = [
++  x("bench_press", "chest", "barbell", "weight_reps"),
++  x("incline_dumbbell_press", "chest", "dumbbell", "weight_reps"),
++  x("push_up", "chest", "bodyweight", "reps"),
++  x("cable_fly", "chest", "cable", "weight_reps"),
++  x("pull_up", "back", "bodyweight", "reps"),
++  x("barbell_row", "back", "barbell", "weight_reps"),
++  x("lat_pulldown", "back", "machine", "weight_reps"),
++  x("seated_cable_row", "back", "cable", "weight_reps"),
++  x("deadlift", "back", "barbell", "weight_reps"),
++  x("overhead_press", "shoulders", "barbell", "weight_reps"),
++  x("lateral_raise", "shoulders", "dumbbell", "weight_reps"),
++  x("face_pull", "shoulders", "cable", "weight_reps"),
++  x("biceps_curl", "arms", "dumbbell", "weight_reps"),
++  x("hammer_curl", "arms", "dumbbell", "weight_reps"),
++  x("triceps_pushdown", "arms", "cable", "weight_reps"),
++  x("triceps_dip", "arms", "bodyweight", "reps"),
++  x("squat", "legs", "barbell", "weight_reps"),
++  x("leg_press", "legs", "machine", "weight_reps"),
++  x("romanian_deadlift", "legs", "barbell", "weight_reps"),
++  x("lunge", "legs", "dumbbell", "weight_reps"),
++  x("leg_curl", "legs", "machine", "weight_reps"),
++  x("leg_extension", "legs", "machine", "weight_reps"),
++  x("calf_raise", "legs", "machine", "weight_reps"),
++  x("hip_thrust", "legs", "barbell", "weight_reps"),
++  x("nordic_curl", "legs", "bodyweight", "reps"),
++  x("plank", "core", "bodyweight", "time"),
++  x("side_plank", "core", "bodyweight", "time"),
++  x("crunch", "core", "bodyweight", "reps"),
++  x("hanging_leg_raise", "core", "bodyweight", "reps"),
++  x("russian_twist", "core", "bodyweight", "reps"),
++  x("running", "cardio", "bodyweight", "distance_time"),
++  x("sprints", "cardio", "bodyweight", "distance_time"),
++  x("walking", "cardio", "bodyweight", "distance_time"),
++  x("cycling", "cardio", "machine", "distance_time"),
++  x("rowing_machine", "cardio", "machine", "distance_time"),
++  x("swimming", "cardio", "other", "distance_time"),
++  x("jump_rope", "cardio", "other", "time"),
++  x("burpee", "full_body", "bodyweight", "reps"),
++  x("box_jump", "full_body", "bodyweight", "reps"),
++  x("kettlebell_swing", "full_body", "other", "weight_reps"),
++];
++
++export const CATALOG_SLUGS = EXERCISE_CATALOG.map((e) => e.slug) as [string, ...string[]];
 diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 8f7bd48..ca3a0cc 100644
+index ca3a0cc..fdd7a23 100644
 --- a/packages/shared/src/index.ts
 +++ b/packages/shared/src/index.ts
-@@ -17,3 +17,4 @@ export * from "./rates";
- export * from "./feedback";
+@@ -18,3 +18,5 @@ export * from "./feedback";
  export * from "./tasks";
  export * from "./task-days";
-+export * from "./habits";
+ export * from "./habits";
++export * from "./training";
++export * from "./exercise-catalog";
+diff --git a/packages/shared/src/tools.ts b/packages/shared/src/tools.ts
+index dd2a493..4183435 100644
+--- a/packages/shared/src/tools.ts
++++ b/packages/shared/src/tools.ts
+@@ -5,7 +5,7 @@ export const toolIdSchema = z.enum(toolIds);
+ export type ToolId = z.infer<typeof toolIdSchema>;
+ 
+ /** Tools that exist today. A tool is added here when it ships. */
+-export const availableToolIds: readonly ToolId[] = ["money", "tasks"];
++export const availableToolIds: readonly ToolId[] = ["money", "tasks", "training"];
+ 
+ /** How long a tool's data is kept after the user asks to delete it. */
+ export const TOOL_DATA_GRACE_DAYS = 30;
+diff --git a/packages/shared/src/training.ts b/packages/shared/src/training.ts
+new file mode 100644
+index 0000000..e8f9aad
+--- /dev/null
++++ b/packages/shared/src/training.ts
+@@ -0,0 +1,87 @@
++import { z } from "zod";
++import { CATALOG_SLUGS } from "./exercise-catalog";
++
++export const MAX_EXERCISES_PER_USER = 200;
++
++export const MUSCLE_GROUPS = [
++  "chest",
++  "back",
++  "shoulders",
++  "arms",
++  "legs",
++  "core",
++  "cardio",
++  "full_body",
++] as const;
++export const muscleGroupSchema = z.enum(MUSCLE_GROUPS);
++export type MuscleGroup = z.infer<typeof muscleGroupSchema>;
++
++export const EQUIPMENT = [
++  "barbell",
++  "dumbbell",
++  "machine",
++  "cable",
++  "bodyweight",
++  "band",
++  "other",
++] as const;
++export const equipmentSchema = z.enum(EQUIPMENT);
++export type Equipment = z.infer<typeof equipmentSchema>;
++
++/** What a set of this exercise records: weight and reps, reps only, a duration, or distance and time. */
++export const EXERCISE_KINDS = ["weight_reps", "reps", "time", "distance_time"] as const;
++export const exerciseKindSchema = z.enum(EXERCISE_KINDS);
++export type ExerciseKind = z.infer<typeof exerciseKindSchema>;
++
++const idSchema = z.cuid();
++export const exerciseIdSchema = idSchema;
++
++const nameSchema = z.string().trim().min(1).max(80);
++const notesSchema = z.string().trim().max(500);
++
++export const exerciseSchema = z.object({
++  id: z.string(),
++  name: z.string(),
++  muscleGroup: muscleGroupSchema,
++  equipment: equipmentSchema,
++  kind: exerciseKindSchema,
++  notes: z.string().nullable(),
++  /** Set when it was added from the starter list. */
++  catalogSlug: z.string().nullable(),
++  /** Archived exercises are hidden from pickers but keep their history. */
++  archivedAt: z.iso.datetime().nullable(),
++  createdAt: z.iso.datetime(),
++});
++export type Exercise = z.infer<typeof exerciseSchema>;
++
++export const exercisesResponseSchema = z.object({ exercises: z.array(exerciseSchema) });
++export type ExercisesResponse = z.infer<typeof exercisesResponseSchema>;
++
++export const createExerciseSchema = z.strictObject({
++  name: nameSchema,
++  muscleGroup: muscleGroupSchema,
++  equipment: equipmentSchema.default("other"),
++  kind: exerciseKindSchema.default("weight_reps"),
++  notes: notesSchema.optional(),
++});
++export type CreateExerciseInput = z.input<typeof createExerciseSchema>;
++
++export const updateExerciseSchema = z.strictObject({
++  name: nameSchema.optional(),
++  muscleGroup: muscleGroupSchema.optional(),
++  equipment: equipmentSchema.optional(),
++  kind: exerciseKindSchema.optional(),
++  /** null or an empty string clears the notes. */
++  notes: notesSchema.nullable().optional(),
++  archived: z.boolean().optional(),
++});
++export type UpdateExerciseInput = z.input<typeof updateExerciseSchema>;
++
++/** Adds starter exercises. The web sends each name in the user's language; the rest comes from the catalog. */
++export const addCatalogExercisesSchema = z.strictObject({
++  items: z
++    .array(z.strictObject({ slug: z.enum(CATALOG_SLUGS), name: nameSchema }))
++    .min(1)
++    .max(50),
++});
++export type AddCatalogExercisesInput = z.input<typeof addCatalogExercisesSchema>;

@@ -10,5 +10,5 @@ export type Tool = { id: ToolId; icon: LucideIcon; status: ToolStatus };
 export const tools: readonly Tool[] = [
   { id: "money", icon: Wallet, status: "live" },
   { id: "tasks", icon: ListChecks, status: "live" },
-  { id: "training", icon: Dumbbell, status: "soon" },
+  { id: "training", icon: Dumbbell, status: "live" },
 ];
