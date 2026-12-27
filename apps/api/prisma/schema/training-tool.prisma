@@ -96,3 +96,19 @@ model SessionSet {
   @@index([userId, done])
   @@map("training_sets")
 }
+
+model FootballEntry {
+  id              String   @id @default(uuid())
+  userId          String
+  date            DateTime @db.Date
+  kind            String
+  durationMinutes Int
+  intensity       Int
+  distanceKm      Float?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId, date])
+  @@map("training_football_entries")
+}

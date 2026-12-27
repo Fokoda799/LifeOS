@@ -173,7 +173,8 @@
     "habits": "Habits",
     "exercises": "Exercises",
     "templates": "Workouts",
-    "sessions": "Sessions"
+    "sessions": "Sessions",
+    "football": "Football"
   },
   "Feedback": {
     "menu": "Send feedback",
@@ -1255,6 +1256,64 @@
       "min": "min",
       "notes": "Notes",
       "notesPlaceholder": "How did it feel?"
+    },
+    "football": {
+      "description": "Log team training, matches and solo work. Minutes times effort gives each session a load, so you can see your weeks add up.",
+      "add": "Log football",
+      "emptyTitle": "No football logged yet",
+      "emptyDescription": "Add your first training or match. Your weekly load will show here.",
+      "thisWeek": "This week",
+      "statSessions": "Sessions",
+      "statMinutes": "Minutes",
+      "statLoad": "Load",
+      "statDistance": "Distance",
+      "trend": "Weekly load, last {weeks} weeks",
+      "trendHint": "Load = minutes × effort (1 to 10). It rises with longer or harder weeks.",
+      "weekTitle": "Week of {date}: load {load}, {minutes} min",
+      "history": "History",
+      "kinds": {
+        "team_training": "Team training",
+        "match": "Match",
+        "solo": "Solo work",
+        "other": "Other"
+      },
+      "minutesValue": "{count} min",
+      "intensityValue": "effort {n}/10",
+      "loadValue": "load {load}",
+      "truncated": "Showing your latest {max} entries.",
+      "editAria": "Edit entry of {date}",
+      "deleteAria": "Delete entry of {date}",
+      "createTitle": "Log football",
+      "editTitle": "Edit entry",
+      "dialogDescription": "How long it lasted and how hard it felt. Distance is optional, for example from a watch.",
+      "date": "Date",
+      "kind": "Type",
+      "minutes": "Minutes",
+      "distance": "Distance (km)",
+      "optional": "Optional",
+      "intensity": "How hard did it feel?",
+      "levels": {
+        "easy": "Easy",
+        "moderate": "Moderate",
+        "hard": "Hard",
+        "max": "All out"
+      },
+      "notes": "Notes",
+      "notesPlaceholder": "Drills, how your legs felt…",
+      "errorNumbers": "Check the numbers: minutes 1 to 600, distance 0 to 100 km.",
+      "cancel": "Cancel",
+      "save": "Save",
+      "saving": "Saving…",
+      "toastCreated": "Entry saved.",
+      "toastSaved": "Entry updated.",
+      "toastDeleted": "Entry deleted.",
+      "errorLimit": "You can keep up to {max} entries.",
+      "errorSave": "Couldn't save the entry. Try again.",
+      "errorDelete": "Couldn't delete the entry. Try again.",
+      "errorLoad": "Couldn't load your football log.",
+      "deleteTitle": "Delete the entry of {date}?",
+      "deleteDescription": "This can't be undone.",
+      "delete": "Delete"
     }
   }
 }

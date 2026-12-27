@@ -173,7 +173,8 @@
     "habits": "العادات",
     "exercises": "التمارين",
     "templates": "الحصص",
-    "sessions": "الجلسات"
+    "sessions": "الجلسات",
+    "football": "كرة القدم"
   },
   "Feedback": {
     "menu": "إرسال ملاحظات",
@@ -1255,6 +1256,64 @@
       "min": "د",
       "notes": "ملاحظات",
       "notesPlaceholder": "كيف كان شعورك؟"
+    },
+    "football": {
+      "description": "سجّل تدريبات الفريق والمباريات والتدريب الفردي. الدقائق × الجهد تعطي كل حصة حِملًا، فترى أسابيعك تتراكم.",
+      "add": "تسجيل كرة القدم",
+      "emptyTitle": "لا يوجد تسجيل بعد",
+      "emptyDescription": "أضف أول تدريب أو مباراة. سيظهر حِملك الأسبوعي هنا.",
+      "thisWeek": "هذا الأسبوع",
+      "statSessions": "الحصص",
+      "statMinutes": "الدقائق",
+      "statLoad": "الحِمل",
+      "statDistance": "المسافة",
+      "trend": "الحِمل الأسبوعي، آخر {weeks} أسابيع",
+      "trendHint": "الحِمل = الدقائق × الجهد (من 1 إلى 10). يرتفع مع الأسابيع الأطول أو الأشد.",
+      "weekTitle": "أسبوع {date}: الحِمل {load}، {minutes} دقيقة",
+      "history": "السجل",
+      "kinds": {
+        "team_training": "تدريب الفريق",
+        "match": "مباراة",
+        "solo": "تدريب فردي",
+        "other": "أخرى"
+      },
+      "minutesValue": "{count} د",
+      "intensityValue": "الجهد {n}/10",
+      "loadValue": "الحِمل {load}",
+      "truncated": "آخر {max} تسجيل.",
+      "editAria": "تعديل تسجيل {date}",
+      "deleteAria": "حذف تسجيل {date}",
+      "createTitle": "تسجيل كرة القدم",
+      "editTitle": "تعديل التسجيل",
+      "dialogDescription": "مدة الحصة ومدى صعوبتها. المسافة اختيارية، مثلًا من ساعة رياضية.",
+      "date": "التاريخ",
+      "kind": "النوع",
+      "minutes": "الدقائق",
+      "distance": "المسافة (كم)",
+      "optional": "اختياري",
+      "intensity": "ما مدى صعوبتها؟",
+      "levels": {
+        "easy": "سهلة",
+        "moderate": "متوسطة",
+        "hard": "شاقة",
+        "max": "بأقصى جهد"
+      },
+      "notes": "ملاحظات",
+      "notesPlaceholder": "تمارين، إحساس الساقين…",
+      "errorNumbers": "تحقق من الأرقام: الدقائق من 1 إلى 600 والمسافة من 0 إلى 100 كم.",
+      "cancel": "إلغاء",
+      "save": "حفظ",
+      "saving": "جارٍ الحفظ…",
+      "toastCreated": "تم حفظ التسجيل.",
+      "toastSaved": "تم تحديث التسجيل.",
+      "toastDeleted": "تم حذف التسجيل.",
+      "errorLimit": "يمكنك الاحتفاظ بحتى {max} تسجيل.",
+      "errorSave": "تعذّر حفظ التسجيل. حاول مرة أخرى.",
+      "errorDelete": "تعذّر حذف التسجيل. حاول مرة أخرى.",
+      "errorLoad": "تعذّر تحميل سجل كرة القدم.",
+      "deleteTitle": "حذف تسجيل {date}؟",
+      "deleteDescription": "لا يمكن التراجع.",
+      "delete": "حذف"
     }
   }
 }

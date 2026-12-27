@@ -1,42 +1,44 @@
 diff --git a/apps/api/src/training/exercises.service.spec.ts b/apps/api/src/training/exercises.service.spec.ts
-index 21097a2..87b1dc1 100644
+index 87b1dc1..f65a31b 100644
 --- a/apps/api/src/training/exercises.service.spec.ts
 +++ b/apps/api/src/training/exercises.service.spec.ts
-@@ -157,19 +157,27 @@ describe('TrainingDataPurger', () => {
+@@ -163,21 +163,29 @@ describe('TrainingDataPurger', () => {
        }),
-       exportAll: vi.fn().mockResolvedValue({ templates: [] }),
+       exportAll: vi.fn().mockResolvedValue({ sessions: [] }),
      };
-+    const sessions = {
++    const football = {
 +      removeAllForUser: vi.fn().mockImplementation(async () => {
-+        order.push('sessions');
++        order.push('football');
 +      }),
-+      exportAll: vi.fn().mockResolvedValue({ sessions: [] }),
++      exportAll: vi.fn().mockResolvedValue({ footballEntries: [] }),
 +    };
      const purger = new TrainingDataPurger(
        registry as never,
        exercises as never,
        templates as never,
-+      sessions as never,
+       sessions as never,
++      football as never,
      );
      purger.onModuleInit();
      expect(registry.register).toHaveBeenCalledWith(purger);
      expect(purger.toolId).toBe('training');
      await purger.purge('u1');
--    expect(order).toEqual(['templates', 'exercises']);
-+    expect(order).toEqual(['sessions', 'templates', 'exercises']);
+-    expect(order).toEqual(['sessions', 'templates', 'exercises']);
++    expect(order).toEqual(['football', 'sessions', 'templates', 'exercises']);
      await expect(purger.export('u1')).resolves.toEqual({
        exercises: [],
        templates: [],
-+      sessions: [],
+       sessions: [],
++      footballEntries: [],
      });
    });
  });
-diff --git a/apps/api/src/training/sessions.controller.ts b/apps/api/src/training/sessions.controller.ts
+diff --git a/apps/api/src/training/football.controller.ts b/apps/api/src/training/football.controller.ts
 new file mode 100644
-index 0000000..3d2d1fd
+index 0000000..f06c429
 --- /dev/null
-+++ b/apps/api/src/training/sessions.controller.ts
-@@ -0,0 +1,163 @@
++++ b/apps/api/src/training/football.controller.ts
+@@ -0,0 +1,78 @@
 +import {
 +  Body,
 +  Controller,
@@ -49,1172 +51,709 @@ index 0000000..3d2d1fd
 +} from '@nestjs/common';
 +import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 +import {
-+  addSessionExerciseSchema,
-+  createSetSchema,
-+  sessionExerciseIdSchema,
-+  sessionIdSchema,
-+  sessionSchema,
-+  sessionsResponseSchema,
-+  setIdSchema,
-+  startSessionSchema,
-+  updateSessionSchema,
-+  updateSetSchema,
-+  type AddSessionExerciseInput,
-+  type CreateSetInput,
-+  type StartSessionInput,
-+  type UpdateSessionInput,
-+  type UpdateSetInput,
++  createFootballSchema,
++  footballEntrySchema,
++  footballIdSchema,
++  footballResponseSchema,
++  updateFootballSchema,
++  type CreateFootballInput,
++  type UpdateFootballInput,
 +} from '@lifeos/shared';
 +import { CurrentUser } from '../auth/current-user.decorator';
 +import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
 +import { ZodValidationPipe } from '../common/zod-validation.pipe';
 +import { RequireTool } from '../users/tools/tool-access';
-+import { SessionsService } from './sessions.service';
++import { FootballService } from './football.service';
 +
-+const sessionPipe = new ZodValidationPipe(sessionIdSchema);
-+const exercisePipe = new ZodValidationPipe(sessionExerciseIdSchema);
-+const setPipe = new ZodValidationPipe(setIdSchema);
-+
-+type User = { id: string };
++const idPipe = new ZodValidationPipe(footballIdSchema);
 +
 +@ApiTags('training')
 +@ApiBearerAuth()
 +@ApiCookieAuth('access_token')
 +@RequireTool('training')
-+@Controller('training/sessions')
-+export class SessionsController {
-+  constructor(private readonly sessions: SessionsService) {}
++@Controller('training/football')
++export class FootballController {
++  constructor(private readonly football: FootballService) {}
 +
 +  @Get()
-+  @ZodResponse(200, sessionsResponseSchema)
++  @ZodResponse(200, footballResponseSchema)
 +  @ApiErrors(401, 403)
-+  list(@CurrentUser() user: User) {
-+    return this.sessions.list(user.id);
-+  }
-+
-+  // Before ":id" so "active" is not read as an id. Answers 200 with null when nothing is in progress.
-+  @Get('active')
-+  @ApiErrors(401, 403)
-+  async active(@CurrentUser() user: User) {
-+    return { session: await this.sessions.active(user.id) };
++  list(@CurrentUser() user: { id: string }) {
++    return this.football.list(user.id);
 +  }
 +
 +  @Post()
-+  @ZodBody(startSessionSchema)
-+  @ZodResponse(201, sessionSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
-+  start(
-+    @CurrentUser() user: User,
-+    @Body(new ZodValidationPipe(startSessionSchema)) body: StartSessionInput,
++  @ZodBody(createFootballSchema)
++  @ZodResponse(201, footballEntrySchema)
++  @ApiErrors(400, 401, 403, 409)
++  create(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(createFootballSchema))
++    body: CreateFootballInput,
 +  ) {
-+    return this.sessions.start(user.id, body);
-+  }
-+
-+  @Get(':id')
-+  @ZodResponse(200, sessionSchema)
-+  @ApiErrors(401, 403, 404)
-+  get(@CurrentUser() user: User, @Param('id', sessionPipe) id: string) {
-+    return this.sessions.get(user.id, id);
++    return this.football.create(user.id, body);
 +  }
 +
 +  @Patch(':id')
-+  @ZodBody(updateSessionSchema)
-+  @ZodResponse(200, sessionSchema)
++  @ZodBody(updateFootballSchema)
++  @ZodResponse(200, footballEntrySchema)
 +  @ApiErrors(400, 401, 403, 404)
 +  update(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
-+    @Body(new ZodValidationPipe(updateSessionSchema)) body: UpdateSessionInput,
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Body(new ZodValidationPipe(updateFootballSchema))
++    body: UpdateFootballInput,
 +  ) {
-+    return this.sessions.update(user.id, id, body);
++    return this.football.update(user.id, id, body);
 +  }
 +
 +  @Delete(':id')
 +  @HttpCode(204)
 +  @ApiErrors(401, 403, 404)
 +  async remove(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
 +  ) {
-+    await this.sessions.remove(user.id, id);
-+  }
-+
-+  @Post(':id/exercises')
-+  @ZodBody(addSessionExerciseSchema)
-+  @ZodResponse(201, sessionSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
-+  addExercise(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
-+    @Body(new ZodValidationPipe(addSessionExerciseSchema))
-+    body: AddSessionExerciseInput,
-+  ) {
-+    return this.sessions.addExercise(user.id, id, body);
-+  }
-+
-+  @Delete(':id/exercises/:exerciseId')
-+  @ZodResponse(200, sessionSchema)
-+  @ApiErrors(401, 403, 404)
-+  removeExercise(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
-+    @Param('exerciseId', exercisePipe) exerciseId: string,
-+  ) {
-+    return this.sessions.removeExercise(user.id, id, exerciseId);
-+  }
-+
-+  @Post(':id/exercises/:exerciseId/sets')
-+  @ZodBody(createSetSchema)
-+  @ZodResponse(201, sessionSchema)
-+  @ApiErrors(400, 401, 403, 404, 409)
-+  addSet(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
-+    @Param('exerciseId', exercisePipe) exerciseId: string,
-+    @Body(new ZodValidationPipe(createSetSchema)) body: CreateSetInput,
-+  ) {
-+    return this.sessions.addSet(user.id, id, exerciseId, body);
-+  }
-+
-+  @Patch(':id/sets/:setId')
-+  @ZodBody(updateSetSchema)
-+  @ZodResponse(200, sessionSchema)
-+  @ApiErrors(400, 401, 403, 404)
-+  updateSet(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
-+    @Param('setId', setPipe) setId: string,
-+    @Body(new ZodValidationPipe(updateSetSchema)) body: UpdateSetInput,
-+  ) {
-+    return this.sessions.updateSet(user.id, id, setId, body);
-+  }
-+
-+  @Delete(':id/sets/:setId')
-+  @ZodResponse(200, sessionSchema)
-+  @ApiErrors(401, 403, 404)
-+  removeSet(
-+    @CurrentUser() user: User,
-+    @Param('id', sessionPipe) id: string,
-+    @Param('setId', setPipe) setId: string,
-+  ) {
-+    return this.sessions.removeSet(user.id, id, setId);
++    await this.football.remove(user.id, id);
 +  }
 +}
-diff --git a/apps/api/src/training/sessions.service.spec.ts b/apps/api/src/training/sessions.service.spec.ts
+diff --git a/apps/api/src/training/football.service.spec.ts b/apps/api/src/training/football.service.spec.ts
 new file mode 100644
-index 0000000..4e8caf4
+index 0000000..ee5936a
 --- /dev/null
-+++ b/apps/api/src/training/sessions.service.spec.ts
-@@ -0,0 +1,276 @@
++++ b/apps/api/src/training/football.service.spec.ts
+@@ -0,0 +1,142 @@
 +import { ConflictException, NotFoundException } from '@nestjs/common';
 +import {
-+  MAX_SESSION_EXERCISES,
-+  MAX_SETS_PER_EXERCISE,
-+  SESSIONS_LIST_LIMIT,
++  FOOTBALL_LIST_LIMIT,
++  MAX_FOOTBALL_ENTRIES_PER_USER,
++  footballWeeks,
++  weekStart,
 +} from '@lifeos/shared';
 +import { describe, expect, it, vi } from 'vitest';
-+import { SessionsService, toSummary } from './sessions.service';
++import { FootballService } from './football.service';
 +
-+const started = new Date('2026-12-26T18:00:00.000Z');
-+const set = (over: Record<string, unknown> = {}) => ({
-+  id: 's1',
-+  position: 0,
-+  reps: 8,
-+  weightKg: 60,
-+  durationSeconds: null,
-+  distanceMeters: null,
-+  done: false,
-+  ...over,
-+});
-+const sessionRow = (over: Record<string, unknown> = {}) => ({
-+  id: 'w1',
-+  name: 'Leg day',
++const created = new Date('2026-12-20T10:00:00.000Z');
++const row = (over: Record<string, unknown> = {}) => ({
++  id: 'f1',
++  date: new Date('2026-12-24T00:00:00.000Z'),
++  kind: 'team_training',
++  durationMinutes: 90,
++  intensity: 7,
++  distanceKm: 8.5,
 +  notes: null,
-+  startedAt: started,
-+  endedAt: null,
-+  exercises: [{ id: 'se1', exerciseId: 'e1', position: 0, sets: [set()] }],
++  createdAt: created,
 +  ...over,
 +});
 +
 +function setup() {
 +  const prisma = {
-+    workoutSession: {
-+      findMany: vi.fn().mockResolvedValue([]),
-+      findFirst: vi.fn().mockResolvedValue(sessionRow()),
++    footballEntry: {
++      findMany: vi.fn().mockResolvedValue([row()]),
++      findFirst: vi.fn().mockResolvedValue(row()),
 +      count: vi.fn().mockResolvedValue(0),
 +      create: vi
 +        .fn()
-+        .mockImplementation(({ data }) =>
-+          Promise.resolve(sessionRow({ name: data.name, exercises: [] })),
-+        ),
-+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    workoutTemplate: {
-+      findFirst: vi.fn().mockResolvedValue({
-+        id: 't1',
-+        name: 'Push day',
-+        items: [
-+          {
-+            exerciseId: 'e1',
-+            sets: 2,
-+            reps: 5,
-+            weightKg: 100,
-+            durationSeconds: null,
-+          },
-+          {
-+            exerciseId: 'e2',
-+            sets: 1,
-+            reps: null,
-+            weightKg: null,
-+            durationSeconds: 45,
-+          },
-+        ],
-+      }),
-+    },
-+    exercise: { count: vi.fn().mockResolvedValue(1) },
-+    sessionExercise: {
-+      create: vi.fn().mockResolvedValue({}),
-+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-+    },
-+    sessionSet: {
-+      create: vi.fn().mockResolvedValue({}),
++        .mockImplementation(({ data }) => Promise.resolve(row(data))),
 +      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
 +      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
 +    },
 +  };
-+  return { prisma, service: new SessionsService(prisma as never) };
++  return { prisma, service: new FootballService(prisma as never) };
 +}
 +
-+describe('toSummary', () => {
-+  it('counts only done sets and sums weight x reps', () => {
-+    const s = toSummary({
-+      id: 'w1',
-+      name: 'x',
-+      startedAt: started,
-+      endedAt: null,
-+      exercises: [
-+        {
-+          sets: [
-+            { done: true, reps: 5, weightKg: 100 },
-+            { done: true, reps: 10, weightKg: null },
-+            { done: false, reps: 5, weightKg: 200 },
-+          ],
-+        },
-+        { sets: [{ done: true, reps: 3, weightKg: 22.5 }] },
-+      ],
-+    });
-+    expect(s).toMatchObject({ exerciseCount: 2, doneSets: 3, volumeKg: 567.5 });
-+  });
-+});
-+
-+describe('SessionsService', () => {
-+  it('lists newest first and says when the list was cut', async () => {
++describe('FootballService', () => {
++  it('lists with the load worked out, and says when cut', async () => {
 +    const { prisma, service } = setup();
-+    prisma.workoutSession.findMany.mockResolvedValue(
-+      Array.from({ length: SESSIONS_LIST_LIMIT + 1 }, (_, i) => ({
-+        id: `w${i}`,
-+        name: 'x',
-+        startedAt: started,
-+        endedAt: started,
-+        exercises: [],
-+      })),
++    let res = await service.list('u1');
++    expect(res.entries[0]).toMatchObject({
++      date: '2026-12-24',
++      load: 630,
++    });
++    expect(res.truncated).toBe(false);
++    expect(prisma.footballEntry.findMany.mock.calls[0][0].where).toEqual({
++      userId: 'u1',
++    });
++    prisma.footballEntry.findMany.mockResolvedValue(
++      Array.from({ length: FOOTBALL_LIST_LIMIT + 1 }, (_, i) =>
++        row({ id: `f${i}` }),
++      ),
 +    );
-+    const res = await service.list('u1');
-+    expect(res.sessions).toHaveLength(SESSIONS_LIST_LIMIT);
++    res = await service.list('u1');
++    expect(res.entries).toHaveLength(FOOTBALL_LIST_LIMIT);
 +    expect(res.truncated).toBe(true);
-+    expect(prisma.workoutSession.findMany.mock.calls[0][0].where).toEqual({
-+      userId: 'u1',
-+    });
 +  });
 +
-+  it('starts an empty workout', async () => {
++  it('creates an entry and refuses past the limit', async () => {
 +    const { prisma, service } = setup();
-+    const s = await service.start('u1', { name: 'Evening run' });
-+    expect(s.name).toBe('Evening run');
-+    const data = prisma.workoutSession.create.mock.calls[0][0].data;
-+    expect(data.userId).toBe('u1');
-+    expect(data.exercises).toBeUndefined();
-+  });
-+
-+  it('starts from a workout with its sets prefilled and not done', async () => {
-+    const { prisma, service } = setup();
-+    await service.start('u1', { templateId: 't1' });
-+    const data = prisma.workoutSession.create.mock.calls[0][0].data;
-+    expect(data.name).toBe('Push day');
-+    expect(data.exercises.create).toHaveLength(2);
-+    const first = data.exercises.create[0];
-+    expect(first).toMatchObject({
-+      userId: 'u1',
-+      exerciseId: 'e1',
-+      position: 0,
++    const e = await service.create('u1', {
++      date: '2026-12-26',
++      kind: 'match',
++      durationMinutes: 60,
++      intensity: 9,
 +    });
-+    expect(first.sets.create).toHaveLength(2);
-+    expect(first.sets.create[0]).toMatchObject({
-+      userId: 'u1',
-+      position: 0,
-+      reps: 5,
-+      weightKg: 100,
-+      done: false,
-+    });
-+    expect(data.exercises.create[1].sets.create[0].durationSeconds).toBe(45);
-+  });
-+
-+  it('refuses a second workout in progress and an unknown workout', async () => {
-+    const { prisma, service } = setup();
-+    prisma.workoutSession.count.mockResolvedValueOnce(1);
-+    await expect(service.start('u1', {})).rejects.toBeInstanceOf(
-+      ConflictException,
-+    );
-+    prisma.workoutTemplate.findFirst.mockResolvedValue(null);
++    expect(e).toMatchObject({ kind: 'match', load: 540, distanceKm: null });
++    expect(prisma.footballEntry.create.mock.calls[0][0].data.userId).toBe('u1');
++    prisma.footballEntry.count.mockResolvedValue(MAX_FOOTBALL_ENTRIES_PER_USER);
 +    await expect(
-+      service.start('u1', { templateId: 'nope' }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+  });
-+
-+  it('finishes once and can put a workout back in progress', async () => {
-+    const { prisma, service } = setup();
-+    await service.update('u1', 'w1', { finished: true, notes: '' });
-+    const data = prisma.workoutSession.updateMany.mock.calls[0][0].data;
-+    expect(data.endedAt).toBeInstanceOf(Date);
-+    expect(data.notes).toBeNull();
-+    await service.update('u1', 'w1', { finished: false });
-+    expect(
-+      prisma.workoutSession.updateMany.mock.calls[1][0].data.endedAt,
-+    ).toBeNull();
-+    const before = new Date('2026-12-26T19:00:00.000Z');
-+    prisma.workoutSession.findFirst.mockResolvedValue(
-+      sessionRow({ endedAt: before }),
-+    );
-+    await service.update('u1', 'w1', { finished: true });
-+    expect(prisma.workoutSession.updateMany.mock.calls[2][0].data.endedAt).toBe(
-+      before,
-+    );
-+  });
-+
-+  it('adds only the user’s own exercises, up to the limit', async () => {
-+    const { prisma, service } = setup();
-+    await service.addExercise('u1', 'w1', { exerciseId: 'e9' });
-+    expect(prisma.sessionExercise.create.mock.calls[0][0].data).toEqual({
-+      userId: 'u1',
-+      sessionId: 'w1',
-+      exerciseId: 'e9',
-+      position: 1,
-+    });
-+    prisma.exercise.count.mockResolvedValue(0);
-+    await expect(
-+      service.addExercise('u1', 'w1', { exerciseId: 'x' }),
-+    ).rejects.toBeInstanceOf(NotFoundException);
-+    prisma.workoutSession.findFirst.mockResolvedValue(
-+      sessionRow({
-+        exercises: Array.from({ length: MAX_SESSION_EXERCISES }, (_, i) => ({
-+          id: `se${i}`,
-+          exerciseId: 'e1',
-+          position: i,
-+          sets: [],
-+        })),
++      service.create('u1', {
++        date: '2026-12-26',
++        kind: 'solo',
++        durationMinutes: 30,
++        intensity: 3,
 +      }),
-+    );
-+    await expect(
-+      service.addExercise('u1', 'w1', { exerciseId: 'e1' }),
 +    ).rejects.toBeInstanceOf(ConflictException);
 +  });
 +
-+  it('adds a set after the last one, with a cap', async () => {
++  it('updates, clears notes and hides other users’ entries', async () => {
 +    const { prisma, service } = setup();
-+    await service.addSet('u1', 'w1', 'se1', { reps: 10, done: true });
-+    expect(prisma.sessionSet.create.mock.calls[0][0].data).toMatchObject({
-+      userId: 'u1',
-+      sessionExerciseId: 'se1',
-+      position: 1,
-+      reps: 10,
-+      weightKg: null,
-+      done: true,
++    await service.update('u1', 'f1', {
++      date: '2026-12-25',
++      notes: '',
++      distanceKm: null,
 +    });
-+    await expect(service.addSet('u1', 'w1', 'nope', {})).rejects.toBeInstanceOf(
-+      NotFoundException,
-+    );
-+    prisma.workoutSession.findFirst.mockResolvedValue(
-+      sessionRow({
-+        exercises: [
-+          {
-+            id: 'se1',
-+            exerciseId: 'e1',
-+            position: 0,
-+            sets: Array.from({ length: MAX_SETS_PER_EXERCISE }, (_, i) =>
-+              set({ id: `s${i}`, position: i }),
-+            ),
-+          },
-+        ],
-+      }),
-+    );
-+    await expect(service.addSet('u1', 'w1', 'se1', {})).rejects.toBeInstanceOf(
-+      ConflictException,
-+    );
-+  });
-+
-+  it('updates and deletes a set only inside the user’s own workout', async () => {
-+    const { prisma, service } = setup();
-+    await service.updateSet('u1', 'w1', 's1', { done: true, reps: 9 });
-+    expect(prisma.sessionSet.updateMany.mock.calls[0][0]).toMatchObject({
-+      where: { id: 's1', userId: 'u1', sessionExercise: { sessionId: 'w1' } },
-+      data: { done: true, reps: 9 },
++    expect(prisma.footballEntry.updateMany.mock.calls[0][0]).toMatchObject({
++      where: { id: 'f1', userId: 'u1' },
++      data: { notes: null, distanceKm: null },
 +    });
-+    prisma.sessionSet.updateMany.mockResolvedValue({ count: 0 });
-+    prisma.sessionSet.deleteMany.mockResolvedValue({ count: 0 });
++    prisma.footballEntry.findFirst.mockResolvedValue(null);
 +    await expect(
-+      service.updateSet('u1', 'w1', 'x', { done: true }),
++      service.update('u1', 'x', { intensity: 5 }),
 +    ).rejects.toBeInstanceOf(NotFoundException);
-+    await expect(service.removeSet('u1', 'w1', 'x')).rejects.toBeInstanceOf(
++    await expect(service.remove('u1', 'x')).rejects.toBeInstanceOf(
 +      NotFoundException,
 +    );
-+    prisma.workoutSession.findFirst.mockResolvedValue(null);
-+    await expect(service.get('u1', 'other')).rejects.toBeInstanceOf(
-+      NotFoundException,
-+    );
-+  });
-+
-+  it('deletes a workout', async () => {
-+    const { prisma, service } = setup();
-+    await service.remove('u1', 'w1');
-+    expect(prisma.workoutSession.deleteMany).toHaveBeenCalledWith({
-+      where: { id: 'w1', userId: 'u1' },
-+    });
 +  });
 +});
-diff --git a/apps/api/src/training/sessions.service.ts b/apps/api/src/training/sessions.service.ts
++
++describe('weekStart and footballWeeks', () => {
++  it('weeks run Monday to Sunday', () => {
++    expect(weekStart('2026-12-28')).toBe('2026-12-28'); // Monday
++    expect(weekStart('2026-12-27')).toBe('2026-12-21'); // Sunday
++    expect(weekStart('2026-12-24')).toBe('2026-12-21'); // Thursday
++  });
++
++  it('sums each week and includes empty ones, oldest first', () => {
++    const weeks = footballWeeks(
++      [
++        { date: '2026-12-22', durationMinutes: 90, load: 630, distanceKm: 8.5 },
++        {
++          date: '2026-12-26',
++          durationMinutes: 60,
++          load: 540,
++          distanceKm: null,
++        },
++        { date: '2026-12-10', durationMinutes: 45, load: 90, distanceKm: 4.2 },
++        { date: '2025-01-01', durationMinutes: 99, load: 99, distanceKm: 9 },
++      ],
++      '2026-12-26',
++      3,
++    );
++    expect(weeks.map((w) => w.weekStart)).toEqual([
++      '2026-12-07',
++      '2026-12-14',
++      '2026-12-21',
++    ]);
++    expect(weeks[2]).toEqual({
++      weekStart: '2026-12-21',
++      sessions: 2,
++      minutes: 150,
++      load: 1170,
++      distanceKm: 8.5,
++    });
++    expect(weeks[1].sessions).toBe(0);
++    expect(weeks[0]).toMatchObject({ sessions: 1, distanceKm: 4.2 });
++  });
++});
+diff --git a/apps/api/src/training/football.service.ts b/apps/api/src/training/football.service.ts
 new file mode 100644
-index 0000000..01a6f25
+index 0000000..cfb9c1a
 --- /dev/null
-+++ b/apps/api/src/training/sessions.service.ts
-@@ -0,0 +1,370 @@
++++ b/apps/api/src/training/football.service.ts
+@@ -0,0 +1,124 @@
 +import {
 +  ConflictException,
 +  Injectable,
 +  NotFoundException,
 +} from '@nestjs/common';
 +import {
-+  MAX_SESSIONS_PER_USER,
-+  MAX_SESSION_EXERCISES,
-+  MAX_SETS_PER_EXERCISE,
-+  SESSIONS_LIST_LIMIT,
-+  type AddSessionExerciseInput,
-+  type CreateSetInput,
-+  type Session,
-+  type SessionSummary,
-+  type SessionsResponse,
-+  type StartSessionInput,
-+  type UpdateSessionInput,
-+  type UpdateSetInput,
++  FOOTBALL_LIST_LIMIT,
++  MAX_FOOTBALL_ENTRIES_PER_USER,
++  type CreateFootballInput,
++  type FootballEntry,
++  type FootballResponse,
++  type UpdateFootballInput,
 +} from '@lifeos/shared';
 +import { PrismaService } from '../prisma/prisma.service';
++import { fromDbDay, toDbDay } from '../tasks/tasks.mapper';
 +
-+type SetRow = {
++type Row = {
 +  id: string;
-+  position: number;
-+  reps: number | null;
-+  weightKg: number | null;
-+  durationSeconds: number | null;
-+  distanceMeters: number | null;
-+  done: boolean;
-+};
-+type ExerciseRow = {
-+  id: string;
-+  exerciseId: string;
-+  position: number;
-+  sets: SetRow[];
-+};
-+type SessionRow = {
-+  id: string;
-+  name: string;
++  date: Date;
++  kind: string;
++  durationMinutes: number;
++  intensity: number;
++  distanceKm: number | null;
 +  notes: string | null;
-+  startedAt: Date;
-+  endedAt: Date | null;
-+  exercises: ExerciseRow[];
++  createdAt: Date;
 +};
 +
-+const DETAIL = {
-+  exercises: {
-+    orderBy: { position: 'asc' as const },
-+    include: { sets: { orderBy: { position: 'asc' as const } } },
-+  },
-+};
-+
-+export function toSessionDto(row: SessionRow): Session {
++export function toFootballDto(row: Row): FootballEntry {
 +  return {
 +    id: row.id,
-+    name: row.name,
++    date: fromDbDay(row.date),
++    kind: row.kind as FootballEntry['kind'],
++    durationMinutes: row.durationMinutes,
++    intensity: row.intensity,
++    distanceKm: row.distanceKm,
 +    notes: row.notes,
-+    startedAt: row.startedAt.toISOString(),
-+    endedAt: row.endedAt ? row.endedAt.toISOString() : null,
-+    exercises: [...row.exercises]
-+      .sort((a, b) => a.position - b.position)
-+      .map((e) => ({
-+        id: e.id,
-+        exerciseId: e.exerciseId,
-+        position: e.position,
-+        sets: [...e.sets]
-+          .sort((a, b) => a.position - b.position)
-+          .map((s) => ({
-+            id: s.id,
-+            position: s.position,
-+            reps: s.reps,
-+            weightKg: s.weightKg,
-+            durationSeconds: s.durationSeconds,
-+            distanceMeters: s.distanceMeters,
-+            done: s.done,
-+          })),
-+      })),
-+  };
-+}
-+
-+export function toSummary(row: {
-+  id: string;
-+  name: string;
-+  startedAt: Date;
-+  endedAt: Date | null;
-+  exercises: {
-+    sets: { done: boolean; reps: number | null; weightKg: number | null }[];
-+  }[];
-+}): SessionSummary {
-+  let doneSets = 0;
-+  let volume = 0;
-+  for (const e of row.exercises) {
-+    for (const s of e.sets) {
-+      if (!s.done) continue;
-+      doneSets += 1;
-+      volume += (s.weightKg ?? 0) * (s.reps ?? 0);
-+    }
-+  }
-+  return {
-+    id: row.id,
-+    name: row.name,
-+    startedAt: row.startedAt.toISOString(),
-+    endedAt: row.endedAt ? row.endedAt.toISOString() : null,
-+    exerciseCount: row.exercises.length,
-+    doneSets,
-+    volumeKg: Math.round(volume * 10) / 10,
++    load: row.durationMinutes * row.intensity,
++    createdAt: row.createdAt.toISOString(),
 +  };
 +}
 +
 +@Injectable()
-+export class SessionsService {
++export class FootballService {
 +  constructor(private readonly prisma: PrismaService) {}
 +
-+  async list(userId: string): Promise<SessionsResponse> {
-+    const rows = await this.prisma.workoutSession.findMany({
++  async list(userId: string): Promise<FootballResponse> {
++    const rows: Row[] = await this.prisma.footballEntry.findMany({
 +      where: { userId },
-+      orderBy: { startedAt: 'desc' },
-+      take: SESSIONS_LIST_LIMIT + 1,
-+      select: {
-+        id: true,
-+        name: true,
-+        startedAt: true,
-+        endedAt: true,
-+        exercises: {
-+          select: {
-+            sets: { select: { done: true, reps: true, weightKg: true } },
-+          },
-+        },
-+      },
++      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
++      take: FOOTBALL_LIST_LIMIT + 1,
 +    });
 +    return {
-+      sessions: rows.slice(0, SESSIONS_LIST_LIMIT).map(toSummary),
-+      truncated: rows.length > SESSIONS_LIST_LIMIT,
++      entries: rows.slice(0, FOOTBALL_LIST_LIMIT).map(toFootballDto),
++      truncated: rows.length > FOOTBALL_LIST_LIMIT,
 +    };
 +  }
 +
-+  async get(userId: string, id: string): Promise<Session> {
-+    return toSessionDto(await this.getOwned(userId, id));
-+  }
-+
-+  /** The workout in progress, if any. */
-+  async active(userId: string): Promise<Session | null> {
-+    const row = await this.prisma.workoutSession.findFirst({
-+      where: { userId, endedAt: null },
-+      orderBy: { startedAt: 'desc' },
-+      include: DETAIL,
-+    });
-+    return row ? toSessionDto(row) : null;
-+  }
-+
-+  async start(userId: string, input: StartSessionInput): Promise<Session> {
-+    const active = await this.prisma.workoutSession.count({
-+      where: { userId, endedAt: null },
-+    });
-+    if (active > 0) {
-+      throw new ConflictException('You already have a workout in progress.');
-+    }
-+    const count = await this.prisma.workoutSession.count({ where: { userId } });
-+    if (count >= MAX_SESSIONS_PER_USER) {
++  async create(
++    userId: string,
++    input: CreateFootballInput,
++  ): Promise<FootballEntry> {
++    const count = await this.prisma.footballEntry.count({ where: { userId } });
++    if (count >= MAX_FOOTBALL_ENTRIES_PER_USER) {
 +      throw new ConflictException(
-+        `You can keep up to ${MAX_SESSIONS_PER_USER} workouts in your history.`,
++        `You can keep up to ${MAX_FOOTBALL_ENTRIES_PER_USER} football entries.`,
 +      );
 +    }
-+
-+    let name = input.name ?? 'Workout';
-+    let exercises: {
-+      userId: string;
-+      exerciseId: string;
-+      position: number;
-+      sets: { create: SetCreate[] };
-+    }[] = [];
-+
-+    if (input.templateId) {
-+      const template = await this.prisma.workoutTemplate.findFirst({
-+        where: { id: input.templateId, userId },
-+        include: { items: { orderBy: { position: 'asc' } } },
-+      });
-+      if (!template) throw new NotFoundException('Workout not found');
-+      name = input.name ?? template.name;
-+      exercises = template.items.map(
-+        (
-+          item: {
-+            exerciseId: string;
-+            sets: number;
-+            reps: number | null;
-+            weightKg: number | null;
-+            durationSeconds: number | null;
-+          },
-+          position: number,
-+        ) => ({
-+          userId,
-+          exerciseId: item.exerciseId,
-+          position,
-+          sets: {
-+            create: Array.from({ length: item.sets }, (_, setPos) => ({
-+              userId,
-+              position: setPos,
-+              reps: item.reps,
-+              weightKg: item.weightKg,
-+              durationSeconds: item.durationSeconds,
-+              distanceMeters: null,
-+              done: false,
-+            })),
-+          },
-+        }),
-+      );
-+    }
-+
-+    const row = await this.prisma.workoutSession.create({
++    const row = await this.prisma.footballEntry.create({
 +      data: {
 +        userId,
-+        name,
-+        startedAt: new Date(),
-+        ...(exercises.length > 0 && { exercises: { create: exercises } }),
++        date: toDbDay(input.date),
++        kind: input.kind,
++        durationMinutes: input.durationMinutes,
++        intensity: input.intensity,
++        distanceKm: input.distanceKm ?? null,
++        notes: input.notes || null,
 +      },
-+      include: DETAIL,
 +    });
-+    return toSessionDto(row);
++    return toFootballDto(row);
 +  }
 +
 +  async update(
 +    userId: string,
 +    id: string,
-+    input: UpdateSessionInput,
-+  ): Promise<Session> {
-+    const existing = await this.getOwned(userId, id);
-+    const { finished, notes, ...rest } = input;
-+    await this.prisma.workoutSession.updateMany({
++    input: UpdateFootballInput,
++  ): Promise<FootballEntry> {
++    await this.getOwned(userId, id);
++    const { date, notes, ...rest } = input;
++    await this.prisma.footballEntry.updateMany({
 +      where: { id, userId },
 +      data: {
 +        ...rest,
++        ...(date !== undefined && { date: toDbDay(date) }),
 +        ...(notes !== undefined && { notes: notes || null }),
-+        // Finishing twice keeps the first end time.
-+        ...(finished !== undefined && {
-+          endedAt: finished ? (existing.endedAt ?? new Date()) : null,
-+        }),
 +      },
 +    });
-+    return this.get(userId, id);
++    return toFootballDto(await this.getOwned(userId, id));
 +  }
 +
 +  async remove(userId: string, id: string): Promise<void> {
 +    await this.getOwned(userId, id);
-+    // Exercises and sets go with it (the foreign keys cascade).
-+    await this.prisma.workoutSession.deleteMany({ where: { id, userId } });
-+  }
-+
-+  async addExercise(
-+    userId: string,
-+    id: string,
-+    input: AddSessionExerciseInput,
-+  ): Promise<Session> {
-+    const session = await this.getOwned(userId, id);
-+    if (session.exercises.length >= MAX_SESSION_EXERCISES) {
-+      throw new ConflictException(
-+        `A workout can have up to ${MAX_SESSION_EXERCISES} exercises.`,
-+      );
-+    }
-+    const owned = await this.prisma.exercise.count({
-+      where: { id: input.exerciseId, userId },
-+    });
-+    if (owned === 0) throw new NotFoundException('Exercise not found');
-+    const position =
-+      session.exercises.reduce((max, e) => Math.max(max, e.position), -1) + 1;
-+    await this.prisma.sessionExercise.create({
-+      data: { userId, sessionId: id, exerciseId: input.exerciseId, position },
-+    });
-+    return this.get(userId, id);
-+  }
-+
-+  async removeExercise(
-+    userId: string,
-+    id: string,
-+    sessionExerciseId: string,
-+  ): Promise<Session> {
-+    await this.getOwned(userId, id);
-+    const { count } = await this.prisma.sessionExercise.deleteMany({
-+      where: { id: sessionExerciseId, sessionId: id, userId },
-+    });
-+    if (count === 0) throw new NotFoundException('Exercise not found');
-+    return this.get(userId, id);
-+  }
-+
-+  async addSet(
-+    userId: string,
-+    id: string,
-+    sessionExerciseId: string,
-+    input: CreateSetInput,
-+  ): Promise<Session> {
-+    const session = await this.getOwned(userId, id);
-+    const exercise = session.exercises.find((e) => e.id === sessionExerciseId);
-+    if (!exercise) throw new NotFoundException('Exercise not found');
-+    if (exercise.sets.length >= MAX_SETS_PER_EXERCISE) {
-+      throw new ConflictException(
-+        `An exercise can have up to ${MAX_SETS_PER_EXERCISE} sets.`,
-+      );
-+    }
-+    const position =
-+      exercise.sets.reduce((max, s) => Math.max(max, s.position), -1) + 1;
-+    await this.prisma.sessionSet.create({
-+      data: {
-+        userId,
-+        sessionExerciseId,
-+        position,
-+        reps: input.reps ?? null,
-+        weightKg: input.weightKg ?? null,
-+        durationSeconds: input.durationSeconds ?? null,
-+        distanceMeters: input.distanceMeters ?? null,
-+        done: input.done ?? false,
-+      },
-+    });
-+    return this.get(userId, id);
-+  }
-+
-+  async updateSet(
-+    userId: string,
-+    id: string,
-+    setId: string,
-+    input: UpdateSetInput,
-+  ): Promise<Session> {
-+    await this.getOwned(userId, id);
-+    const { count } = await this.prisma.sessionSet.updateMany({
-+      where: { id: setId, userId, sessionExercise: { sessionId: id } },
-+      data: input,
-+    });
-+    if (count === 0) throw new NotFoundException('Set not found');
-+    return this.get(userId, id);
-+  }
-+
-+  async removeSet(userId: string, id: string, setId: string): Promise<Session> {
-+    await this.getOwned(userId, id);
-+    const { count } = await this.prisma.sessionSet.deleteMany({
-+      where: { id: setId, userId, sessionExercise: { sessionId: id } },
-+    });
-+    if (count === 0) throw new NotFoundException('Set not found');
-+    return this.get(userId, id);
++    await this.prisma.footballEntry.deleteMany({ where: { id, userId } });
 +  }
 +
 +  async removeAllForUser(userId: string): Promise<void> {
-+    await this.prisma.workoutSession.deleteMany({ where: { userId } });
++    await this.prisma.footballEntry.deleteMany({ where: { userId } });
 +  }
 +
 +  async exportAll(userId: string) {
-+    const rows: SessionRow[] = await this.prisma.workoutSession.findMany({
++    const rows: Row[] = await this.prisma.footballEntry.findMany({
 +      where: { userId },
-+      orderBy: { startedAt: 'asc' },
-+      include: DETAIL,
++      orderBy: { date: 'asc' },
 +    });
-+    return { sessions: rows.map(toSessionDto) };
++    return { footballEntries: rows.map(toFootballDto) };
 +  }
 +
-+  private async getOwned(userId: string, id: string): Promise<SessionRow> {
-+    const row = await this.prisma.workoutSession.findFirst({
++  private async getOwned(userId: string, id: string): Promise<Row> {
++    const row = await this.prisma.footballEntry.findFirst({
 +      where: { id, userId },
-+      include: DETAIL,
 +    });
-+    if (!row) throw new NotFoundException('Workout not found');
++    if (!row) throw new NotFoundException('Entry not found');
 +    return row;
 +  }
 +}
-+
-+type SetCreate = {
-+  userId: string;
-+  position: number;
-+  reps: number | null;
-+  weightKg: number | null;
-+  durationSeconds: number | null;
-+  distanceMeters: number | null;
-+  done: boolean;
-+};
 diff --git a/apps/api/src/training/training-data-purger.ts b/apps/api/src/training/training-data-purger.ts
-index 673ce93..86b3905 100644
+index 86b3905..0c5c182 100644
 --- a/apps/api/src/training/training-data-purger.ts
 +++ b/apps/api/src/training/training-data-purger.ts
 @@ -4,6 +4,7 @@ import {
    type ToolDataPurger,
  } from '../users/tools/tool-data';
  import { ExercisesService } from './exercises.service';
-+import { SessionsService } from './sessions.service';
++import { FootballService } from './football.service';
+ import { SessionsService } from './sessions.service';
  import { TemplatesService } from './templates.service';
  
- @Injectable()
-@@ -14,6 +15,7 @@ export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
-     private readonly registry: ToolDataRegistry,
+@@ -16,6 +17,7 @@ export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
      private readonly exercises: ExercisesService,
      private readonly templates: TemplatesService,
-+    private readonly sessions: SessionsService,
+     private readonly sessions: SessionsService,
++    private readonly football: FootballService,
    ) {}
  
    onModuleInit() {
-@@ -24,11 +26,13 @@ export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
-     return {
+@@ -27,11 +29,13 @@ export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
        ...(await this.exercises.exportAll(userId)),
        ...(await this.templates.exportAll(userId)),
-+      ...(await this.sessions.exportAll(userId)),
+       ...(await this.sessions.exportAll(userId)),
++      ...(await this.football.exportAll(userId)),
      };
    }
  
    /** New Training tables go here, children first. */
    async purge(userId: string) {
-+    await this.sessions.removeAllForUser(userId);
++    await this.football.removeAllForUser(userId);
+     await this.sessions.removeAllForUser(userId);
      await this.templates.removeAllForUser(userId);
      await this.exercises.removeAllForUser(userId);
-   }
 diff --git a/apps/api/src/training/training.module.ts b/apps/api/src/training/training.module.ts
-index cb21857..860e92e 100644
+index 860e92e..e467b30 100644
 --- a/apps/api/src/training/training.module.ts
 +++ b/apps/api/src/training/training.module.ts
-@@ -2,13 +2,20 @@ import { Module } from '@nestjs/common';
+@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
  import { UsersModule } from '../users/users.module';
  import { ExercisesController } from './exercises.controller';
  import { ExercisesService } from './exercises.service';
-+import { SessionsController } from './sessions.controller';
-+import { SessionsService } from './sessions.service';
++import { FootballController } from './football.controller';
++import { FootballService } from './football.service';
+ import { SessionsController } from './sessions.controller';
+ import { SessionsService } from './sessions.service';
  import { TemplatesController } from './templates.controller';
- import { TemplatesService } from './templates.service';
- import { TrainingDataPurger } from './training-data-purger';
+@@ -10,11 +12,17 @@ import { TrainingDataPurger } from './training-data-purger';
  
  @Module({
    imports: [UsersModule],
--  controllers: [ExercisesController, TemplatesController],
--  providers: [ExercisesService, TemplatesService, TrainingDataPurger],
-+  controllers: [ExercisesController, TemplatesController, SessionsController],
-+  providers: [
-+    ExercisesService,
-+    TemplatesService,
-+    SessionsService,
-+    TrainingDataPurger,
+-  controllers: [ExercisesController, TemplatesController, SessionsController],
++  controllers: [
++    ExercisesController,
++    TemplatesController,
++    SessionsController,
++    FootballController,
 +  ],
+   providers: [
+     ExercisesService,
+     TemplatesService,
+     SessionsService,
++    FootballService,
+     TrainingDataPurger,
+   ],
  })
- export class TrainingModule {}
 diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
-index f496447..244fb59 100644
+index 244fb59..bced1ef 100644
 --- a/apps/web/messages/ar.json
 +++ b/apps/web/messages/ar.json
-@@ -172,7 +172,8 @@
-     "board": "اللوحة",
+@@ -173,7 +173,8 @@
      "habits": "العادات",
      "exercises": "التمارين",
--    "templates": "الحصص"
-+    "templates": "الحصص",
-+    "sessions": "الجلسات"
+     "templates": "الحصص",
+-    "sessions": "الجلسات"
++    "sessions": "الجلسات",
++    "football": "كرة القدم"
    },
    "Feedback": {
      "menu": "إرسال ملاحظات",
-@@ -1202,6 +1203,58 @@
-       "deleteTitle": "حذف «{name}»؟",
-       "deleteDescription": "تبقى تمارينك في مكتبتك.",
-       "delete": "حذف"
+@@ -1255,6 +1256,64 @@
+       "min": "د",
+       "notes": "ملاحظات",
+       "notesPlaceholder": "كيف كان شعورك؟"
 +    },
-+    "sessions": {
-+      "description": "سجّل تمارينك: ابدأ حصة، علّم المجموعات أثناء إنجازها، ثم أنهِها لتجدها في السجل.",
-+      "startTitle": "ابدأ حصة تدريبية",
-+      "startFrom": "البدء من",
-+      "emptyWorkout": "حصة فارغة",
-+      "defaultName": "تمرين",
-+      "start": "ابدأ",
-+      "resume": "متابعة",
-+      "inProgress": "قيد التنفيذ",
++    "football": {
++      "description": "سجّل تدريبات الفريق والمباريات والتدريب الفردي. الدقائق × الجهد تعطي كل حصة حِملًا، فترى أسابيعك تتراكم.",
++      "add": "تسجيل كرة القدم",
++      "emptyTitle": "لا يوجد تسجيل بعد",
++      "emptyDescription": "أضف أول تدريب أو مباراة. سيظهر حِملك الأسبوعي هنا.",
++      "thisWeek": "هذا الأسبوع",
++      "statSessions": "الحصص",
++      "statMinutes": "الدقائق",
++      "statLoad": "الحِمل",
++      "statDistance": "المسافة",
++      "trend": "الحِمل الأسبوعي، آخر {weeks} أسابيع",
++      "trendHint": "الحِمل = الدقائق × الجهد (من 1 إلى 10). يرتفع مع الأسابيع الأطول أو الأشد.",
++      "weekTitle": "أسبوع {date}: الحِمل {load}، {minutes} دقيقة",
 +      "history": "السجل",
-+      "emptyTitle": "لا توجد حصص مسجّلة بعد",
-+      "emptyDescription": "ابدأ حصة أعلاه. ستظهر حصصك المنتهية هنا.",
-+      "exerciseCount": "{count, plural, one {# تمرين} two {تمرينان} few {# تمارين} other {# تمرينًا}}",
-+      "doneSets": "{count, plural, one {# مجموعة منجزة} two {مجموعتان منجزتان} few {# مجموعات منجزة} other {# مجموعة منجزة}}",
-+      "volume": "{kg} كغ مرفوعة",
-+      "minutes": "{count} د",
-+      "truncated": "آخر {max} حصة.",
-+      "errorLoad": "تعذّر تحميل حصصك.",
-+      "errorStart": "تعذّر بدء الحصة. حاول مرة أخرى.",
-+      "errorActive": "لديك حصة قيد التنفيذ بالفعل. تابعها أو أنهِها أولًا.",
-+      "errorSave": "تعذّر الحفظ. حاول مرة أخرى.",
-+      "errorNumbers": "استخدم أرقامًا موجبة فقط (التكرارات أعداد صحيحة).",
-+      "errorDelete": "تعذّر حذف الحصة. حاول مرة أخرى.",
-+      "back": "كل الجلسات",
-+      "finish": "إنهاء الحصة",
-+      "reopen": "إعادة الفتح",
-+      "delete": "حذف",
-+      "deleteTitle": "حذف «{name}»؟",
-+      "deleteDescription": "ستُحذف كل المجموعات المسجّلة فيها أيضًا. لا يمكن التراجع.",
-+      "deleteConfirm": "حذف",
-+      "toastFinished": "انتهت الحصة. أحسنت!",
-+      "toastDeleted": "تم حذف الحصة.",
-+      "nameAria": "اسم الحصة",
-+      "elapsedAria": "الوقت المنقضي",
-+      "noExercises": "لا توجد تمارين بعد. أضف واحدًا أدناه.",
-+      "addExerciseLabel": "إضافة تمرين",
-+      "addExercise": "إضافة",
-+      "needExercises": "أنشئ تمارين أولًا:",
-+      "addSet": "إضافة مجموعة",
-+      "missingExercise": "تمرين محذوف",
-+      "removeExerciseAria": "إزالة {name} من هذه الحصة",
-+      "fieldAria": "{field}، المجموعة {n}",
-+      "doneAria": "المجموعة {n} منجزة",
-+      "removeSetAria": "إزالة المجموعة {n}",
-+      "kg": "كغ",
-+      "reps": "تكرار",
-+      "sec": "ث",
-+      "km": "كم",
-+      "min": "د",
++      "kinds": {
++        "team_training": "تدريب الفريق",
++        "match": "مباراة",
++        "solo": "تدريب فردي",
++        "other": "أخرى"
++      },
++      "minutesValue": "{count} د",
++      "intensityValue": "الجهد {n}/10",
++      "loadValue": "الحِمل {load}",
++      "truncated": "آخر {max} تسجيل.",
++      "editAria": "تعديل تسجيل {date}",
++      "deleteAria": "حذف تسجيل {date}",
++      "createTitle": "تسجيل كرة القدم",
++      "editTitle": "تعديل التسجيل",
++      "dialogDescription": "مدة الحصة ومدى صعوبتها. المسافة اختيارية، مثلًا من ساعة رياضية.",
++      "date": "التاريخ",
++      "kind": "النوع",
++      "minutes": "الدقائق",
++      "distance": "المسافة (كم)",
++      "optional": "اختياري",
++      "intensity": "ما مدى صعوبتها؟",
++      "levels": {
++        "easy": "سهلة",
++        "moderate": "متوسطة",
++        "hard": "شاقة",
++        "max": "بأقصى جهد"
++      },
 +      "notes": "ملاحظات",
-+      "notesPlaceholder": "كيف كان شعورك؟"
++      "notesPlaceholder": "تمارين، إحساس الساقين…",
++      "errorNumbers": "تحقق من الأرقام: الدقائق من 1 إلى 600 والمسافة من 0 إلى 100 كم.",
++      "cancel": "إلغاء",
++      "save": "حفظ",
++      "saving": "جارٍ الحفظ…",
++      "toastCreated": "تم حفظ التسجيل.",
++      "toastSaved": "تم تحديث التسجيل.",
++      "toastDeleted": "تم حذف التسجيل.",
++      "errorLimit": "يمكنك الاحتفاظ بحتى {max} تسجيل.",
++      "errorSave": "تعذّر حفظ التسجيل. حاول مرة أخرى.",
++      "errorDelete": "تعذّر حذف التسجيل. حاول مرة أخرى.",
++      "errorLoad": "تعذّر تحميل سجل كرة القدم.",
++      "deleteTitle": "حذف تسجيل {date}؟",
++      "deleteDescription": "لا يمكن التراجع.",
++      "delete": "حذف"
      }
    }
  }
 diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
-index 78990e1..9ca8380 100644
+index 9ca8380..16cb581 100644
 --- a/apps/web/messages/en.json
 +++ b/apps/web/messages/en.json
-@@ -172,7 +172,8 @@
-     "board": "Board",
+@@ -173,7 +173,8 @@
      "habits": "Habits",
      "exercises": "Exercises",
--    "templates": "Workouts"
-+    "templates": "Workouts",
-+    "sessions": "Sessions"
+     "templates": "Workouts",
+-    "sessions": "Sessions"
++    "sessions": "Sessions",
++    "football": "Football"
    },
    "Feedback": {
      "menu": "Send feedback",
-@@ -1202,6 +1203,58 @@
-       "deleteTitle": "Delete \"{name}\"?",
-       "deleteDescription": "Your exercises stay in your library.",
-       "delete": "Delete"
+@@ -1255,6 +1256,64 @@
+       "min": "min",
+       "notes": "Notes",
+       "notesPlaceholder": "How did it feel?"
 +    },
-+    "sessions": {
-+      "description": "Log your workouts: start one, tick sets as you do them, finish and see it in your history.",
-+      "startTitle": "Start a workout",
-+      "startFrom": "Start from",
-+      "emptyWorkout": "Empty workout",
-+      "defaultName": "Workout",
-+      "start": "Start",
-+      "resume": "Resume",
-+      "inProgress": "In progress",
++    "football": {
++      "description": "Log team training, matches and solo work. Minutes times effort gives each session a load, so you can see your weeks add up.",
++      "add": "Log football",
++      "emptyTitle": "No football logged yet",
++      "emptyDescription": "Add your first training or match. Your weekly load will show here.",
++      "thisWeek": "This week",
++      "statSessions": "Sessions",
++      "statMinutes": "Minutes",
++      "statLoad": "Load",
++      "statDistance": "Distance",
++      "trend": "Weekly load, last {weeks} weeks",
++      "trendHint": "Load = minutes × effort (1 to 10). It rises with longer or harder weeks.",
++      "weekTitle": "Week of {date}: load {load}, {minutes} min",
 +      "history": "History",
-+      "emptyTitle": "No workouts logged yet",
-+      "emptyDescription": "Start one above. Your finished workouts will show here.",
-+      "exerciseCount": "{count, plural, one {# exercise} other {# exercises}}",
-+      "doneSets": "{count, plural, one {# set done} other {# sets done}}",
-+      "volume": "{kg} kg lifted",
-+      "minutes": "{count} min",
-+      "truncated": "Showing your latest {max} workouts.",
-+      "errorLoad": "Couldn't load your workouts.",
-+      "errorStart": "Couldn't start the workout. Try again.",
-+      "errorActive": "You already have a workout in progress. Resume or finish it first.",
-+      "errorSave": "Couldn't save that. Try again.",
-+      "errorNumbers": "Use positive numbers only (reps must be whole).",
-+      "errorDelete": "Couldn't delete the workout. Try again.",
-+      "back": "All sessions",
-+      "finish": "Finish workout",
-+      "reopen": "Reopen",
-+      "delete": "Delete",
-+      "deleteTitle": "Delete \"{name}\"?",
-+      "deleteDescription": "Every set you logged in it is deleted too. This can't be undone.",
-+      "deleteConfirm": "Delete",
-+      "toastFinished": "Workout finished. Nice work!",
-+      "toastDeleted": "Workout deleted.",
-+      "nameAria": "Workout name",
-+      "elapsedAria": "Time elapsed",
-+      "noExercises": "No exercises yet. Add one below.",
-+      "addExerciseLabel": "Add an exercise",
-+      "addExercise": "Add",
-+      "needExercises": "Create exercises first:",
-+      "addSet": "Add set",
-+      "missingExercise": "Removed exercise",
-+      "removeExerciseAria": "Remove {name} from this workout",
-+      "fieldAria": "{field}, set {n}",
-+      "doneAria": "Set {n} done",
-+      "removeSetAria": "Remove set {n}",
-+      "kg": "kg",
-+      "reps": "reps",
-+      "sec": "sec",
-+      "km": "km",
-+      "min": "min",
++      "kinds": {
++        "team_training": "Team training",
++        "match": "Match",
++        "solo": "Solo work",
++        "other": "Other"
++      },
++      "minutesValue": "{count} min",
++      "intensityValue": "effort {n}/10",
++      "loadValue": "load {load}",
++      "truncated": "Showing your latest {max} entries.",
++      "editAria": "Edit entry of {date}",
++      "deleteAria": "Delete entry of {date}",
++      "createTitle": "Log football",
++      "editTitle": "Edit entry",
++      "dialogDescription": "How long it lasted and how hard it felt. Distance is optional, for example from a watch.",
++      "date": "Date",
++      "kind": "Type",
++      "minutes": "Minutes",
++      "distance": "Distance (km)",
++      "optional": "Optional",
++      "intensity": "How hard did it feel?",
++      "levels": {
++        "easy": "Easy",
++        "moderate": "Moderate",
++        "hard": "Hard",
++        "max": "All out"
++      },
 +      "notes": "Notes",
-+      "notesPlaceholder": "How did it feel?"
++      "notesPlaceholder": "Drills, how your legs felt…",
++      "errorNumbers": "Check the numbers: minutes 1 to 600, distance 0 to 100 km.",
++      "cancel": "Cancel",
++      "save": "Save",
++      "saving": "Saving…",
++      "toastCreated": "Entry saved.",
++      "toastSaved": "Entry updated.",
++      "toastDeleted": "Entry deleted.",
++      "errorLimit": "You can keep up to {max} entries.",
++      "errorSave": "Couldn't save the entry. Try again.",
++      "errorDelete": "Couldn't delete the entry. Try again.",
++      "errorLoad": "Couldn't load your football log.",
++      "deleteTitle": "Delete the entry of {date}?",
++      "deleteDescription": "This can't be undone.",
++      "delete": "Delete"
      }
    }
  }
 diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
-index 1a0c5a5..9987fe1 100644
+index 9987fe1..aef0583 100644
 --- a/apps/web/messages/fr.json
 +++ b/apps/web/messages/fr.json
-@@ -172,7 +172,8 @@
-     "board": "Tableau",
+@@ -173,7 +173,8 @@
      "habits": "Habitudes",
      "exercises": "Exercices",
--    "templates": "Séances"
-+    "templates": "Séances",
-+    "sessions": "Séances"
+     "templates": "Séances",
+-    "sessions": "Séances"
++    "sessions": "Séances",
++    "football": "Football"
    },
    "Feedback": {
      "menu": "Envoyer un avis",
-@@ -1202,6 +1203,58 @@
-       "deleteTitle": "Supprimer « {name} » ?",
-       "deleteDescription": "Vos exercices restent dans votre bibliothèque.",
-       "delete": "Supprimer"
+@@ -1255,6 +1256,64 @@
+       "min": "min",
+       "notes": "Notes",
+       "notesPlaceholder": "Comment c’était ?"
 +    },
-+    "sessions": {
-+      "description": "Enregistrez vos entraînements : démarrez-en un, cochez les séries et terminez-le pour le retrouver dans l’historique.",
-+      "startTitle": "Démarrer un entraînement",
-+      "startFrom": "Partir de",
-+      "emptyWorkout": "Séance vide",
-+      "defaultName": "Entraînement",
-+      "start": "Démarrer",
-+      "resume": "Reprendre",
-+      "inProgress": "En cours",
++    "football": {
++      "description": "Notez entraînements d’équipe, matchs et travail perso. Minutes × effort donne la charge de chaque séance, pour voir vos semaines s’additionner.",
++      "add": "Ajouter du football",
++      "emptyTitle": "Aucune séance de football",
++      "emptyDescription": "Ajoutez votre premier entraînement ou match. Votre charge hebdomadaire s’affichera ici.",
++      "thisWeek": "Cette semaine",
++      "statSessions": "Séances",
++      "statMinutes": "Minutes",
++      "statLoad": "Charge",
++      "statDistance": "Distance",
++      "trend": "Charge hebdomadaire, {weeks} dernières semaines",
++      "trendHint": "Charge = minutes × effort (1 à 10). Elle monte avec des semaines plus longues ou plus dures.",
++      "weekTitle": "Semaine du {date} : charge {load}, {minutes} min",
 +      "history": "Historique",
-+      "emptyTitle": "Aucun entraînement enregistré",
-+      "emptyDescription": "Démarrez-en un ci-dessus. Vos séances terminées apparaîtront ici.",
-+      "exerciseCount": "{count, plural, one {# exercice} other {# exercices}}",
-+      "doneSets": "{count, plural, one {# série faite} other {# séries faites}}",
-+      "volume": "{kg} kg soulevés",
-+      "minutes": "{count} min",
-+      "truncated": "Vos {max} derniers entraînements.",
-+      "errorLoad": "Impossible de charger vos entraînements.",
-+      "errorStart": "Impossible de démarrer l’entraînement. Réessayez.",
-+      "errorActive": "Un entraînement est déjà en cours. Reprenez-le ou terminez-le d’abord.",
-+      "errorSave": "Impossible d’enregistrer. Réessayez.",
-+      "errorNumbers": "Nombres positifs uniquement (répétitions entières).",
-+      "errorDelete": "Impossible de supprimer l’entraînement. Réessayez.",
-+      "back": "Toutes les séances",
-+      "finish": "Terminer l’entraînement",
-+      "reopen": "Rouvrir",
-+      "delete": "Supprimer",
-+      "deleteTitle": "Supprimer « {name} » ?",
-+      "deleteDescription": "Toutes les séries enregistrées sont aussi supprimées. Action irréversible.",
-+      "deleteConfirm": "Supprimer",
-+      "toastFinished": "Entraînement terminé. Bravo !",
-+      "toastDeleted": "Entraînement supprimé.",
-+      "nameAria": "Nom de l’entraînement",
-+      "elapsedAria": "Temps écoulé",
-+      "noExercises": "Aucun exercice. Ajoutez-en un ci-dessous.",
-+      "addExerciseLabel": "Ajouter un exercice",
-+      "addExercise": "Ajouter",
-+      "needExercises": "Créez d’abord des exercices :",
-+      "addSet": "Ajouter une série",
-+      "missingExercise": "Exercice supprimé",
-+      "removeExerciseAria": "Retirer {name} de cet entraînement",
-+      "fieldAria": "{field}, série {n}",
-+      "doneAria": "Série {n} faite",
-+      "removeSetAria": "Retirer la série {n}",
-+      "kg": "kg",
-+      "reps": "rép.",
-+      "sec": "s",
-+      "km": "km",
-+      "min": "min",
++      "kinds": {
++        "team_training": "Entraînement d’équipe",
++        "match": "Match",
++        "solo": "Travail perso",
++        "other": "Autre"
++      },
++      "minutesValue": "{count} min",
++      "intensityValue": "effort {n}/10",
++      "loadValue": "charge {load}",
++      "truncated": "Vos {max} dernières entrées.",
++      "editAria": "Modifier l’entrée du {date}",
++      "deleteAria": "Supprimer l’entrée du {date}",
++      "createTitle": "Ajouter du football",
++      "editTitle": "Modifier l’entrée",
++      "dialogDescription": "Durée et difficulté ressentie. La distance est facultative, par exemple depuis une montre.",
++      "date": "Date",
++      "kind": "Type",
++      "minutes": "Minutes",
++      "distance": "Distance (km)",
++      "optional": "Facultatif",
++      "intensity": "Quelle difficulté ?",
++      "levels": {
++        "easy": "Facile",
++        "moderate": "Modérée",
++        "hard": "Dure",
++        "max": "À fond"
++      },
 +      "notes": "Notes",
-+      "notesPlaceholder": "Comment c’était ?"
++      "notesPlaceholder": "Exercices, sensations dans les jambes…",
++      "errorNumbers": "Vérifiez les nombres : minutes de 1 à 600, distance de 0 à 100 km.",
++      "cancel": "Annuler",
++      "save": "Enregistrer",
++      "saving": "Enregistrement…",
++      "toastCreated": "Entrée enregistrée.",
++      "toastSaved": "Entrée mise à jour.",
++      "toastDeleted": "Entrée supprimée.",
++      "errorLimit": "Vous pouvez garder jusqu’à {max} entrées.",
++      "errorSave": "Impossible d’enregistrer l’entrée. Réessayez.",
++      "errorDelete": "Impossible de supprimer l’entrée. Réessayez.",
++      "errorLoad": "Impossible de charger votre journal de football.",
++      "deleteTitle": "Supprimer l’entrée du {date} ?",
++      "deleteDescription": "Action irréversible.",
++      "delete": "Supprimer"
      }
    }
  }
-diff --git a/apps/web/src/app/[locale]/(app)/training/sessions/[id]/page.tsx b/apps/web/src/app/[locale]/(app)/training/sessions/[id]/page.tsx
+diff --git a/apps/web/src/app/[locale]/(app)/training/football/page.tsx b/apps/web/src/app/[locale]/(app)/training/football/page.tsx
 new file mode 100644
-index 0000000..9aff1fd
+index 0000000..7c384fd
 --- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/training/sessions/[id]/page.tsx
-@@ -0,0 +1,6 @@
-+import { SessionLogger } from "@/features/training/session-logger";
-+
-+export default async function SessionPage({ params }: { params: Promise<{ id: string }> }) {
-+  const { id } = await params;
-+  return <SessionLogger id={id} />;
-+}
-diff --git a/apps/web/src/app/[locale]/(app)/training/sessions/page.tsx b/apps/web/src/app/[locale]/(app)/training/sessions/page.tsx
-new file mode 100644
-index 0000000..c5b326e
---- /dev/null
-+++ b/apps/web/src/app/[locale]/(app)/training/sessions/page.tsx
++++ b/apps/web/src/app/[locale]/(app)/training/football/page.tsx
 @@ -0,0 +1,5 @@
-+import { SessionsView } from "@/features/training/sessions-view";
++import { FootballView } from "@/features/training/football-view";
 +
-+export default function SessionsPage() {
-+  return <SessionsView />;
++export default function FootballPage() {
++  return <FootballView />;
 +}
 diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
-index 070d853..9a7e3d6 100644
+index 9a7e3d6..3b70c5d 100644
 --- a/apps/web/src/features/shell/navigation.ts
 +++ b/apps/web/src/features/shell/navigation.ts
-@@ -1,4 +1,5 @@
- import {
-+  Activity,
-   ArrowLeftRight,
-   Blocks,
-   Coins,
-@@ -47,6 +48,7 @@ export type NavKey =
-   | "habits"
+@@ -10,6 +10,7 @@ import {
+   ClipboardList,
+   Dumbbell,
+   Flame,
++  Goal,
+   FolderKanban,
+   Landmark,
+   LayoutDashboard,
+@@ -49,6 +50,7 @@ export type NavKey =
    | "exercises"
    | "templates"
-+  | "sessions"
+   | "sessions"
++  | "football"
    | "tools";
  
  export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
-@@ -83,6 +85,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
-   training: [
+@@ -86,6 +88,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
      { key: "exercises", href: "/training", icon: Dumbbell, enabled: true },
      { key: "templates", href: "/training/templates", icon: ClipboardList, enabled: true },
-+    { key: "sessions", href: "/training/sessions", icon: Activity, enabled: true },
+     { key: "sessions", href: "/training/sessions", icon: Activity, enabled: true },
++    { key: "football", href: "/training/football", icon: Goal, enabled: true },
    ],
  };
  
-diff --git a/apps/web/src/features/shell/topbar.tsx b/apps/web/src/features/shell/topbar.tsx
-index 9349439..a95ee10 100644
---- a/apps/web/src/features/shell/topbar.tsx
-+++ b/apps/web/src/features/shell/topbar.tsx
-@@ -35,7 +35,10 @@ export function Topbar({
-   const [notificationOpen, setNotificationOpen] = useState(false);
-   const due = useDueTasks(useAddedToolIds().has("tasks"));
-   const pathname = usePathname();
--  const currentNavItem = navFor(activeTool).find((item) => item.href === pathname);
-+  // Longest match, so a detail page (/training/sessions/abc) still gets its section's title.
-+  const currentNavItem = navFor(activeTool)
-+    .filter((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
-+    .sort((a, b) => b.href.length - a.href.length)[0];
-   const title = currentNavItem ? t(currentNavItem.key) : t("dashboard");
-   const locale = useLocale();
-   const rtl = isRtl(locale);
-diff --git a/apps/web/src/features/training/session-logger.tsx b/apps/web/src/features/training/session-logger.tsx
+diff --git a/apps/web/src/features/training/football-dialog.tsx b/apps/web/src/features/training/football-dialog.tsx
 new file mode 100644
-index 0000000..75e3cd4
+index 0000000..3745e05
 --- /dev/null
-+++ b/apps/web/src/features/training/session-logger.tsx
-@@ -0,0 +1,500 @@
++++ b/apps/web/src/features/training/football-dialog.tsx
+@@ -0,0 +1,211 @@
 +"use client";
 +
-+import type { Exercise, ExerciseKind, Session, SessionExercise, SessionSet } from "@lifeos/shared";
-+import { Check, ChevronLeft, Plus, Trash2, X } from "lucide-react";
-+import { useFormatter, useTranslations } from "next-intl";
-+import { useEffect, useState } from "react";
++import {
++  FOOTBALL_KINDS,
++  MAX_FOOTBALL_ENTRIES_PER_USER,
++  localDay,
++  type FootballEntry,
++  type FootballKind,
++} from "@lifeos/shared";
++import { useTranslations } from "next-intl";
++import { useState } from "react";
 +import { toast } from "sonner";
 +import { Button } from "@/components/ui/button";
 +import {
@@ -1226,898 +765,619 @@ index 0000000..75e3cd4
 +  DialogTitle,
 +} from "@/components/ui/dialog";
 +import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
 +import { OptionSelect } from "@/components/ui/select";
 +import { Textarea } from "@/components/ui/textarea";
-+import { Link, useRouter } from "@/i18n/navigation";
++import { ApiRequestError } from "@/lib/api";
 +import { cn } from "@/lib/utils";
-+import { useExercises } from "./use-exercises";
-+import {
-+  useAddSessionExercise,
-+  useAddSet,
-+  useDeleteSession,
-+  useRemoveSessionExercise,
-+  useRemoveSet,
-+  useSession,
-+  useUpdateSession,
-+  useUpdateSet,
-+} from "./use-sessions";
++import { useCreateFootball, useUpdateFootball } from "./use-football";
 +
-+const clock = (ms: number) => {
-+  const total = Math.max(0, Math.floor(ms / 1000));
-+  const h = Math.floor(total / 3600);
-+  const m = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
-+  const s = String(total % 60).padStart(2, "0");
-+  return h > 0 ? `${h}:${m}:${s}` : `${m}:${s}`;
-+};
-+
-+/** Counts up while the workout is in progress, stops at the end time once finished. */
-+function Elapsed({ session }: { session: Session }) {
-+  const [now, setNow] = useState(() => Date.now());
-+  useEffect(() => {
-+    if (session.endedAt) return;
-+    const timer = setInterval(() => setNow(Date.now()), 1000);
-+    return () => clearInterval(timer);
-+  }, [session.endedAt]);
-+  const end = session.endedAt ? new Date(session.endedAt).getTime() : now;
-+  return <bdi className="tabular-nums">{clock(end - new Date(session.startedAt).getTime())}</bdi>;
++export function FootballDialog({
++  open,
++  entry,
++  onOpenChange,
++}: {
++  open: boolean;
++  /** Present when editing, absent when adding. */
++  entry?: FootballEntry;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Training.football");
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      <DialogContent data-tool="training" className="max-h-[90vh] overflow-y-auto sm:max-w-md">
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">
++            {entry ? t("editTitle") : t("createTitle")}
++          </DialogTitle>
++          <DialogDescription>{t("dialogDescription")}</DialogDescription>
++        </DialogHeader>
++        {open && <FootballForm entry={entry} onDone={() => onOpenChange(false)} />}
++      </DialogContent>
++    </Dialog>
++  );
 +}
 +
-+const num = (s: string) => (s.trim() === "" ? null : Number(s.replace(",", ".")));
-+const show = (n: number | null) => (n === null ? "" : String(n));
++const INTENSITIES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
++const level = (n: number) => (n <= 3 ? "easy" : n <= 6 ? "moderate" : n <= 8 ? "hard" : "max");
 +
-+type Values = {
-+  reps: number | null;
-+  weightKg: number | null;
-+  durationSeconds: number | null;
-+  distanceMeters: number | null;
-+};
++function FootballForm({ entry, onDone }: { entry?: FootballEntry; onDone: () => void }) {
++  const t = useTranslations("Training.football");
++  const create = useCreateFootball();
++  const update = useUpdateFootball();
++  const pending = create.isPending || update.isPending;
++  const today = localDay(new Date());
 +
-+function SetRow({
-+  set,
-+  index,
-+  kind,
-+  onSave,
-+  onDelete,
-+}: {
-+  set: SessionSet;
-+  index: number;
-+  kind: ExerciseKind;
-+  onSave: (input: Partial<Values> & { done?: boolean }) => void;
-+  onDelete: () => void;
-+}) {
-+  const t = useTranslations("Training.sessions");
-+  const [reps, setReps] = useState(show(set.reps));
-+  const [weight, setWeight] = useState(show(set.weightKg));
-+  // Seconds for a timed exercise; kilometres and minutes for distance and time.
-+  const [seconds, setSeconds] = useState(show(set.durationSeconds));
-+  const [km, setKm] = useState(
-+    set.distanceMeters === null ? "" : String(set.distanceMeters / 1000),
-+  );
-+  const [minutes, setMinutes] = useState(
-+    set.durationSeconds === null ? "" : String(Math.round((set.durationSeconds / 60) * 10) / 10),
-+  );
++  const [date, setDate] = useState(entry?.date ?? today);
++  const [kind, setKind] = useState<FootballKind>(entry?.kind ?? "team_training");
++  const [minutes, setMinutes] = useState(entry ? String(entry.durationMinutes) : "90");
++  const [intensity, setIntensity] = useState<number>(entry?.intensity ?? 6);
++  const [km, setKm] = useState(entry?.distanceKm == null ? "" : String(entry.distanceKm));
++  const [notes, setNotes] = useState(entry?.notes ?? "");
++  const [invalid, setInvalid] = useState(false);
 +
-+  function current(): Values | null {
-+    const r = num(reps);
-+    const w = num(weight);
-+    const sec = num(seconds);
-+    const k = num(km);
-+    const min = num(minutes);
-+    if ([r, w, sec, k, min].some((n) => n !== null && (Number.isNaN(n) || n < 0))) return null;
-+    if (r !== null && !Number.isInteger(r)) return null;
-+    return {
-+      reps: kind === "weight_reps" || kind === "reps" ? r : null,
-+      weightKg: kind === "weight_reps" ? w : null,
-+      durationSeconds:
-+        kind === "time"
-+          ? sec === null
-+            ? null
-+            : Math.round(sec)
-+          : kind === "distance_time"
-+            ? min === null
-+              ? null
-+              : Math.round(min * 60)
-+            : null,
-+      distanceMeters: kind === "distance_time" ? (k === null ? null : Math.round(k * 1000)) : null,
-+    };
-+  }
-+
-+  function save(extra: { done?: boolean } = {}) {
-+    const values = current();
-+    if (!values) {
-+      toast.error(t("errorNumbers"));
++  function submit(event: React.FormEvent) {
++    event.preventDefault();
++    const durationMinutes = Number(minutes);
++    const distanceKm = km.trim() === "" ? null : Number(km.replace(",", "."));
++    if (
++      !date ||
++      !Number.isInteger(durationMinutes) ||
++      durationMinutes < 1 ||
++      durationMinutes > 600 ||
++      (distanceKm !== null && (Number.isNaN(distanceKm) || distanceKm < 0 || distanceKm > 100))
++    ) {
++      setInvalid(true);
 +      return;
 +    }
-+    const same =
-+      values.reps === set.reps &&
-+      values.weightKg === set.weightKg &&
-+      values.durationSeconds === set.durationSeconds &&
-+      values.distanceMeters === set.distanceMeters;
-+    if (same && extra.done === undefined) return;
-+    onSave({ ...values, ...extra });
++    setInvalid(false);
++    const callbacks = {
++      onSuccess: () => {
++        toast.success(t(entry ? "toastSaved" : "toastCreated"));
++        onDone();
++      },
++      onError: (error: Error) =>
++        toast.error(
++          error instanceof ApiRequestError && error.status === 409
++            ? t("errorLimit", { max: MAX_FOOTBALL_ENTRIES_PER_USER })
++            : t("errorSave"),
++        ),
++    };
++    const base = { date, kind, durationMinutes, intensity, distanceKm };
++    if (entry)
++      update.mutate({ id: entry.id, input: { ...base, notes: notes.trim() || null } }, callbacks);
++    else create.mutate({ ...base, notes: notes.trim() || undefined }, callbacks);
 +  }
 +
-+  const input = (label: string, value: string, setValue: (v: string) => void) => (
-+    <Input
-+      aria-label={t("fieldAria", { field: label, n: index + 1 })}
-+      inputMode="decimal"
-+      dir="ltr"
-+      className="h-10 min-w-0 px-2 text-center"
-+      placeholder={label}
-+      value={value}
-+      onChange={(e) => setValue(e.target.value)}
-+      onBlur={() => save()}
-+    />
-+  );
-+
 +  return (
-+    <li
-+      className={cn(
-+        "grid grid-cols-[2rem_1fr_auto_auto] items-center gap-2 rounded-xl p-1",
-+        set.done && "bg-primary/10",
-+      )}
-+    >
-+      <span className="text-center text-sm font-extrabold text-muted-foreground">{index + 1}</span>
-+      <div className="grid grid-cols-2 gap-2">
-+        {kind === "weight_reps" && (
-+          <>
-+            {input(t("kg"), weight, setWeight)}
-+            {input(t("reps"), reps, setReps)}
-+          </>
-+        )}
-+        {kind === "reps" && input(t("reps"), reps, setReps)}
-+        {kind === "time" && input(t("sec"), seconds, setSeconds)}
-+        {kind === "distance_time" && (
-+          <>
-+            {input(t("km"), km, setKm)}
-+            {input(t("min"), minutes, setMinutes)}
-+          </>
-+        )}
-+      </div>
-+      <button
-+        type="button"
-+        role="checkbox"
-+        aria-checked={set.done}
-+        aria-label={t("doneAria", { n: index + 1 })}
-+        onClick={() => save({ done: !set.done })}
-+        className={cn(
-+          "grid size-10 place-items-center rounded-full border-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-+          set.done
-+            ? "border-primary bg-primary text-primary-foreground"
-+            : "border-border text-transparent hover:border-primary",
-+        )}
-+      >
-+        <Check aria-hidden className="size-5" />
-+      </button>
-+      <button
-+        type="button"
-+        onClick={onDelete}
-+        aria-label={t("removeSetAria", { n: index + 1 })}
-+        className="grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary"
-+      >
-+        <X aria-hidden className="size-4" />
-+      </button>
-+    </li>
-+  );
-+}
-+
-+function ExerciseCard({
-+  entry,
-+  exercise,
-+  sessionId,
-+}: {
-+  entry: SessionExercise;
-+  exercise?: Exercise;
-+  sessionId: string;
-+}) {
-+  const t = useTranslations("Training.sessions");
-+  const tt = useTranslations("Training");
-+  const kind = exercise?.kind ?? "weight_reps";
-+  const updateSet = useUpdateSet(sessionId);
-+  const addSet = useAddSet(sessionId);
-+  const removeSet = useRemoveSet(sessionId);
-+  const removeExercise = useRemoveSessionExercise(sessionId);
-+  const fail = () => toast.error(t("errorSave"));
-+  const last = entry.sets[entry.sets.length - 1];
-+
-+  return (
-+    <section className="grid gap-2 rounded-2xl border-2 border-border bg-card p-4">
-+      <div className="flex items-center gap-2">
-+        <div className="min-w-0 flex-1">
-+          <h2 dir="auto" className="break-words text-lg font-extrabold">
-+            {exercise?.name ?? t("missingExercise")}
-+          </h2>
-+          <p className="text-sm text-muted-foreground">{tt(`kind.${kind}`)}</p>
-+        </div>
-+        <button
-+          type="button"
-+          onClick={() => removeExercise.mutate(entry.id, { onError: fail })}
-+          aria-label={t("removeExerciseAria", { name: exercise?.name ?? "" })}
-+          className="grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive focus-visible:outline-2 focus-visible:outline-primary"
-+        >
-+          <Trash2 aria-hidden className="size-4" />
-+        </button>
-+      </div>
-+      {entry.sets.length > 0 && (
-+        <div
-+          aria-hidden
-+          className="grid grid-cols-[2rem_1fr_5.5rem] gap-2 px-1 text-center text-xs font-bold text-muted-foreground"
-+        >
-+          <span>#</span>
-+          <span className="grid grid-cols-2 gap-2">
-+            {kind === "weight_reps" && (
-+              <>
-+                <span>{t("kg")}</span>
-+                <span>{t("reps")}</span>
-+              </>
-+            )}
-+            {kind === "reps" && <span>{t("reps")}</span>}
-+            {kind === "time" && <span>{t("sec")}</span>}
-+            {kind === "distance_time" && (
-+              <>
-+                <span>{t("km")}</span>
-+                <span>{t("min")}</span>
-+              </>
-+            )}
-+          </span>
-+        </div>
-+      )}
-+      {entry.sets.length > 0 && (
-+        <ul className="grid gap-1">
-+          {entry.sets.map((set, index) => (
-+            <SetRow
-+              key={set.id}
-+              set={set}
-+              index={index}
-+              kind={kind}
-+              onSave={(input) => updateSet.mutate({ setId: set.id, input }, { onError: fail })}
-+              onDelete={() => removeSet.mutate(set.id, { onError: fail })}
-+            />
-+          ))}
-+        </ul>
-+      )}
-+      <Button
-+        type="button"
-+        variant="outline"
-+        className="justify-self-start"
-+        disabled={addSet.isPending}
-+        onClick={() =>
-+          addSet.mutate(
-+            {
-+              exerciseId: entry.id,
-+              // A new set starts like the one before it.
-+              input: last
-+                ? {
-+                    reps: last.reps,
-+                    weightKg: last.weightKg,
-+                    durationSeconds: last.durationSeconds,
-+                    distanceMeters: last.distanceMeters,
-+                  }
-+                : {},
-+            },
-+            { onError: fail },
-+          )
-+        }
-+      >
-+        <Plus aria-hidden />
-+        {t("addSet")}
-+      </Button>
-+    </section>
-+  );
-+}
-+
-+export function SessionLogger({ id }: { id: string }) {
-+  const t = useTranslations("Training.sessions");
-+  const tc = useTranslations("Common");
-+  const tx = useTranslations("Training.exercises");
-+  const format = useFormatter();
-+  const router = useRouter();
-+  const session = useSession(id);
-+  const exercises = useExercises();
-+  const update = useUpdateSession(id);
-+  const addExercise = useAddSessionExercise(id);
-+  const remove = useDeleteSession();
-+  const [name, setName] = useState<string | null>(null);
-+  const [notes, setNotes] = useState<string | null>(null);
-+  const [pick, setPick] = useState("");
-+  const [confirmDelete, setConfirmDelete] = useState(false);
-+
-+  const data = session.data;
-+  const all = exercises.data?.exercises ?? [];
-+  const byId = new Map(all.map((e) => [e.id, e] as const));
-+  const choices = all.filter((e) => e.archivedAt === null);
-+  const fail = () => toast.error(t("errorSave"));
-+
-+  if (session.isPending) return <p className="text-muted-foreground">{tc("loading")}</p>;
-+  if (session.isError || !data) {
-+    return (
-+      <div className="flex flex-wrap items-center gap-3">
-+        <p role="alert" className="text-destructive">
-+          {t("errorLoad")}
-+        </p>
-+        <Button variant="outline" size="sm" onClick={() => session.refetch()}>
-+          {tc("retry")}
-+        </Button>
-+      </div>
-+    );
-+  }
-+
-+  const doneSets = data.exercises.flatMap((e) => e.sets).filter((s) => s.done);
-+  const volume = doneSets.reduce((sum, s) => sum + (s.weightKg ?? 0) * (s.reps ?? 0), 0);
-+  const finished = data.endedAt !== null;
-+  const chosen = pick || choices[0]?.id || "";
-+
-+  return (
-+    <div className="mx-auto grid max-w-3xl gap-6">
-+      <div className="flex flex-wrap items-center justify-between gap-3">
-+        <Button asChild variant="outline" size="sm">
-+          <Link href="/training/sessions">
-+            <ChevronLeft aria-hidden className="rtl:rotate-180" />
-+            {t("back")}
-+          </Link>
-+        </Button>
-+        <div className="flex gap-2">
-+          <Button variant="outline" size="sm" onClick={() => setConfirmDelete(true)}>
-+            <Trash2 aria-hidden />
-+            {t("delete")}
-+          </Button>
-+          {finished ? (
-+            <Button
-+              variant="outline"
-+              size="sm"
-+              onClick={() => update.mutate({ finished: false }, { onError: fail })}
-+            >
-+              {t("reopen")}
-+            </Button>
-+          ) : (
-+            <Button
-+              onClick={() =>
-+                update.mutate(
-+                  { finished: true },
-+                  {
-+                    onSuccess: () => {
-+                      toast.success(t("toastFinished"));
-+                      router.push("/training/sessions");
-+                    },
-+                    onError: fail,
-+                  },
-+                )
-+              }
-+            >
-+              {t("finish")}
-+            </Button>
-+          )}
-+        </div>
-+      </div>
-+
-+      <section className="grid gap-3 rounded-2xl border-2 border-border bg-card p-4">
-+        <Input
-+          dir="auto"
-+          aria-label={t("nameAria")}
-+          className="text-lg font-extrabold"
-+          maxLength={80}
-+          value={name ?? data.name}
-+          onChange={(e) => setName(e.target.value)}
-+          onBlur={() => {
-+            const next = (name ?? data.name).trim();
-+            setName(null);
-+            if (next && next !== data.name) update.mutate({ name: next }, { onError: fail });
-+          }}
-+        />
-+        <p className="flex flex-wrap gap-x-6 gap-y-1 text-sm font-bold text-muted-foreground">
-+          <span>
-+            {format.dateTime(new Date(data.startedAt), { dateStyle: "medium", timeStyle: "short" })}
-+          </span>
-+          <span aria-label={t("elapsedAria")}>
-+            <Elapsed session={data} />
-+          </span>
-+          <span>{t("doneSets", { count: doneSets.length })}</span>
-+          <span>{t("volume", { kg: Math.round(volume) })}</span>
-+        </p>
-+      </section>
-+
-+      {data.exercises.length === 0 && <p className="text-muted-foreground">{t("noExercises")}</p>}
-+      {data.exercises.map((entry) => (
-+        <ExerciseCard
-+          key={entry.id}
-+          entry={entry}
-+          exercise={byId.get(entry.exerciseId)}
-+          sessionId={id}
-+        />
-+      ))}
-+
-+      <section className="flex flex-wrap items-end gap-2 rounded-2xl border-2 border-dashed border-border p-4">
-+        <div className="grid min-w-48 flex-1 gap-1">
-+          <label htmlFor="add-exercise" className="text-sm font-bold">
-+            {t("addExerciseLabel")}
-+          </label>
-+          <OptionSelect
-+            id="add-exercise"
-+            value={chosen}
-+            onValueChange={setPick}
-+            disabled={choices.length === 0}
-+            options={choices.map((e) => ({ value: e.id, label: e.name }))}
++    <form noValidate className="grid gap-4" onSubmit={submit}>
++      <div className="grid grid-cols-2 gap-3">
++        <div className="grid gap-2">
++          <Label htmlFor="fb-date">{t("date")}</Label>
++          <Input
++            id="fb-date"
++            type="date"
++            dir="ltr"
++            max={today}
++            value={date}
++            onChange={(e) => setDate(e.target.value)}
++            aria-invalid={invalid && !date}
 +          />
 +        </div>
-+        <Button
-+          disabled={!chosen || addExercise.isPending}
-+          onClick={() => addExercise.mutate({ exerciseId: chosen }, { onError: fail })}
-+        >
-+          <Plus aria-hidden />
-+          {t("addExercise")}
-+        </Button>
-+        {choices.length === 0 && (
-+          <p className="basis-full text-sm text-muted-foreground">
-+            {t("needExercises")}{" "}
-+            <Link href="/training" className="font-bold text-primary hover:underline">
-+              {tx("add")}
-+            </Link>
-+          </p>
-+        )}
-+      </section>
++        <div className="grid gap-2">
++          <Label htmlFor="fb-kind">{t("kind")}</Label>
++          <OptionSelect
++            id="fb-kind"
++            value={kind}
++            onValueChange={(v) => setKind(v as FootballKind)}
++            options={FOOTBALL_KINDS.map((k) => ({ value: k, label: t(`kinds.${k}`) }))}
++          />
++        </div>
++      </div>
++
++      <div className="grid grid-cols-2 gap-3">
++        <div className="grid gap-2">
++          <Label htmlFor="fb-minutes">{t("minutes")}</Label>
++          <Input
++            id="fb-minutes"
++            inputMode="numeric"
++            dir="ltr"
++            value={minutes}
++            onChange={(e) => setMinutes(e.target.value)}
++          />
++        </div>
++        <div className="grid gap-2">
++          <Label htmlFor="fb-km">{t("distance")}</Label>
++          <Input
++            id="fb-km"
++            inputMode="decimal"
++            dir="ltr"
++            placeholder={t("optional")}
++            value={km}
++            onChange={(e) => setKm(e.target.value)}
++          />
++        </div>
++      </div>
++      {invalid && (
++        <p role="alert" className="text-sm text-destructive">
++          {t("errorNumbers")}
++        </p>
++      )}
++
++      <fieldset className="grid gap-2">
++        <legend className="mb-1 text-sm font-bold">{t("intensity")}</legend>
++        <div role="radiogroup" className="grid grid-cols-10 gap-1">
++          {INTENSITIES.map((n) => (
++            <button
++              key={n}
++              type="button"
++              role="radio"
++              aria-checked={intensity === n}
++              aria-label={`${n}`}
++              onClick={() => setIntensity(n)}
++              className={cn(
++                "h-10 rounded-lg border-2 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                intensity === n
++                  ? "border-primary bg-primary text-primary-foreground"
++                  : "border-border text-muted-foreground hover:bg-muted",
++              )}
++            >
++              {n}
++            </button>
++          ))}
++        </div>
++        <p className="text-sm text-muted-foreground" aria-live="polite">
++          {intensity} · {t(`levels.${level(intensity)}`)}
++        </p>
++      </fieldset>
 +
 +      <div className="grid gap-2">
-+        <label htmlFor="session-notes" className="text-sm font-bold">
-+          {t("notes")}
-+        </label>
++        <Label htmlFor="fb-notes">{t("notes")}</Label>
 +        <Textarea
-+          id="session-notes"
++          id="fb-notes"
 +          dir="auto"
-+          maxLength={1000}
++          maxLength={500}
 +          placeholder={t("notesPlaceholder")}
-+          value={notes ?? data.notes ?? ""}
++          value={notes}
 +          onChange={(e) => setNotes(e.target.value)}
-+          onBlur={() => {
-+            const next = (notes ?? data.notes ?? "").trim();
-+            setNotes(null);
-+            if (next !== (data.notes ?? ""))
-+              update.mutate({ notes: next || null }, { onError: fail });
-+          }}
 +        />
 +      </div>
 +
-+      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {t("cancel")}
++        </Button>
++        <Button type="submit" disabled={pending}>
++          {pending ? t("saving") : t("save")}
++        </Button>
++      </DialogFooter>
++    </form>
++  );
++}
+diff --git a/apps/web/src/features/training/football-view.tsx b/apps/web/src/features/training/football-view.tsx
+new file mode 100644
+index 0000000..f67fd6d
+--- /dev/null
++++ b/apps/web/src/features/training/football-view.tsx
+@@ -0,0 +1,247 @@
++"use client";
++
++import { FOOTBALL_LIST_LIMIT, footballWeeks, localDay, type FootballEntry } from "@lifeos/shared";
++import { Goal, Pencil, Plus, Trash2 } from "lucide-react";
++import { useFormatter, useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { FootballDialog } from "./football-dialog";
++import { useDeleteFootball, useFootball } from "./use-football";
++
++const WEEKS = 8;
++const iconButton =
++  "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary";
++
++function Stat({ label, value }: { label: string; value: string }) {
++  return (
++    <div className="rounded-2xl border-2 border-border bg-card p-3 text-center">
++      <p className="text-2xl font-extrabold tabular-nums">{value}</p>
++      <p className="text-xs font-bold text-muted-foreground">{label}</p>
++    </div>
++  );
++}
++
++function DeleteDialog({
++  entry,
++  onOpenChange,
++}: {
++  entry: FootballEntry | null;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Training.football");
++  const format = useFormatter();
++  const remove = useDeleteFootball();
++  return (
++    <Dialog open={!!entry} onOpenChange={onOpenChange}>
++      {entry && (
 +        <DialogContent data-tool="training" className="sm:max-w-md">
 +          <DialogHeader>
-+            <DialogTitle className="text-xl font-extrabold" dir="auto">
-+              {t("deleteTitle", { name: data.name })}
++            <DialogTitle className="text-xl font-extrabold">
++              {t("deleteTitle", {
++                date: format.dateTime(new Date(`${entry.date}T00:00:00`), { dateStyle: "medium" }),
++              })}
 +            </DialogTitle>
 +            <DialogDescription>{t("deleteDescription")}</DialogDescription>
 +          </DialogHeader>
 +          <DialogFooter>
-+            <Button variant="outline" onClick={() => setConfirmDelete(false)}>
-+              {tx("cancel")}
++            <Button variant="outline" onClick={() => onOpenChange(false)}>
++              {t("cancel")}
 +            </Button>
 +            <Button
 +              variant="destructive"
 +              disabled={remove.isPending}
 +              onClick={() =>
-+                remove.mutate(id, {
++                remove.mutate(entry.id, {
 +                  onSuccess: () => {
 +                    toast.success(t("toastDeleted"));
-+                    router.push("/training/sessions");
++                    onOpenChange(false);
 +                  },
 +                  onError: () => toast.error(t("errorDelete")),
 +                })
 +              }
 +            >
-+              {t("deleteConfirm")}
++              {t("delete")}
 +            </Button>
 +          </DialogFooter>
 +        </DialogContent>
-+      </Dialog>
-+    </div>
++      )}
++    </Dialog>
 +  );
 +}
-diff --git a/apps/web/src/features/training/sessions-view.tsx b/apps/web/src/features/training/sessions-view.tsx
-new file mode 100644
-index 0000000..43d5dd0
---- /dev/null
-+++ b/apps/web/src/features/training/sessions-view.tsx
-@@ -0,0 +1,167 @@
-+"use client";
 +
-+import { SESSIONS_LIST_LIMIT, type SessionSummary } from "@lifeos/shared";
-+import { Activity, ChevronRight, Play } from "lucide-react";
-+import { useFormatter, useTranslations } from "next-intl";
-+import { useState } from "react";
-+import { toast } from "sonner";
-+import { Button } from "@/components/ui/button";
-+import { OptionSelect } from "@/components/ui/select";
-+import { Link, useRouter } from "@/i18n/navigation";
-+import { ApiRequestError } from "@/lib/api";
-+import { useTemplates } from "./use-templates";
-+import { useActiveSession, useSessions, useStartSession } from "./use-sessions";
-+
-+const EMPTY = "__empty__";
-+
-+function duration(start: string, end: string | null) {
-+  if (!end) return null;
-+  const minutes = Math.max(
-+    1,
-+    Math.round((new Date(end).getTime() - new Date(start).getTime()) / 60000),
-+  );
-+  return minutes;
-+}
-+
-+export function SessionsView() {
-+  const t = useTranslations("Training.sessions");
++export function FootballView() {
++  const t = useTranslations("Training.football");
 +  const tc = useTranslations("Common");
 +  const format = useFormatter();
-+  const router = useRouter();
-+  const sessions = useSessions();
-+  const active = useActiveSession();
-+  const templates = useTemplates();
-+  const start = useStartSession();
-+  const [choice, setChoice] = useState(EMPTY);
++  const { data, isPending, isError, refetch } = useFootball();
++  // null = closed, {} = add, { entry } = edit
++  const [dialog, setDialog] = useState<{ entry?: FootballEntry } | null>(null);
++  const [deleting, setDeleting] = useState<FootballEntry | null>(null);
 +
-+  const list = sessions.data?.sessions ?? [];
-+  const inProgress = active.data?.session ?? null;
-+  const options = [
-+    { value: EMPTY, label: t("emptyWorkout") },
-+    ...(templates.data?.templates ?? []).map((tpl) => ({ value: tpl.id, label: tpl.name })),
-+  ];
-+  const selected = options.some((o) => o.value === choice) ? choice : EMPTY;
-+
-+  function begin() {
-+    start.mutate(selected === EMPTY ? { name: t("defaultName") } : { templateId: selected }, {
-+      onSuccess: (session) => router.push(`/training/sessions/${session.id}`),
-+      onError: (error) =>
-+        toast.error(
-+          error instanceof ApiRequestError && error.status === 409
-+            ? t("errorActive")
-+            : t("errorStart"),
-+        ),
-+    });
-+  }
-+
-+  const row = (s: SessionSummary) => {
-+    const minutes = duration(s.startedAt, s.endedAt);
-+    return (
-+      <li key={s.id}>
-+        <Link
-+          href={`/training/sessions/${s.id}`}
-+          className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-4 transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary"
-+        >
-+          <div className="min-w-0 flex-1">
-+            <p dir="auto" className="break-words font-extrabold">
-+              {s.name}
-+            </p>
-+            <p className="text-sm text-muted-foreground">
-+              {format.dateTime(new Date(s.startedAt), { dateStyle: "medium", timeStyle: "short" })}
-+            </p>
-+            <p className="text-sm text-muted-foreground">
-+              {t("exerciseCount", { count: s.exerciseCount })} ·{" "}
-+              {t("doneSets", { count: s.doneSets })}
-+              {s.volumeKg > 0 && <> · {t("volume", { kg: Math.round(s.volumeKg) })}</>}
-+              {minutes !== null && <> · {t("minutes", { count: minutes })}</>}
-+            </p>
-+          </div>
-+          {s.endedAt === null && (
-+            <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-extrabold text-primary">
-+              {t("inProgress")}
-+            </span>
-+          )}
-+          <ChevronRight aria-hidden className="size-5 text-muted-foreground rtl:rotate-180" />
-+        </Link>
-+      </li>
-+    );
-+  };
++  const entries = data?.entries ?? [];
++  const today = localDay(new Date());
++  const weeks = footballWeeks(entries, today, WEEKS);
++  const thisWeek = weeks[weeks.length - 1]!;
++  const maxLoad = Math.max(1, ...weeks.map((w) => w.load));
++  const dayLabel = (d: string) =>
++    format.dateTime(new Date(`${d}T00:00:00`), { day: "numeric", month: "short" });
 +
 +  return (
 +    <div className="mx-auto grid max-w-3xl gap-6">
-+      <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++        <Button onClick={() => setDialog({})}>
++          <Plus aria-hidden />
++          {t("add")}
++        </Button>
++      </div>
 +
-+      {inProgress ? (
-+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-primary bg-primary/10 p-4">
-+          <div className="min-w-0">
-+            <p className="text-sm font-extrabold text-primary">{t("inProgress")}</p>
-+            <p dir="auto" className="break-words text-lg font-extrabold">
-+              {inProgress.name}
-+            </p>
-+          </div>
-+          <Button asChild>
-+            <Link href={`/training/sessions/${inProgress.id}`}>
-+              <Play aria-hidden />
-+              {t("resume")}
-+            </Link>
-+          </Button>
-+        </section>
-+      ) : (
-+        <section className="grid gap-3 rounded-2xl border-2 border-border bg-card p-4">
-+          <h2 className="text-lg font-extrabold">{t("startTitle")}</h2>
-+          <div className="flex flex-wrap items-end gap-2">
-+            <div className="grid min-w-48 flex-1 gap-1">
-+              <label htmlFor="start-choice" className="text-sm font-bold">
-+                {t("startFrom")}
-+              </label>
-+              <OptionSelect
-+                id="start-choice"
-+                value={selected}
-+                onValueChange={setChoice}
-+                options={options}
-+              />
-+            </div>
-+            <Button disabled={start.isPending || active.isPending} onClick={begin}>
-+              <Play aria-hidden />
-+              {t("start")}
-+            </Button>
-+          </div>
-+        </section>
-+      )}
-+
-+      {sessions.isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
-+      {sessions.isError && (
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++      {isError && (
 +        <div className="flex flex-wrap items-center gap-3">
 +          <p role="alert" className="text-destructive">
 +            {t("errorLoad")}
 +          </p>
-+          <Button variant="outline" size="sm" onClick={() => sessions.refetch()}>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
 +            {tc("retry")}
 +          </Button>
 +        </div>
 +      )}
 +
-+      {sessions.data && list.length === 0 && (
++      {data && entries.length === 0 && (
 +        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
 +          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
-+            <Activity aria-hidden className="size-6" />
++            <Goal aria-hidden className="size-6" />
 +          </span>
 +          <h2 className="text-xl">{t("emptyTitle")}</h2>
 +          <p className="text-muted-foreground">{t("emptyDescription")}</p>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
 +        </section>
 +      )}
 +
-+      {list.length > 0 && (
-+        <section className="grid gap-3">
-+          <h2 className="text-lg font-extrabold">{t("history")}</h2>
-+          <ul className="grid gap-2">{list.map(row)}</ul>
-+          {sessions.data?.truncated && (
-+            <p className="text-sm text-muted-foreground">
-+              {t("truncated", { max: SESSIONS_LIST_LIMIT })}
-+            </p>
-+          )}
-+        </section>
++      {entries.length > 0 && (
++        <>
++          <section aria-labelledby="fb-week" className="grid gap-3">
++            <h2 id="fb-week" className="text-lg font-extrabold">
++              {t("thisWeek")}
++            </h2>
++            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
++              <Stat label={t("statSessions")} value={String(thisWeek.sessions)} />
++              <Stat label={t("statMinutes")} value={String(thisWeek.minutes)} />
++              <Stat label={t("statLoad")} value={String(thisWeek.load)} />
++              <Stat label={t("statDistance")} value={`${thisWeek.distanceKm} km`} />
++            </div>
++          </section>
++
++          <section aria-labelledby="fb-trend" className="grid gap-3">
++            <h2 id="fb-trend" className="text-lg font-extrabold">
++              {t("trend", { weeks: WEEKS })}
++            </h2>
++            <p className="text-sm text-muted-foreground">{t("trendHint")}</p>
++            <ol className="flex h-40 items-end gap-2 rounded-2xl border-2 border-border bg-card p-3">
++              {weeks.map((w) => (
++                <li
++                  key={w.weekStart}
++                  className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1"
++                  title={t("weekTitle", {
++                    date: dayLabel(w.weekStart),
++                    load: w.load,
++                    minutes: w.minutes,
++                  })}
++                >
++                  <span className="sr-only">
++                    {t("weekTitle", {
++                      date: dayLabel(w.weekStart),
++                      load: w.load,
++                      minutes: w.minutes,
++                    })}
++                  </span>
++                  <div
++                    aria-hidden
++                    className="w-full max-w-10 rounded-t-lg bg-primary"
++                    style={{ height: `${Math.max(w.load > 0 ? 4 : 0, (w.load / maxLoad) * 100)}%` }}
++                  />
++                  <span aria-hidden className="text-[10px] font-bold text-muted-foreground">
++                    {dayLabel(w.weekStart)}
++                  </span>
++                </li>
++              ))}
++            </ol>
++          </section>
++
++          <section aria-labelledby="fb-list" className="grid gap-3">
++            <h2 id="fb-list" className="text-lg font-extrabold">
++              {t("history")}
++            </h2>
++            <ul className="grid gap-2">
++              {entries.map((e) => (
++                <li
++                  key={e.id}
++                  className="flex items-center gap-3 rounded-2xl border-2 border-border bg-card p-3"
++                >
++                  <div className="min-w-0 flex-1">
++                    <p className="font-bold">
++                      {t(`kinds.${e.kind}`)} ·{" "}
++                      {format.dateTime(new Date(`${e.date}T00:00:00`), { dateStyle: "medium" })}
++                    </p>
++                    <p className="text-sm text-muted-foreground">
++                      {t("minutesValue", { count: e.durationMinutes })} ·{" "}
++                      {t("intensityValue", { n: e.intensity })}
++                      {e.distanceKm !== null && <> · {e.distanceKm} km</>} ·{" "}
++                      {t("loadValue", { load: e.load })}
++                    </p>
++                    {e.notes && (
++                      <p dir="auto" className="mt-0.5 truncate text-sm text-muted-foreground">
++                        {e.notes}
++                      </p>
++                    )}
++                  </div>
++                  <button
++                    type="button"
++                    className={iconButton}
++                    onClick={() => setDialog({ entry: e })}
++                    aria-label={t("editAria", { date: dayLabel(e.date) })}
++                  >
++                    <Pencil aria-hidden className="size-4" />
++                  </button>
++                  <button
++                    type="button"
++                    className={iconButton}
++                    onClick={() => setDeleting(e)}
++                    aria-label={t("deleteAria", { date: dayLabel(e.date) })}
++                  >
++                    <Trash2 aria-hidden className="size-4" />
++                  </button>
++                </li>
++              ))}
++            </ul>
++            {data?.truncated && (
++              <p className="text-sm text-muted-foreground">
++                {t("truncated", { max: FOOTBALL_LIST_LIMIT })}
++              </p>
++            )}
++          </section>
++        </>
 +      )}
++
++      <FootballDialog
++        open={dialog !== null}
++        entry={dialog?.entry}
++        onOpenChange={(open) => !open && setDialog(null)}
++      />
++      <DeleteDialog entry={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
 +    </div>
 +  );
 +}
-diff --git a/apps/web/src/features/training/use-sessions.ts b/apps/web/src/features/training/use-sessions.ts
+diff --git a/apps/web/src/features/training/use-football.ts b/apps/web/src/features/training/use-football.ts
 new file mode 100644
-index 0000000..fbf4a4a
+index 0000000..5d61526
 --- /dev/null
-+++ b/apps/web/src/features/training/use-sessions.ts
-@@ -0,0 +1,118 @@
++++ b/apps/web/src/features/training/use-football.ts
+@@ -0,0 +1,54 @@
 +"use client";
 +
 +import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 +import type {
-+  AddSessionExerciseInput,
-+  CreateSetInput,
-+  Session,
-+  SessionsResponse,
-+  StartSessionInput,
-+  UpdateSessionInput,
-+  UpdateSetInput,
++  CreateFootballInput,
++  FootballEntry,
++  FootballResponse,
++  UpdateFootballInput,
 +} from "@lifeos/shared";
 +import { api } from "@/lib/api";
 +import { trainingKey } from "./use-exercises";
 +
-+export const sessionsKey = [...trainingKey, "sessions"] as const;
-+const sessionKey = (id: string) => [...sessionsKey, "one", id] as const;
-+const activeKey = [...sessionsKey, "active"] as const;
++export const footballKey = [...trainingKey, "football"] as const;
 +
-+export function useSessions() {
++export function useFootball() {
 +  return useQuery({
-+    queryKey: [...sessionsKey, "list"] as const,
-+    queryFn: () => api<SessionsResponse>("/training/sessions"),
++    queryKey: footballKey,
++    queryFn: () => api<FootballResponse>("/training/football"),
 +  });
 +}
 +
-+/** The workout in progress, if any. */
-+export function useActiveSession() {
-+  return useQuery({
-+    queryKey: activeKey,
-+    queryFn: () => api<{ session: Session | null }>("/training/sessions/active"),
-+  });
-+}
-+
-+export function useSession(id: string) {
-+  return useQuery({
-+    queryKey: sessionKey(id),
-+    queryFn: () => api<Session>(`/training/sessions/${id}`),
-+  });
-+}
-+
-+/** Every edit answers with the whole workout, so the screen can show it at once. */
-+function useSessionMutation<V>(id: string, run: (v: V) => Promise<Session>) {
++function useRefresh() {
 +  const qc = useQueryClient();
++  return () => qc.invalidateQueries({ queryKey: footballKey });
++}
++
++export function useCreateFootball() {
++  const onSuccess = useRefresh();
 +  return useMutation({
-+    mutationFn: run,
-+    onSuccess: (session) => {
-+      qc.setQueryData(sessionKey(id), session);
-+      // The history and the "in progress" banner read the same data.
-+      qc.invalidateQueries({ queryKey: [...sessionsKey, "list"] });
-+      qc.invalidateQueries({ queryKey: activeKey });
-+    },
++    mutationFn: (input: CreateFootballInput) =>
++      api<FootballEntry>("/training/football", { method: "POST", body: JSON.stringify(input) }),
++    onSuccess,
 +  });
 +}
 +
-+export function useStartSession() {
-+  const qc = useQueryClient();
++export function useUpdateFootball() {
++  const onSuccess = useRefresh();
 +  return useMutation({
-+    mutationFn: (input: StartSessionInput) =>
-+      api<Session>("/training/sessions", { method: "POST", body: JSON.stringify(input) }),
-+    onSuccess: () => qc.invalidateQueries({ queryKey: sessionsKey }),
-+  });
-+}
-+
-+export function useUpdateSession(id: string) {
-+  return useSessionMutation(id, (input: UpdateSessionInput) =>
-+    api<Session>(`/training/sessions/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
-+  );
-+}
-+
-+export function useDeleteSession() {
-+  const qc = useQueryClient();
-+  return useMutation({
-+    mutationFn: (id: string) => api<void>(`/training/sessions/${id}`, { method: "DELETE" }),
-+    onSuccess: () => qc.invalidateQueries({ queryKey: sessionsKey }),
-+  });
-+}
-+
-+export function useAddSessionExercise(id: string) {
-+  return useSessionMutation(id, (input: AddSessionExerciseInput) =>
-+    api<Session>(`/training/sessions/${id}/exercises`, {
-+      method: "POST",
-+      body: JSON.stringify(input),
-+    }),
-+  );
-+}
-+
-+export function useRemoveSessionExercise(id: string) {
-+  return useSessionMutation(id, (exerciseId: string) =>
-+    api<Session>(`/training/sessions/${id}/exercises/${exerciseId}`, { method: "DELETE" }),
-+  );
-+}
-+
-+export function useAddSet(id: string) {
-+  return useSessionMutation(
-+    id,
-+    ({ exerciseId, input }: { exerciseId: string; input: CreateSetInput }) =>
-+      api<Session>(`/training/sessions/${id}/exercises/${exerciseId}/sets`, {
-+        method: "POST",
++    mutationFn: ({ id, input }: { id: string; input: UpdateFootballInput }) =>
++      api<FootballEntry>(`/training/football/${id}`, {
++        method: "PATCH",
 +        body: JSON.stringify(input),
 +      }),
-+  );
++    onSuccess,
++  });
 +}
 +
-+export function useUpdateSet(id: string) {
-+  return useSessionMutation(id, ({ setId, input }: { setId: string; input: UpdateSetInput }) =>
-+    api<Session>(`/training/sessions/${id}/sets/${setId}`, {
-+      method: "PATCH",
-+      body: JSON.stringify(input),
-+    }),
-+  );
++export function useDeleteFootball() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (id: string) => api<void>(`/training/football/${id}`, { method: "DELETE" }),
++    onSuccess,
++  });
 +}
-+
-+export function useRemoveSet(id: string) {
-+  return useSessionMutation(id, (setId: string) =>
-+    api<Session>(`/training/sessions/${id}/sets/${setId}`, { method: "DELETE" }),
-+  );
-+}
-diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
-index 7acb116..e8b7f28 100644
---- a/packages/shared/src/index.ts
-+++ b/packages/shared/src/index.ts
-@@ -21,3 +21,4 @@ export * from "./habits";
- export * from "./training";
- export * from "./exercise-catalog";
- export * from "./workouts";
-+export * from "./sessions";
-diff --git a/packages/shared/src/sessions.ts b/packages/shared/src/sessions.ts
+diff --git a/packages/shared/src/football.ts b/packages/shared/src/football.ts
 new file mode 100644
-index 0000000..a44e17a
+index 0000000..333bdc3
 --- /dev/null
-+++ b/packages/shared/src/sessions.ts
-@@ -0,0 +1,100 @@
++++ b/packages/shared/src/football.ts
+@@ -0,0 +1,99 @@
 +import { z } from "zod";
++import { addDays } from "./task-days";
++import { transactionDateSchema } from "./transactions";
 +
-+export const MAX_SESSIONS_PER_USER = 2000;
-+export const MAX_SESSION_EXERCISES = 30;
-+export const MAX_SETS_PER_EXERCISE = 30;
-+/** The most sessions one history request returns (newest first). */
-+export const SESSIONS_LIST_LIMIT = 100;
++export const MAX_FOOTBALL_ENTRIES_PER_USER = 5000;
++/** The most entries one list request returns (newest first). */
++export const FOOTBALL_LIST_LIMIT = 200;
++
++export const FOOTBALL_KINDS = ["team_training", "match", "solo", "other"] as const;
++export const footballKindSchema = z.enum(FOOTBALL_KINDS);
++export type FootballKind = z.infer<typeof footballKindSchema>;
 +
 +const idSchema = z.cuid();
-+export const sessionIdSchema = idSchema;
-+export const sessionExerciseIdSchema = idSchema;
-+export const setIdSchema = idSchema;
++export const footballIdSchema = idSchema;
 +
-+const nameSchema = z.string().trim().min(1).max(80);
-+const notesSchema = z.string().trim().max(1000);
++const duration = z.number().int().min(1).max(600);
++/** How hard it felt, 1 (very easy) to 10 (maximal effort). */
++const intensity = z.number().int().min(1).max(10);
++const distance = z.number().min(0).max(100);
++const notes = z.string().trim().max(500);
 +
-+const reps = z.number().int().min(0).max(1000);
-+const weightKg = z.number().min(0).max(1000);
-+const durationSeconds = z.number().int().min(0).max(86400);
-+const distanceMeters = z.number().int().min(0).max(1_000_000);
-+
-+export const sessionSetSchema = z.object({
++export const footballEntrySchema = z.object({
 +  id: z.string(),
-+  position: z.number().int(),
-+  reps: reps.nullable(),
-+  weightKg: weightKg.nullable(),
-+  durationSeconds: durationSeconds.nullable(),
-+  distanceMeters: distanceMeters.nullable(),
-+  /** Only done sets count towards totals and records. */
-+  done: z.boolean(),
-+});
-+export type SessionSet = z.infer<typeof sessionSetSchema>;
-+
-+export const sessionExerciseSchema = z.object({
-+  id: z.string(),
-+  exerciseId: z.string(),
-+  position: z.number().int(),
-+  sets: z.array(sessionSetSchema),
-+});
-+export type SessionExercise = z.infer<typeof sessionExerciseSchema>;
-+
-+export const sessionSchema = z.object({
-+  id: z.string(),
-+  name: z.string(),
++  date: transactionDateSchema,
++  kind: footballKindSchema,
++  durationMinutes: z.number().int(),
++  intensity: z.number().int(),
++  distanceKm: z.number().nullable(),
 +  notes: z.string().nullable(),
-+  startedAt: z.iso.datetime(),
-+  /** null while the workout is in progress. */
-+  endedAt: z.iso.datetime().nullable(),
-+  exercises: z.array(sessionExerciseSchema),
++  /** Minutes x intensity: one number for how much the session cost. Computed. */
++  load: z.number().int(),
++  createdAt: z.iso.datetime(),
 +});
-+export type Session = z.infer<typeof sessionSchema>;
++export type FootballEntry = z.infer<typeof footballEntrySchema>;
 +
-+export const sessionSummarySchema = z.object({
-+  id: z.string(),
-+  name: z.string(),
-+  startedAt: z.iso.datetime(),
-+  endedAt: z.iso.datetime().nullable(),
-+  exerciseCount: z.number().int(),
-+  doneSets: z.number().int(),
-+  /** Weight x reps over the done sets, in kilograms. */
-+  volumeKg: z.number(),
-+});
-+export type SessionSummary = z.infer<typeof sessionSummarySchema>;
-+
-+export const sessionsResponseSchema = z.object({
-+  sessions: z.array(sessionSummarySchema),
++export const footballResponseSchema = z.object({
++  entries: z.array(footballEntrySchema),
 +  truncated: z.boolean(),
 +});
-+export type SessionsResponse = z.infer<typeof sessionsResponseSchema>;
++export type FootballResponse = z.infer<typeof footballResponseSchema>;
 +
-+export const startSessionSchema = z.strictObject({
-+  /** Leave out to use the workout's name (or "Workout" for an empty start, which the web names). */
-+  name: nameSchema.optional(),
-+  /** Starts with the workout's exercises and targets filled in. */
-+  templateId: idSchema.optional(),
++export const createFootballSchema = z.strictObject({
++  date: transactionDateSchema,
++  kind: footballKindSchema,
++  durationMinutes: duration,
++  intensity,
++  distanceKm: distance.nullable().optional(),
++  notes: notes.optional(),
 +});
-+export type StartSessionInput = z.input<typeof startSessionSchema>;
++export type CreateFootballInput = z.input<typeof createFootballSchema>;
 +
-+export const updateSessionSchema = z.strictObject({
-+  name: nameSchema.optional(),
-+  notes: notesSchema.nullable().optional(),
-+  /** true ends the workout now, false puts it back in progress. */
-+  finished: z.boolean().optional(),
++export const updateFootballSchema = z.strictObject({
++  date: transactionDateSchema.optional(),
++  kind: footballKindSchema.optional(),
++  durationMinutes: duration.optional(),
++  intensity: intensity.optional(),
++  distanceKm: distance.nullable().optional(),
++  /** null or an empty string clears the notes. */
++  notes: notes.nullable().optional(),
 +});
-+export type UpdateSessionInput = z.input<typeof updateSessionSchema>;
++export type UpdateFootballInput = z.input<typeof updateFootballSchema>;
 +
-+export const addSessionExerciseSchema = z.strictObject({ exerciseId: idSchema });
-+export type AddSessionExerciseInput = z.input<typeof addSessionExerciseSchema>;
++/** The Monday of the week a day is in (weeks run Monday to Sunday). */
++export function weekStart(day: string): string {
++  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay(); // 0 = Sunday
++  return addDays(day, -((weekday + 6) % 7));
++}
 +
-+export const createSetSchema = z.strictObject({
-+  reps: reps.nullable().optional(),
-+  weightKg: weightKg.nullable().optional(),
-+  durationSeconds: durationSeconds.nullable().optional(),
-+  distanceMeters: distanceMeters.nullable().optional(),
-+  done: z.boolean().optional(),
-+});
-+export type CreateSetInput = z.input<typeof createSetSchema>;
++export type FootballWeek = {
++  /** The Monday. */
++  weekStart: string;
++  sessions: number;
++  minutes: number;
++  load: number;
++  distanceKm: number;
++};
 +
-+export const updateSetSchema = createSetSchema;
-+export type UpdateSetInput = z.input<typeof updateSetSchema>;
++/** The last `count` weeks up to the one containing `today`, oldest first, with empty weeks included. */
++export function footballWeeks(
++  entries: readonly Pick<FootballEntry, "date" | "durationMinutes" | "load" | "distanceKm">[],
++  today: string,
++  count: number,
++): FootballWeek[] {
++  const current = weekStart(today);
++  const weeks = new Map<string, FootballWeek>();
++  for (let i = count - 1; i >= 0; i--) {
++    const start = addDays(current, -7 * i);
++    weeks.set(start, { weekStart: start, sessions: 0, minutes: 0, load: 0, distanceKm: 0 });
++  }
++  for (const e of entries) {
++    const week = weeks.get(weekStart(e.date));
++    if (!week) continue;
++    week.sessions += 1;
++    week.minutes += e.durationMinutes;
++    week.load += e.load;
++    week.distanceKm = Math.round((week.distanceKm + (e.distanceKm ?? 0)) * 10) / 10;
++  }
++  return [...weeks.values()];
++}
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index e8b7f28..24e243d 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -22,3 +22,4 @@ export * from "./training";
+ export * from "./exercise-catalog";
+ export * from "./workouts";
+ export * from "./sessions";
++export * from "./football";

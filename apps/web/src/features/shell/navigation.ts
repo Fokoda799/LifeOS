@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Dumbbell,
   Flame,
+  Goal,
   FolderKanban,
   Landmark,
   LayoutDashboard,
@@ -49,6 +50,7 @@ export type NavKey =
   | "exercises"
   | "templates"
   | "sessions"
+  | "football"
   | "tools";
 
 export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
@@ -86,6 +88,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "exercises", href: "/training", icon: Dumbbell, enabled: true },
     { key: "templates", href: "/training/templates", icon: ClipboardList, enabled: true },
     { key: "sessions", href: "/training/sessions", icon: Activity, enabled: true },
+    { key: "football", href: "/training/football", icon: Goal, enabled: true },
   ],
 };
 

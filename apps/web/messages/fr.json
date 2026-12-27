@@ -173,7 +173,8 @@
     "habits": "Habitudes",
     "exercises": "Exercices",
     "templates": "Séances",
-    "sessions": "Séances"
+    "sessions": "Séances",
+    "football": "Football"
   },
   "Feedback": {
     "menu": "Envoyer un avis",
@@ -1255,6 +1256,64 @@
       "min": "min",
       "notes": "Notes",
       "notesPlaceholder": "Comment c’était ?"
+    },
+    "football": {
+      "description": "Notez entraînements d’équipe, matchs et travail perso. Minutes × effort donne la charge de chaque séance, pour voir vos semaines s’additionner.",
+      "add": "Ajouter du football",
+      "emptyTitle": "Aucune séance de football",
+      "emptyDescription": "Ajoutez votre premier entraînement ou match. Votre charge hebdomadaire s’affichera ici.",
+      "thisWeek": "Cette semaine",
+      "statSessions": "Séances",
+      "statMinutes": "Minutes",
+      "statLoad": "Charge",
+      "statDistance": "Distance",
+      "trend": "Charge hebdomadaire, {weeks} dernières semaines",
+      "trendHint": "Charge = minutes × effort (1 à 10). Elle monte avec des semaines plus longues ou plus dures.",
+      "weekTitle": "Semaine du {date} : charge {load}, {minutes} min",
+      "history": "Historique",
+      "kinds": {
+        "team_training": "Entraînement d’équipe",
+        "match": "Match",
+        "solo": "Travail perso",
+        "other": "Autre"
+      },
+      "minutesValue": "{count} min",
+      "intensityValue": "effort {n}/10",
+      "loadValue": "charge {load}",
+      "truncated": "Vos {max} dernières entrées.",
+      "editAria": "Modifier l’entrée du {date}",
+      "deleteAria": "Supprimer l’entrée du {date}",
+      "createTitle": "Ajouter du football",
+      "editTitle": "Modifier l’entrée",
+      "dialogDescription": "Durée et difficulté ressentie. La distance est facultative, par exemple depuis une montre.",
+      "date": "Date",
+      "kind": "Type",
+      "minutes": "Minutes",
+      "distance": "Distance (km)",
+      "optional": "Facultatif",
+      "intensity": "Quelle difficulté ?",
+      "levels": {
+        "easy": "Facile",
+        "moderate": "Modérée",
+        "hard": "Dure",
+        "max": "À fond"
+      },
+      "notes": "Notes",
+      "notesPlaceholder": "Exercices, sensations dans les jambes…",
+      "errorNumbers": "Vérifiez les nombres : minutes de 1 à 600, distance de 0 à 100 km.",
+      "cancel": "Annuler",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "toastCreated": "Entrée enregistrée.",
+      "toastSaved": "Entrée mise à jour.",
+      "toastDeleted": "Entrée supprimée.",
+      "errorLimit": "Vous pouvez garder jusqu’à {max} entrées.",
+      "errorSave": "Impossible d’enregistrer l’entrée. Réessayez.",
+      "errorDelete": "Impossible de supprimer l’entrée. Réessayez.",
+      "errorLoad": "Impossible de charger votre journal de football.",
+      "deleteTitle": "Supprimer l’entrée du {date} ?",
+      "deleteDescription": "Action irréversible.",
+      "delete": "Supprimer"
     }
   }
 }
