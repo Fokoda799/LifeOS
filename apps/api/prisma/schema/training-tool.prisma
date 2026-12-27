@@ -12,6 +12,7 @@ model Exercise {
   updatedAt   DateTime  @updatedAt
 
   templateItems WorkoutTemplateItem[]
+  sessionExercises SessionExercise[]
 
   @@unique([userId, catalogSlug])
   @@index([userId, archivedAt])
@@ -46,4 +47,52 @@ model WorkoutTemplateItem {
   @@index([templateId, position])
   @@index([exerciseId])
   @@map("training_template_items")
+}
+
+model WorkoutSession {
+  id        String            @id @default(cuid())
+  userId    String
+  name      String
+  notes     String?
+  startedAt DateTime
+  endedAt   DateTime?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  exercises SessionExercise[]
+
+  @@index([userId, startedAt])
+  @@index([userId, endedAt])
+  @@map("training_sessions")
+}
+
+model SessionExercise {
+  id         String         @id @default(cuid())
+  userId     String
+  sessionId  String
+  session    WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  exerciseId String
+  exercise   Exercise       @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+  position   Int
+  sets       SessionSet[]
+
+  @@index([sessionId, position])
+  @@index([userId, exerciseId])
+  @@map("training_session_exercises")
+}
+
+model SessionSet {
+  id                String          @id @default(cuid())
+  userId            String
+  sessionExerciseId String
+  sessionExercise   SessionExercise @relation(fields: [sessionExerciseId], references: [id], onDelete: Cascade)
+  position          Int
+  reps              Int?
+  weightKg          Float?
+  durationSeconds   Int?
+  distanceMeters    Int?
+  done              Boolean         @default(false)
+
+  @@index([sessionExerciseId, position])
+  @@index([userId, done])
+  @@map("training_sets")
 }

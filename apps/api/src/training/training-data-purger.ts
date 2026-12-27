@@ -4,6 +4,7 @@ import {
   type ToolDataPurger,
 } from '../users/tools/tool-data';
 import { ExercisesService } from './exercises.service';
+import { SessionsService } from './sessions.service';
 import { TemplatesService } from './templates.service';
 
 @Injectable()
@@ -14,6 +15,7 @@ export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly registry: ToolDataRegistry,
     private readonly exercises: ExercisesService,
     private readonly templates: TemplatesService,
+    private readonly sessions: SessionsService,
   ) {}
 
   onModuleInit() {
@@ -24,11 +26,13 @@ export class TrainingDataPurger implements ToolDataPurger, OnModuleInit {
     return {
       ...(await this.exercises.exportAll(userId)),
       ...(await this.templates.exportAll(userId)),
+      ...(await this.sessions.exportAll(userId)),
     };
   }
 
   /** New Training tables go here, children first. */
   async purge(userId: string) {
+    await this.sessions.removeAllForUser(userId);
     await this.templates.removeAllForUser(userId);
     await this.exercises.removeAllForUser(userId);
   }
