@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { MailModule } from '../mail/mail.module';
 import { UsersModule } from '../users/users.module';
+import { HabitsController } from './habits.controller';
+import { HabitsService } from './habits.service';
 import { LabelsController } from './labels.controller';
 import { LabelsService } from './labels.service';
 import { ProjectsController } from './projects.controller';
@@ -18,12 +20,14 @@ import { TasksService } from './tasks.service';
   controllers: [
     ProjectsController,
     LabelsController,
+    HabitsController,
     TaskSettingsController,
     TasksController,
   ],
   providers: [
     ProjectsService,
     LabelsService,
+    HabitsService,
     TasksService,
     TaskSettingsService,
     TaskRemindersService,

@@ -84,3 +84,28 @@ model TaskSettings {
 
   @@map("task_settings")
 }
+
+model Habit {
+  id        String         @id @default(cuid())
+  userId    String
+  name      String
+  color     String         @default("green")
+  days      Int[]
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  checkins  HabitCheckin[]
+
+  @@index([userId])
+  @@map("habits")
+}
+
+model HabitCheckin {
+  habitId String
+  habit   Habit    @relation(fields: [habitId], references: [id], onDelete: Cascade)
+  userId  String
+  day     DateTime @db.Date
+
+  @@id([habitId, day])
+  @@index([userId, day])
+  @@map("habit_checkins")
+}

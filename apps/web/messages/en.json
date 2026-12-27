@@ -169,7 +169,8 @@
     "today": "Today",
     "upcoming": "Upcoming",
     "labels": "Labels",
-    "board": "Board"
+    "board": "Board",
+    "habits": "Habits"
   },
   "Feedback": {
     "menu": "Send feedback",
@@ -427,6 +428,42 @@
       "overdue": "Overdue",
       "more": "and more",
       "open": "Open Today"
+    },
+    "habits": {
+      "description": "Small things you want to do on repeat. Tick today, keep the streak going.",
+      "add": "New habit",
+      "emptyTitle": "No habits yet",
+      "emptyDescription": "Add one, like reading or a walk, and tick it each day.",
+      "progressToday": "{done} of {total} done today",
+      "streak": "{count, plural, one {# day} other {# days}}",
+      "best": "Best: {count}",
+      "markTodayDone": "Mark {name} done today",
+      "markTodayUndone": "Mark {name} not done today",
+      "dayAria": "{name} on {date}",
+      "weekAria": "Last 7 days of {name}",
+      "editAria": "Edit habit {name}",
+      "deleteAria": "Delete habit {name}",
+      "createTitle": "New habit",
+      "editTitle": "Edit habit",
+      "dialogDescription": "Pick the days it is due. Days off never break your streak.",
+      "name": "Name",
+      "namePlaceholder": "Read for 20 minutes",
+      "daysLabel": "Days",
+      "daysRequired": "Pick at least one day.",
+      "color": "Color",
+      "save": "Save",
+      "saving": "Saving…",
+      "toastCreated": "Habit created.",
+      "toastSaved": "Habit saved.",
+      "toastDeleted": "Habit deleted.",
+      "errorLimit": "You can have up to {max} habits.",
+      "errorSave": "Couldn't save the habit. Try again.",
+      "errorDelete": "Couldn't delete the habit. Try again.",
+      "errorLoad": "Couldn't load your habits.",
+      "errorCheckin": "Couldn't save that day. Try again.",
+      "deleteTitle": "Delete \"{name}\"?",
+      "deleteDescription": "Its streak and history are deleted too. This can't be undone.",
+      "delete": "Delete"
     }
   },
   "Settings": {
