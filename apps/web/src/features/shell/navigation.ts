@@ -50,6 +50,7 @@ export type NavKey =
   | "exercises"
   | "templates"
   | "sessions"
+  | "progress"
   | "football"
   | "tools";
 
@@ -88,6 +89,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "exercises", href: "/training", icon: Dumbbell, enabled: true },
     { key: "templates", href: "/training/templates", icon: ClipboardList, enabled: true },
     { key: "sessions", href: "/training/sessions", icon: Activity, enabled: true },
+    { key: "progress", href: "/training/progress", icon: TrendingUp, enabled: true },
     { key: "football", href: "/training/football", icon: Goal, enabled: true },
   ],
 };

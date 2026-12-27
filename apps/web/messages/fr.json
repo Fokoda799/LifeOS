@@ -174,8 +174,8 @@
     "exercises": "Exercices",
     "templates": "Séances",
     "sessions": "Séances",
-    "football": "Football",
-    "sessions": "Séances"
+    "progress": "Progrès",
+    "football": "Football"
   },
   "Feedback": {
     "menu": "Envoyer un avis",
@@ -1315,6 +1315,60 @@
       "deleteTitle": "Supprimer l’entrée du {date} ?",
       "deleteDescription": "Action irréversible.",
       "delete": "Supprimer"
+    },
+    "progress": {
+      "description": "Voyez comment progresse chaque exercice. Vos records viennent des séries cochées comme faites.",
+      "emptyTitle": "Pas encore de progression",
+      "emptyDescription": "Terminez une séance avec au moins une série faite et vos graphiques et records apparaîtront ici.",
+      "goSessions": "Aller aux séances",
+      "exerciseLabel": "Exercice",
+      "unknownExercise": "Exercice archivé",
+      "records": "Records personnels",
+      "newBadge": "Nouveau",
+      "chartTitle": "{name} dans le temps",
+      "metricLabel": "Graphique",
+      "chartAria": "Graphique pour {name} : {count, plural, one {# séance} other {# séances}}, de {first} à {last}.",
+      "metric": {
+        "top": {
+          "weight_reps": "1RM estimé",
+          "reps": "Meilleure série",
+          "time": "Plus longue série",
+          "distance_time": "Plus longue distance"
+        },
+        "total": {
+          "weight_reps": "Poids soulevé",
+          "reps": "Total de répétitions",
+          "time": "Temps total",
+          "distance_time": "Distance totale"
+        }
+      },
+      "hint": {
+        "weight_reps": "Le 1RM estimé utilise la formule d'Epley : poids × (1 + répétitions ÷ 30). Le total est poids × répétitions sur toutes les séries faites.",
+        "reps": "La meilleure série est votre maximum de répétitions en une série. Le total additionne toutes les séries faites.",
+        "time": "La meilleure série est votre plus longue série. Le total additionne toutes les séries faites.",
+        "distance_time": "La meilleure série est votre plus longue distance en une série. Le total additionne toutes les séries faites."
+      },
+      "kg": "{value} kg",
+      "reps": "{count, plural, one {# répétition} other {# répétitions}}",
+      "km": "{value} km",
+      "heaviest": "{kg} kg × {reps}",
+      "perKm": "{pace} /km",
+      "record": {
+        "maxWeight": "Série la plus lourde",
+        "est1rm": "1RM estimé",
+        "maxReps": "Plus de répétitions en une série",
+        "maxSeconds": "Plus longue série",
+        "maxDistance": "Plus longue distance",
+        "bestPace": "Allure la plus rapide (1 km ou plus)"
+      },
+      "recordBestTotal": {
+        "weight_reps": "Plus de poids en une séance",
+        "reps": "Plus de répétitions en une séance",
+        "time": "Plus de temps en une séance",
+        "distance_time": "Plus de distance en une séance"
+      },
+      "truncated": "Basé sur vos 500 dernières séances.",
+      "errorLoad": "Impossible de charger votre progression."
     }
   }
 }

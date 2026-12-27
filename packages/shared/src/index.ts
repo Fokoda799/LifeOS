@@ -23,3 +23,4 @@ export * from "./exercise-catalog";
 export * from "./workouts";
 export * from "./sessions";
 export * from "./football";
+export * from "./progress";

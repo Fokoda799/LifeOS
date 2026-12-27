@@ -28,4 +28,4 @@ patch
 # Sentry Config File
 .env.sentry-build-plugin
 
-patch
+./patch

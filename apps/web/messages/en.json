@@ -174,8 +174,8 @@
     "exercises": "Exercises",
     "templates": "Workouts",
     "sessions": "Sessions",
-    "football": "Football",
-    "sessions": "Sessions"
+    "progress": "Progress",
+    "football": "Football"
   },
   "Feedback": {
     "menu": "Send feedback",
@@ -1315,6 +1315,60 @@
       "deleteTitle": "Delete the entry of {date}?",
       "deleteDescription": "This can't be undone.",
       "delete": "Delete"
+    },
+    "progress": {
+      "description": "See how each exercise is moving. Your records come from sets you marked done.",
+      "emptyTitle": "No progress yet",
+      "emptyDescription": "Finish a workout with at least one done set and your charts and records will show here.",
+      "goSessions": "Go to sessions",
+      "exerciseLabel": "Exercise",
+      "unknownExercise": "Archived exercise",
+      "records": "Personal records",
+      "newBadge": "New",
+      "chartTitle": "{name} over time",
+      "metricLabel": "Chart",
+      "chartAria": "Chart for {name}: {count, plural, one {# workout} other {# workouts}}, from {first} to {last}.",
+      "metric": {
+        "top": {
+          "weight_reps": "Est. 1-rep max",
+          "reps": "Best set",
+          "time": "Longest set",
+          "distance_time": "Longest distance"
+        },
+        "total": {
+          "weight_reps": "Weight lifted",
+          "reps": "Total reps",
+          "time": "Total time",
+          "distance_time": "Total distance"
+        }
+      },
+      "hint": {
+        "weight_reps": "Estimated 1-rep max uses the Epley formula: weight × (1 + reps ÷ 30). Total is weight × reps over all done sets.",
+        "reps": "Best set is your highest reps in one set. Total adds every done set.",
+        "time": "Best set is your longest single set. Total adds every done set.",
+        "distance_time": "Best set is your longest single distance. Total adds every done set."
+      },
+      "kg": "{value} kg",
+      "reps": "{count, plural, one {# rep} other {# reps}}",
+      "km": "{value} km",
+      "heaviest": "{kg} kg × {reps}",
+      "perKm": "{pace} /km",
+      "record": {
+        "maxWeight": "Heaviest set",
+        "est1rm": "Estimated 1-rep max",
+        "maxReps": "Most reps in a set",
+        "maxSeconds": "Longest set",
+        "maxDistance": "Longest distance",
+        "bestPace": "Fastest pace (1 km or more)"
+      },
+      "recordBestTotal": {
+        "weight_reps": "Most weight in a workout",
+        "reps": "Most reps in a workout",
+        "time": "Most time in a workout",
+        "distance_time": "Most distance in a workout"
+      },
+      "truncated": "Based on your latest 500 workouts.",
+      "errorLoad": "Couldn't load your progress."
     }
   }
 }
