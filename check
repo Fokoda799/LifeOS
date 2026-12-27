@@ -37,6 +37,8 @@ run_check() {
   local command="$2"
   local start=$SECONDS
 
+  pnpm --filter @lifeos/shared build
+
   echo
   echo -e "${YELLOW}▶ $name${RESET}"
   echo -e "  ${command}"

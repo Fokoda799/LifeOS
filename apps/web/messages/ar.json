@@ -169,7 +169,8 @@
     "today": "اليوم",
     "upcoming": "القادمة",
     "labels": "التصنيفات",
-    "board": "اللوحة"
+    "board": "اللوحة",
+    "habits": "العادات"
   },
   "Feedback": {
     "menu": "إرسال ملاحظات",
@@ -427,6 +428,42 @@
       "overdue": "متأخرة",
       "more": "والمزيد",
       "open": "فتح اليوم"
+    },
+    "habits": {
+      "description": "أشياء صغيرة تريد تكرارها. علّم اليوم وحافظ على سلسلتك.",
+      "add": "عادة جديدة",
+      "emptyTitle": "لا توجد عادات بعد",
+      "emptyDescription": "أضف عادة مثل القراءة أو المشي وعلّمها كل يوم.",
+      "progressToday": "{done} من {total} أُنجزت اليوم",
+      "streak": "{count, plural, one {# يوم} two {# يومان} few {# أيام} many {# يومًا} other {# يوم}}",
+      "best": "الأفضل: {count}",
+      "markTodayDone": "تعليم {name} كمنجزة اليوم",
+      "markTodayUndone": "إلغاء إنجاز {name} اليوم",
+      "dayAria": "{name} في {date}",
+      "weekAria": "آخر 7 أيام لـ {name}",
+      "editAria": "تعديل العادة {name}",
+      "deleteAria": "حذف العادة {name}",
+      "createTitle": "عادة جديدة",
+      "editTitle": "تعديل العادة",
+      "dialogDescription": "اختر الأيام المطلوبة. أيام الراحة لا تقطع سلسلتك.",
+      "name": "الاسم",
+      "namePlaceholder": "القراءة 20 دقيقة",
+      "daysLabel": "الأيام",
+      "daysRequired": "اختر يومًا واحدًا على الأقل.",
+      "color": "اللون",
+      "save": "حفظ",
+      "saving": "جارٍ الحفظ…",
+      "toastCreated": "تم إنشاء العادة.",
+      "toastSaved": "تم حفظ العادة.",
+      "toastDeleted": "تم حذف العادة.",
+      "errorLimit": "يمكنك امتلاك حتى {max} عادة.",
+      "errorSave": "تعذّر حفظ العادة. حاول مرة أخرى.",
+      "errorDelete": "تعذّر حذف العادة. حاول مرة أخرى.",
+      "errorLoad": "تعذّر تحميل عاداتك.",
+      "errorCheckin": "تعذّر حفظ هذا اليوم. حاول مرة أخرى.",
+      "deleteTitle": "حذف «{name}»؟",
+      "deleteDescription": "ستُحذف سلسلتها وسجلها أيضًا. لا يمكن التراجع.",
+      "delete": "حذف"
     }
   },
   "Settings": {

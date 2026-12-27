@@ -169,7 +169,8 @@
     "today": "Aujourd'hui",
     "upcoming": "À venir",
     "labels": "Étiquettes",
-    "board": "Tableau"
+    "board": "Tableau",
+    "habits": "Habitudes"
   },
   "Feedback": {
     "menu": "Envoyer un avis",
@@ -427,6 +428,42 @@
       "overdue": "En retard",
       "more": "et d’autres",
       "open": "Ouvrir Aujourd’hui"
+    },
+    "habits": {
+      "description": "De petites choses à répéter. Cochez aujourd’hui et gardez votre série.",
+      "add": "Nouvelle habitude",
+      "emptyTitle": "Pas encore d’habitude",
+      "emptyDescription": "Ajoutez-en une, comme lire ou marcher, et cochez-la chaque jour.",
+      "progressToday": "{done} sur {total} faites aujourd’hui",
+      "streak": "{count, plural, one {# jour} other {# jours}}",
+      "best": "Record : {count}",
+      "markTodayDone": "Marquer {name} comme faite aujourd’hui",
+      "markTodayUndone": "Marquer {name} comme non faite aujourd’hui",
+      "dayAria": "{name} le {date}",
+      "weekAria": "7 derniers jours de {name}",
+      "editAria": "Modifier l’habitude {name}",
+      "deleteAria": "Supprimer l’habitude {name}",
+      "createTitle": "Nouvelle habitude",
+      "editTitle": "Modifier l’habitude",
+      "dialogDescription": "Choisissez les jours prévus. Les jours de repos ne cassent jamais la série.",
+      "name": "Nom",
+      "namePlaceholder": "Lire 20 minutes",
+      "daysLabel": "Jours",
+      "daysRequired": "Choisissez au moins un jour.",
+      "color": "Couleur",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "toastCreated": "Habitude créée.",
+      "toastSaved": "Habitude enregistrée.",
+      "toastDeleted": "Habitude supprimée.",
+      "errorLimit": "Vous pouvez avoir jusqu’à {max} habitudes.",
+      "errorSave": "Impossible d’enregistrer l’habitude. Réessayez.",
+      "errorDelete": "Impossible de supprimer l’habitude. Réessayez.",
+      "errorLoad": "Impossible de charger vos habitudes.",
+      "errorCheckin": "Impossible d’enregistrer ce jour. Réessayez.",
+      "deleteTitle": "Supprimer « {name} » ?",
+      "deleteDescription": "Sa série et son historique sont aussi supprimés. Action irréversible.",
+      "delete": "Supprimer"
     }
   },
   "Settings": {

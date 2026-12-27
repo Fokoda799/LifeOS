@@ -2,9 +2,13 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
+  CreateHabitInput,
+  HabitCheckinInput,
   CreateLabelInput,
   CreateProjectInput,
   CreateTaskInput,
+  Habit,
+  HabitsResponse,
   Label,
   LabelsResponse,
   Project,
@@ -12,6 +16,7 @@ import type {
   Task,
   TaskSettings,
   TasksResponse,
+  UpdateHabitInput,
   UpdateLabelInput,
   UpdateProjectInput,
   UpdateTaskInput,
@@ -170,5 +175,50 @@ export function useUpdateTaskSettings() {
     mutationFn: (input: UpdateTaskSettingsInput) =>
       api<TaskSettings>("/tasks/settings", { method: "PUT", body: JSON.stringify(input) }),
     onSuccess: (data) => qc.setQueryData(taskSettingsKey, data),
+  });
+}
+
+export const habitsKey = [...tasksKey, "habits"] as const;
+
+/** `today` is the user's own day (YYYY-MM-DD): streaks depend on their time zone. */
+export function useHabits(today: string) {
+  return useQuery({
+    queryKey: [...habitsKey, today] as const,
+    queryFn: () => api<HabitsResponse>(`/tasks/habits?today=${today}`),
+  });
+}
+
+export function useCreateHabit() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (input: CreateHabitInput) =>
+      api<Habit>("/tasks/habits", { method: "POST", body: JSON.stringify(input) }),
+    onSuccess,
+  });
+}
+
+export function useUpdateHabit() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: UpdateHabitInput }) =>
+      api<Habit>(`/tasks/habits/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+    onSuccess,
+  });
+}
+
+export function useDeleteHabit() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/tasks/habits/${id}`, { method: "DELETE" }),
+    onSuccess,
+  });
+}
+
+export function useHabitCheckin() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: HabitCheckinInput }) =>
+      api<void>(`/tasks/habits/${id}/checkins`, { method: "POST", body: JSON.stringify(input) }),
+    onSuccess,
   });
 }

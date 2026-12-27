@@ -3,6 +3,7 @@ import {
   ToolDataRegistry,
   type ToolDataPurger,
 } from '../users/tools/tool-data';
+import { HabitsService } from './habits.service';
 import { LabelsService } from './labels.service';
 import { ProjectsService } from './projects.service';
 import { TaskSettingsService } from './task-settings.service';
@@ -18,6 +19,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly labels: LabelsService,
     private readonly tasks: TasksService,
     private readonly settings: TaskSettingsService,
+    private readonly habits: HabitsService,
   ) {}
 
   onModuleInit() {
@@ -28,6 +30,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
     return {
       ...(await this.tasks.exportAll(userId)),
       settings: await this.settings.exportOne(userId),
+      ...(await this.habits.exportAll(userId)),
     };
   }
 
@@ -37,5 +40,6 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
     await this.projects.removeAllForUser(userId);
     await this.labels.removeAllForUser(userId);
     await this.settings.removeAllForUser(userId);
+    await this.habits.removeAllForUser(userId);
   }
 }

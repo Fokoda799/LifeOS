@@ -1,0 +1,1465 @@
+diff --git a/apps/api/src/tasks/habits.controller.ts b/apps/api/src/tasks/habits.controller.ts
+new file mode 100644
+index 0000000..6e53dbd
+--- /dev/null
++++ b/apps/api/src/tasks/habits.controller.ts
+@@ -0,0 +1,97 @@
++import {
++  Body,
++  Controller,
++  Delete,
++  Get,
++  HttpCode,
++  Param,
++  Patch,
++  Post,
++  Query,
++} from '@nestjs/common';
++import { ApiBearerAuth, ApiCookieAuth, ApiTags } from '@nestjs/swagger';
++import {
++  createHabitSchema,
++  habitCheckinSchema,
++  habitIdSchema,
++  habitSchema,
++  habitsResponseSchema,
++  listHabitsQuerySchema,
++  updateHabitSchema,
++  type CreateHabitInput,
++  type HabitCheckinInput,
++  type ListHabitsQuery,
++  type UpdateHabitInput,
++} from '@lifeos/shared';
++import { CurrentUser } from '../auth/current-user.decorator';
++import { ApiErrors, ZodBody, ZodResponse } from '../common/openapi';
++import { ZodValidationPipe } from '../common/zod-validation.pipe';
++import { RequireTool } from '../users/tools/tool-access';
++import { HabitsService } from './habits.service';
++
++const idPipe = new ZodValidationPipe(habitIdSchema);
++
++@ApiTags('tasks')
++@ApiBearerAuth()
++@ApiCookieAuth('access_token')
++@RequireTool('tasks')
++@Controller('tasks/habits')
++export class HabitsController {
++  constructor(private readonly habits: HabitsService) {}
++
++  @Get()
++  @ZodResponse(200, habitsResponseSchema)
++  @ApiErrors(400, 401, 403)
++  async list(
++    @CurrentUser() user: { id: string },
++    @Query(new ZodValidationPipe(listHabitsQuerySchema))
++    query: ListHabitsQuery,
++  ) {
++    return { habits: await this.habits.list(user.id, query.today) };
++  }
++
++  @Post()
++  @ZodBody(createHabitSchema)
++  @ZodResponse(201, habitSchema)
++  @ApiErrors(400, 401, 403, 409)
++  create(
++    @CurrentUser() user: { id: string },
++    @Body(new ZodValidationPipe(createHabitSchema)) body: CreateHabitInput,
++  ) {
++    return this.habits.create(user.id, body);
++  }
++
++  @Patch(':id')
++  @ZodBody(updateHabitSchema)
++  @ZodResponse(200, habitSchema)
++  @ApiErrors(400, 401, 403, 404)
++  update(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Body(new ZodValidationPipe(updateHabitSchema)) body: UpdateHabitInput,
++  ) {
++    return this.habits.update(user.id, id, body);
++  }
++
++  @Post(':id/checkins')
++  @HttpCode(204)
++  @ZodBody(habitCheckinSchema)
++  @ApiErrors(400, 401, 403, 404)
++  async checkin(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++    @Body(new ZodValidationPipe(habitCheckinSchema)) body: HabitCheckinInput,
++  ) {
++    await this.habits.checkin(user.id, id, body);
++  }
++
++  @Delete(':id')
++  @HttpCode(204)
++  @ApiErrors(401, 403, 404)
++  async remove(
++    @CurrentUser() user: { id: string },
++    @Param('id', idPipe) id: string,
++  ) {
++    await this.habits.remove(user.id, id);
++  }
++}
+diff --git a/apps/api/src/tasks/habits.service.spec.ts b/apps/api/src/tasks/habits.service.spec.ts
+new file mode 100644
+index 0000000..aaa3e57
+--- /dev/null
++++ b/apps/api/src/tasks/habits.service.spec.ts
+@@ -0,0 +1,173 @@
++import {
++  BadRequestException,
++  ConflictException,
++  NotFoundException,
++} from '@nestjs/common';
++import { MAX_HABITS_PER_USER, habitStats } from '@lifeos/shared';
++import { describe, expect, it, vi } from 'vitest';
++import { HabitsService } from './habits.service';
++
++const created = new Date('2026-12-01T00:00:00.000Z');
++const habit = (over: Record<string, unknown> = {}) => ({
++  id: 'h1',
++  name: 'Read',
++  color: 'green',
++  days: [0, 1, 2, 3, 4, 5, 6],
++  createdAt: created,
++  ...over,
++});
++const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
++
++function setup() {
++  const prisma = {
++    habit: {
++      findMany: vi.fn().mockResolvedValue([habit()]),
++      findFirst: vi.fn().mockResolvedValue(habit()),
++      count: vi.fn().mockResolvedValue(0),
++      create: vi
++        .fn()
++        .mockImplementation(({ data }) => Promise.resolve(habit(data))),
++      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
++      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++    },
++    habitCheckin: {
++      findMany: vi.fn().mockResolvedValue([]),
++      createMany: vi.fn().mockResolvedValue({ count: 1 }),
++      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
++    },
++  };
++  return { prisma, service: new HabitsService(prisma as never) };
++}
++
++describe('habitStats', () => {
++  // 2026-12-26 is a Saturday.
++  const all = [0, 1, 2, 3, 4, 5, 6];
++  it('counts consecutive days up to today', () => {
++    const s = habitStats(
++      all,
++      ['2026-12-24', '2026-12-25', '2026-12-26'],
++      '2026-12-26',
++    );
++    expect(s).toEqual({ streak: 3, bestStreak: 3, doneToday: true });
++  });
++
++  it('keeps the streak while today is still open', () => {
++    const s = habitStats(all, ['2026-12-24', '2026-12-25'], '2026-12-26');
++    expect(s).toEqual({ streak: 2, bestStreak: 2, doneToday: false });
++  });
++
++  it('resets after a missed scheduled day and remembers the best run', () => {
++    const s = habitStats(
++      all,
++      ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-25'],
++      '2026-12-26',
++    );
++    expect(s).toEqual({ streak: 1, bestStreak: 3, doneToday: false });
++    expect(habitStats(all, ['2026-12-20'], '2026-12-26').streak).toBe(0);
++  });
++
++  it('skips days off without breaking the run', () => {
++    // Monday to Friday only: Friday the 25th, then Thursday the 24th ... weekend in between.
++    const weekdays = [1, 2, 3, 4, 5];
++    const s = habitStats(
++      weekdays,
++      ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'],
++      '2026-12-28', // Monday, still open
++    );
++    expect(s.streak).toBe(5);
++    // Missing Friday breaks it even though the weekend follows.
++    expect(
++      habitStats(weekdays, ['2026-12-23', '2026-12-24'], '2026-12-28').streak,
++    ).toBe(0);
++  });
++
++  it('has no streak without check-ins', () => {
++    expect(habitStats(all, [], '2026-12-26')).toEqual({
++      streak: 0,
++      bestStreak: 0,
++      doneToday: false,
++    });
++  });
++});
++
++describe('HabitsService', () => {
++  it('lists habits with their streak and recent days', async () => {
++    const { prisma, service } = setup();
++    prisma.habitCheckin.findMany.mockResolvedValue([
++      { habitId: 'h1', day: day('2026-12-25') },
++      { habitId: 'h1', day: day('2026-12-26') },
++      { habitId: 'other', day: day('2026-12-26') },
++    ]);
++    const [h] = await service.list('u1', '2026-12-26');
++    expect(h).toMatchObject({
++      id: 'h1',
++      streak: 2,
++      doneToday: true,
++      recentDone: ['2026-12-25', '2026-12-26'],
++    });
++    expect(prisma.habit.findMany.mock.calls[0][0].where).toEqual({
++      userId: 'u1',
++    });
++    expect(prisma.habitCheckin.findMany.mock.calls[0][0].where.userId).toBe(
++      'u1',
++    );
++  });
++
++  it('returns nothing without querying check-ins when there are no habits', async () => {
++    const { prisma, service } = setup();
++    prisma.habit.findMany.mockResolvedValue([]);
++    await expect(service.list('u1', '2026-12-26')).resolves.toEqual([]);
++    expect(prisma.habitCheckin.findMany).not.toHaveBeenCalled();
++  });
++
++  it('creates with defaults and refuses past the limit', async () => {
++    const { prisma, service } = setup();
++    const h = await service.create('u1', { name: 'Read' });
++    expect(h).toMatchObject({ color: 'green', days: [0, 1, 2, 3, 4, 5, 6] });
++    prisma.habit.count.mockResolvedValue(MAX_HABITS_PER_USER);
++    await expect(service.create('u1', { name: 'x' })).rejects.toBeInstanceOf(
++      ConflictException,
++    );
++  });
++
++  it('only touches the owner’s habits', async () => {
++    const { prisma, service } = setup();
++    prisma.habit.findFirst.mockResolvedValue(null);
++    await expect(
++      service.update('u1', 'h1', { name: 'x' }),
++    ).rejects.toBeInstanceOf(NotFoundException);
++    await expect(service.remove('u1', 'h1')).rejects.toBeInstanceOf(
++      NotFoundException,
++    );
++    await expect(
++      service.checkin('u1', 'h1', { day: '2026-12-26', done: true }),
++    ).rejects.toBeInstanceOf(NotFoundException);
++  });
++
++  it('checks a day in and out, once per day', async () => {
++    const { prisma, service } = setup();
++    const now = new Date('2026-12-26T10:00:00.000Z');
++    await service.checkin('u1', 'h1', { day: '2026-12-26', done: true }, now);
++    expect(prisma.habitCheckin.createMany.mock.calls[0][0]).toMatchObject({
++      data: [{ habitId: 'h1', userId: 'u1', day: day('2026-12-26') }],
++      skipDuplicates: true,
++    });
++    await service.checkin('u1', 'h1', { day: '2026-12-25', done: false }, now);
++    expect(prisma.habitCheckin.deleteMany.mock.calls[0][0].where).toEqual({
++      habitId: 'h1',
++      userId: 'u1',
++      day: day('2026-12-25'),
++    });
++  });
++
++  it('refuses days in the future or too far back', async () => {
++    const { service } = setup();
++    const now = new Date('2026-12-26T10:00:00.000Z');
++    await expect(
++      service.checkin('u1', 'h1', { day: '2026-12-28', done: true }, now),
++    ).rejects.toBeInstanceOf(BadRequestException);
++    await expect(
++      service.checkin('u1', 'h1', { day: '2026-10-01', done: true }, now),
++    ).rejects.toBeInstanceOf(BadRequestException);
++  });
++});
+diff --git a/apps/api/src/tasks/habits.service.ts b/apps/api/src/tasks/habits.service.ts
+new file mode 100644
+index 0000000..7e37019
+--- /dev/null
++++ b/apps/api/src/tasks/habits.service.ts
+@@ -0,0 +1,201 @@
++import {
++  BadRequestException,
++  ConflictException,
++  Injectable,
++  NotFoundException,
++} from '@nestjs/common';
++import {
++  HABIT_EDIT_DAYS,
++  HABIT_LOOKBACK_DAYS,
++  HABIT_RECENT_DAYS,
++  MAX_HABITS_PER_USER,
++  addDays,
++  habitStats,
++  type CategoryColor,
++  type CreateHabitInput,
++  type Habit,
++  type HabitCheckinInput,
++  type UpdateHabitInput,
++} from '@lifeos/shared';
++import { PrismaService } from '../prisma/prisma.service';
++import { fromDbDay, toDbDay } from './tasks.mapper';
++
++type HabitRow = {
++  id: string;
++  name: string;
++  color: string;
++  days: number[];
++  createdAt: Date;
++};
++
++const sortDays = (days: number[]) => [...days].sort((a, b) => a - b);
++
++export function toHabitDto(
++  row: HabitRow,
++  doneDays: string[],
++  today: string,
++): Habit {
++  const recentFrom = addDays(today, -(HABIT_RECENT_DAYS - 1));
++  return {
++    id: row.id,
++    name: row.name,
++    color: row.color as CategoryColor,
++    days: sortDays(row.days),
++    ...habitStats(row.days, doneDays, today),
++    recentDone: doneDays.filter((d) => d >= recentFrom && d <= today).sort(),
++    createdAt: row.createdAt.toISOString(),
++  };
++}
++
++@Injectable()
++export class HabitsService {
++  constructor(private readonly prisma: PrismaService) {}
++
++  async list(userId: string, today: string): Promise<Habit[]> {
++    const habits: HabitRow[] = await this.prisma.habit.findMany({
++      where: { userId },
++      orderBy: { createdAt: 'asc' },
++      take: MAX_HABITS_PER_USER,
++    });
++    if (habits.length === 0) return [];
++    const rows: { habitId: string; day: Date }[] =
++      await this.prisma.habitCheckin.findMany({
++        where: {
++          userId,
++          day: {
++            gte: toDbDay(addDays(today, -(HABIT_LOOKBACK_DAYS - 1))),
++            lte: toDbDay(today),
++          },
++        },
++        select: { habitId: true, day: true },
++      });
++    const byHabit = new Map<string, string[]>();
++    for (const { habitId, day } of rows) {
++      byHabit.set(habitId, [...(byHabit.get(habitId) ?? []), fromDbDay(day)]);
++    }
++    return habits.map((h) => toHabitDto(h, byHabit.get(h.id) ?? [], today));
++  }
++
++  async create(userId: string, input: CreateHabitInput): Promise<Habit> {
++    const count = await this.prisma.habit.count({ where: { userId } });
++    if (count >= MAX_HABITS_PER_USER) {
++      throw new ConflictException(
++        `You can have up to ${MAX_HABITS_PER_USER} habits.`,
++      );
++    }
++    const row = await this.prisma.habit.create({
++      data: {
++        userId,
++        name: input.name,
++        color: input.color ?? 'green',
++        days: sortDays(input.days ?? [0, 1, 2, 3, 4, 5, 6]),
++      },
++    });
++    return toHabitDto(row, [], utcDay());
++  }
++
++  async update(
++    userId: string,
++    id: string,
++    input: UpdateHabitInput,
++  ): Promise<Habit> {
++    await this.getOwned(userId, id);
++    await this.prisma.habit.updateMany({
++      where: { id, userId },
++      data: { ...input, ...(input.days && { days: sortDays(input.days) }) },
++    });
++    const row = await this.getOwned(userId, id);
++    return toHabitDto(row, await this.doneDays(userId, id), utcDay());
++  }
++
++  /** Also deletes its check-ins (the foreign key cascades). */
++  async remove(userId: string, id: string): Promise<void> {
++    await this.getOwned(userId, id);
++    await this.prisma.habit.deleteMany({ where: { id, userId } });
++  }
++
++  /** Marks a day done or clears it. Only recent days, never the future. */
++  async checkin(
++    userId: string,
++    id: string,
++    input: HabitCheckinInput,
++    now = new Date(),
++  ): Promise<void> {
++    await this.getOwned(userId, id);
++    const today = now.toISOString().slice(0, 10);
++    // One day of slack either side: the user's day may be ahead of or behind UTC.
++    if (
++      input.day > addDays(today, 1) ||
++      input.day < addDays(today, -(HABIT_EDIT_DAYS + 1))
++    ) {
++      throw new BadRequestException(
++        `You can only change the last ${HABIT_EDIT_DAYS} days.`,
++      );
++    }
++    const day = toDbDay(input.day);
++    if (input.done) {
++      await this.prisma.habitCheckin.createMany({
++        data: [{ habitId: id, userId, day }],
++        skipDuplicates: true,
++      });
++    } else {
++      await this.prisma.habitCheckin.deleteMany({
++        where: { habitId: id, userId, day },
++      });
++    }
++  }
++
++  async removeAllForUser(userId: string): Promise<void> {
++    await this.prisma.habit.deleteMany({ where: { userId } });
++  }
++
++  async exportAll(userId: string) {
++    const [habits, checkins] = await Promise.all([
++      this.prisma.habit.findMany({
++        where: { userId },
++        orderBy: { createdAt: 'asc' },
++      }),
++      this.prisma.habitCheckin.findMany({
++        where: { userId },
++        orderBy: { day: 'asc' },
++      }),
++    ]);
++    return {
++      habits: habits.map((h: HabitRow) => ({
++        id: h.id,
++        name: h.name,
++        color: h.color,
++        days: sortDays(h.days),
++        createdAt: h.createdAt.toISOString(),
++      })),
++      habitCheckins: checkins.map((c: { habitId: string; day: Date }) => ({
++        habitId: c.habitId,
++        day: fromDbDay(c.day),
++      })),
++    };
++  }
++
++  private async doneDays(userId: string, habitId: string): Promise<string[]> {
++    const today = utcDay();
++    const rows: { day: Date }[] = await this.prisma.habitCheckin.findMany({
++      where: {
++        userId,
++        habitId,
++        day: {
++          gte: toDbDay(addDays(today, -(HABIT_LOOKBACK_DAYS - 1))),
++          lte: toDbDay(today),
++        },
++      },
++      select: { day: true },
++    });
++    return rows.map((r) => fromDbDay(r.day));
++  }
++
++  private async getOwned(userId: string, id: string): Promise<HabitRow> {
++    const row = await this.prisma.habit.findFirst({ where: { id, userId } });
++    if (!row) throw new NotFoundException('Habit not found');
++    return row;
++  }
++}
++
++const utcDay = () => new Date().toISOString().slice(0, 10);
+diff --git a/apps/api/src/tasks/projects.service.spec.ts b/apps/api/src/tasks/projects.service.spec.ts
+index 4e05b7c..a05b43f 100644
+--- a/apps/api/src/tasks/projects.service.spec.ts
++++ b/apps/api/src/tasks/projects.service.spec.ts
+@@ -115,22 +115,37 @@ describe('TasksDataPurger', () => {
+         .mockImplementation(async () => void order.push('settings')),
+       exportOne: vi.fn().mockResolvedValue({ emailReminders: true }),
+     };
++    const habits = {
++      removeAllForUser: vi
++        .fn()
++        .mockImplementation(async () => void order.push('habits')),
++      exportAll: vi.fn().mockResolvedValue({ habits: [], habitCheckins: [] }),
++    };
+     const purger = new TasksDataPurger(
+       registry as never,
+       projects as never,
+       labels as never,
+       tasks as never,
+       settings as never,
++      habits as never,
+     );
+     purger.onModuleInit();
+     expect(registry.register).toHaveBeenCalledWith(purger);
+     expect(purger.toolId).toBe('tasks');
+     await purger.purge('u1');
+-    expect(order).toEqual(['tasks', 'projects', 'labels', 'settings']);
++    expect(order).toEqual([
++      'tasks',
++      'projects',
++      'labels',
++      'settings',
++      'habits',
++    ]);
+     await expect(purger.export('u1')).resolves.toEqual({
+       projects: [],
+       tasks: [],
+       settings: { emailReminders: true },
++      habits: [],
++      habitCheckins: [],
+     });
+   });
+ });
+diff --git a/apps/api/src/tasks/tasks-data-purger.ts b/apps/api/src/tasks/tasks-data-purger.ts
+index a87db3f..82dd278 100644
+--- a/apps/api/src/tasks/tasks-data-purger.ts
++++ b/apps/api/src/tasks/tasks-data-purger.ts
+@@ -3,6 +3,7 @@ import {
+   ToolDataRegistry,
+   type ToolDataPurger,
+ } from '../users/tools/tool-data';
++import { HabitsService } from './habits.service';
+ import { LabelsService } from './labels.service';
+ import { ProjectsService } from './projects.service';
+ import { TaskSettingsService } from './task-settings.service';
+@@ -18,6 +19,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
+     private readonly labels: LabelsService,
+     private readonly tasks: TasksService,
+     private readonly settings: TaskSettingsService,
++    private readonly habits: HabitsService,
+   ) {}
+ 
+   onModuleInit() {
+@@ -28,6 +30,7 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
+     return {
+       ...(await this.tasks.exportAll(userId)),
+       settings: await this.settings.exportOne(userId),
++      ...(await this.habits.exportAll(userId)),
+     };
+   }
+ 
+@@ -37,5 +40,6 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
+     await this.projects.removeAllForUser(userId);
+     await this.labels.removeAllForUser(userId);
+     await this.settings.removeAllForUser(userId);
++    await this.habits.removeAllForUser(userId);
+   }
+ }
+diff --git a/apps/api/src/tasks/tasks.module.ts b/apps/api/src/tasks/tasks.module.ts
+index 92c23d8..a8e0e90 100644
+--- a/apps/api/src/tasks/tasks.module.ts
++++ b/apps/api/src/tasks/tasks.module.ts
+@@ -1,6 +1,8 @@
+ import { Module } from '@nestjs/common';
+ import { MailModule } from '../mail/mail.module';
+ import { UsersModule } from '../users/users.module';
++import { HabitsController } from './habits.controller';
++import { HabitsService } from './habits.service';
+ import { LabelsController } from './labels.controller';
+ import { LabelsService } from './labels.service';
+ import { ProjectsController } from './projects.controller';
+@@ -18,12 +20,14 @@ import { TasksService } from './tasks.service';
+   controllers: [
+     ProjectsController,
+     LabelsController,
++    HabitsController,
+     TaskSettingsController,
+     TasksController,
+   ],
+   providers: [
+     ProjectsService,
+     LabelsService,
++    HabitsService,
+     TasksService,
+     TaskSettingsService,
+     TaskRemindersService,
+diff --git a/apps/web/messages/ar.json b/apps/web/messages/ar.json
+index b5b55a8..b8052a3 100644
+--- a/apps/web/messages/ar.json
++++ b/apps/web/messages/ar.json
+@@ -169,7 +169,8 @@
+     "today": "اليوم",
+     "upcoming": "القادمة",
+     "labels": "التصنيفات",
+-    "board": "اللوحة"
++    "board": "اللوحة",
++    "habits": "العادات"
+   },
+   "Feedback": {
+     "menu": "إرسال ملاحظات",
+@@ -427,6 +428,42 @@
+       "overdue": "متأخرة",
+       "more": "والمزيد",
+       "open": "فتح اليوم"
++    },
++    "habits": {
++      "description": "أشياء صغيرة تريد تكرارها. علّم اليوم وحافظ على سلسلتك.",
++      "add": "عادة جديدة",
++      "emptyTitle": "لا توجد عادات بعد",
++      "emptyDescription": "أضف عادة مثل القراءة أو المشي وعلّمها كل يوم.",
++      "progressToday": "{done} من {total} أُنجزت اليوم",
++      "streak": "{count, plural, one {# يوم} two {# يومان} few {# أيام} many {# يومًا} other {# يوم}}",
++      "best": "الأفضل: {count}",
++      "markTodayDone": "تعليم {name} كمنجزة اليوم",
++      "markTodayUndone": "إلغاء إنجاز {name} اليوم",
++      "dayAria": "{name} في {date}",
++      "weekAria": "آخر 7 أيام لـ {name}",
++      "editAria": "تعديل العادة {name}",
++      "deleteAria": "حذف العادة {name}",
++      "createTitle": "عادة جديدة",
++      "editTitle": "تعديل العادة",
++      "dialogDescription": "اختر الأيام المطلوبة. أيام الراحة لا تقطع سلسلتك.",
++      "name": "الاسم",
++      "namePlaceholder": "القراءة 20 دقيقة",
++      "daysLabel": "الأيام",
++      "daysRequired": "اختر يومًا واحدًا على الأقل.",
++      "color": "اللون",
++      "save": "حفظ",
++      "saving": "جارٍ الحفظ…",
++      "toastCreated": "تم إنشاء العادة.",
++      "toastSaved": "تم حفظ العادة.",
++      "toastDeleted": "تم حذف العادة.",
++      "errorLimit": "يمكنك امتلاك حتى {max} عادة.",
++      "errorSave": "تعذّر حفظ العادة. حاول مرة أخرى.",
++      "errorDelete": "تعذّر حذف العادة. حاول مرة أخرى.",
++      "errorLoad": "تعذّر تحميل عاداتك.",
++      "errorCheckin": "تعذّر حفظ هذا اليوم. حاول مرة أخرى.",
++      "deleteTitle": "حذف «{name}»؟",
++      "deleteDescription": "ستُحذف سلسلتها وسجلها أيضًا. لا يمكن التراجع.",
++      "delete": "حذف"
+     }
+   },
+   "Settings": {
+diff --git a/apps/web/messages/en.json b/apps/web/messages/en.json
+index b6084c1..ccee537 100644
+--- a/apps/web/messages/en.json
++++ b/apps/web/messages/en.json
+@@ -169,7 +169,8 @@
+     "today": "Today",
+     "upcoming": "Upcoming",
+     "labels": "Labels",
+-    "board": "Board"
++    "board": "Board",
++    "habits": "Habits"
+   },
+   "Feedback": {
+     "menu": "Send feedback",
+@@ -427,6 +428,42 @@
+       "overdue": "Overdue",
+       "more": "and more",
+       "open": "Open Today"
++    },
++    "habits": {
++      "description": "Small things you want to do on repeat. Tick today, keep the streak going.",
++      "add": "New habit",
++      "emptyTitle": "No habits yet",
++      "emptyDescription": "Add one, like reading or a walk, and tick it each day.",
++      "progressToday": "{done} of {total} done today",
++      "streak": "{count, plural, one {# day} other {# days}}",
++      "best": "Best: {count}",
++      "markTodayDone": "Mark {name} done today",
++      "markTodayUndone": "Mark {name} not done today",
++      "dayAria": "{name} on {date}",
++      "weekAria": "Last 7 days of {name}",
++      "editAria": "Edit habit {name}",
++      "deleteAria": "Delete habit {name}",
++      "createTitle": "New habit",
++      "editTitle": "Edit habit",
++      "dialogDescription": "Pick the days it is due. Days off never break your streak.",
++      "name": "Name",
++      "namePlaceholder": "Read for 20 minutes",
++      "daysLabel": "Days",
++      "daysRequired": "Pick at least one day.",
++      "color": "Color",
++      "save": "Save",
++      "saving": "Saving…",
++      "toastCreated": "Habit created.",
++      "toastSaved": "Habit saved.",
++      "toastDeleted": "Habit deleted.",
++      "errorLimit": "You can have up to {max} habits.",
++      "errorSave": "Couldn't save the habit. Try again.",
++      "errorDelete": "Couldn't delete the habit. Try again.",
++      "errorLoad": "Couldn't load your habits.",
++      "errorCheckin": "Couldn't save that day. Try again.",
++      "deleteTitle": "Delete \"{name}\"?",
++      "deleteDescription": "Its streak and history are deleted too. This can't be undone.",
++      "delete": "Delete"
+     }
+   },
+   "Settings": {
+diff --git a/apps/web/messages/fr.json b/apps/web/messages/fr.json
+index 2f777c3..a2ebd09 100644
+--- a/apps/web/messages/fr.json
++++ b/apps/web/messages/fr.json
+@@ -169,7 +169,8 @@
+     "today": "Aujourd'hui",
+     "upcoming": "À venir",
+     "labels": "Étiquettes",
+-    "board": "Tableau"
++    "board": "Tableau",
++    "habits": "Habitudes"
+   },
+   "Feedback": {
+     "menu": "Envoyer un avis",
+@@ -427,6 +428,42 @@
+       "overdue": "En retard",
+       "more": "et d’autres",
+       "open": "Ouvrir Aujourd’hui"
++    },
++    "habits": {
++      "description": "De petites choses à répéter. Cochez aujourd’hui et gardez votre série.",
++      "add": "Nouvelle habitude",
++      "emptyTitle": "Pas encore d’habitude",
++      "emptyDescription": "Ajoutez-en une, comme lire ou marcher, et cochez-la chaque jour.",
++      "progressToday": "{done} sur {total} faites aujourd’hui",
++      "streak": "{count, plural, one {# jour} other {# jours}}",
++      "best": "Record : {count}",
++      "markTodayDone": "Marquer {name} comme faite aujourd’hui",
++      "markTodayUndone": "Marquer {name} comme non faite aujourd’hui",
++      "dayAria": "{name} le {date}",
++      "weekAria": "7 derniers jours de {name}",
++      "editAria": "Modifier l’habitude {name}",
++      "deleteAria": "Supprimer l’habitude {name}",
++      "createTitle": "Nouvelle habitude",
++      "editTitle": "Modifier l’habitude",
++      "dialogDescription": "Choisissez les jours prévus. Les jours de repos ne cassent jamais la série.",
++      "name": "Nom",
++      "namePlaceholder": "Lire 20 minutes",
++      "daysLabel": "Jours",
++      "daysRequired": "Choisissez au moins un jour.",
++      "color": "Couleur",
++      "save": "Enregistrer",
++      "saving": "Enregistrement…",
++      "toastCreated": "Habitude créée.",
++      "toastSaved": "Habitude enregistrée.",
++      "toastDeleted": "Habitude supprimée.",
++      "errorLimit": "Vous pouvez avoir jusqu’à {max} habitudes.",
++      "errorSave": "Impossible d’enregistrer l’habitude. Réessayez.",
++      "errorDelete": "Impossible de supprimer l’habitude. Réessayez.",
++      "errorLoad": "Impossible de charger vos habitudes.",
++      "errorCheckin": "Impossible d’enregistrer ce jour. Réessayez.",
++      "deleteTitle": "Supprimer « {name} » ?",
++      "deleteDescription": "Sa série et son historique sont aussi supprimés. Action irréversible.",
++      "delete": "Supprimer"
+     }
+   },
+   "Settings": {
+diff --git a/apps/web/src/app/[locale]/(app)/tasks/habits/page.tsx b/apps/web/src/app/[locale]/(app)/tasks/habits/page.tsx
+new file mode 100644
+index 0000000..61ac2c2
+--- /dev/null
++++ b/apps/web/src/app/[locale]/(app)/tasks/habits/page.tsx
+@@ -0,0 +1,5 @@
++import { HabitsView } from "@/features/tasks/habits-view";
++
++export default function HabitsPage() {
++  return <HabitsView />;
++}
+diff --git a/apps/web/src/features/shell/navigation.ts b/apps/web/src/features/shell/navigation.ts
+index 2458695..855ba49 100644
+--- a/apps/web/src/features/shell/navigation.ts
++++ b/apps/web/src/features/shell/navigation.ts
+@@ -6,6 +6,7 @@ import {
+   CalendarDays,
+   Columns3,
+   DatabaseBackup,
++  Flame,
+   FolderKanban,
+   Landmark,
+   LayoutDashboard,
+@@ -41,6 +42,7 @@ export type NavKey =
+   | "board"
+   | "projects"
+   | "labels"
++  | "habits"
+   | "tools";
+ 
+ export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
+@@ -72,6 +74,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
+     { key: "board", href: "/tasks/board", icon: Columns3, enabled: true },
+     { key: "projects", href: "/tasks/projects", icon: FolderKanban, enabled: true },
+     { key: "labels", href: "/tasks/labels", icon: Tag, enabled: true },
++    { key: "habits", href: "/tasks/habits", icon: Flame, enabled: true },
+   ],
+ };
+ 
+diff --git a/apps/web/src/features/tasks/habit-dialog.tsx b/apps/web/src/features/tasks/habit-dialog.tsx
+new file mode 100644
+index 0000000..92cf387
+--- /dev/null
++++ b/apps/web/src/features/tasks/habit-dialog.tsx
+@@ -0,0 +1,184 @@
++"use client";
++
++import {
++  CATEGORY_COLORS,
++  MAX_HABITS_PER_USER,
++  type CategoryColor,
++  type Habit,
++} from "@lifeos/shared";
++import { Check } from "lucide-react";
++import { useFormatter, useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { ApiRequestError } from "@/lib/api";
++import { cn } from "@/lib/utils";
++import { projectColorClasses } from "./colors";
++import { useCreateHabit, useUpdateHabit } from "./use-tasks";
++
++const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
++
++export function HabitDialog({
++  open,
++  habit,
++  onOpenChange,
++}: {
++  open: boolean;
++  /** Present when editing, absent when adding. */
++  habit?: Habit;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Tasks.habits");
++  return (
++    <Dialog open={open} onOpenChange={onOpenChange}>
++      <DialogContent data-tool="tasks" className="sm:max-w-md">
++        <DialogHeader>
++          <DialogTitle className="text-xl font-extrabold">
++            {habit ? t("editTitle") : t("createTitle")}
++          </DialogTitle>
++          <DialogDescription>{t("dialogDescription")}</DialogDescription>
++        </DialogHeader>
++        {open && <HabitForm habit={habit} onDone={() => onOpenChange(false)} />}
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function HabitForm({ habit, onDone }: { habit?: Habit; onDone: () => void }) {
++  const t = useTranslations("Tasks.habits");
++  const tc = useTranslations("Tasks");
++  const tv = useTranslations("Validation");
++  const format = useFormatter();
++  const create = useCreateHabit();
++  const update = useUpdateHabit();
++  const pending = create.isPending || update.isPending;
++
++  const [name, setName] = useState(habit?.name ?? "");
++  const [color, setColor] = useState<CategoryColor>(habit?.color ?? "green");
++  const [days, setDays] = useState<number[]>(habit?.days ?? ALL_DAYS);
++  const [missingName, setMissingName] = useState(false);
++
++  // 2026-01-04 is a Sunday, so index = weekday number.
++  const weekday = (d: number) => format.dateTime(new Date(2026, 0, 4 + d), { weekday: "short" });
++
++  function toggleDay(d: number) {
++    setDays((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d]));
++  }
++
++  function submit(event: React.FormEvent) {
++    event.preventDefault();
++    if (name.trim().length === 0) {
++      setMissingName(true);
++      return;
++    }
++    if (days.length === 0) return;
++    const callbacks = {
++      onSuccess: () => {
++        toast.success(t(habit ? "toastSaved" : "toastCreated"));
++        onDone();
++      },
++      onError: (error: Error) =>
++        toast.error(
++          error instanceof ApiRequestError && error.status === 409
++            ? t("errorLimit", { max: MAX_HABITS_PER_USER })
++            : t("errorSave"),
++        ),
++    };
++    const input = { name: name.trim(), color, days };
++    if (habit) update.mutate({ id: habit.id, input }, callbacks);
++    else create.mutate(input, callbacks);
++  }
++
++  return (
++    <form noValidate className="grid gap-5" onSubmit={submit}>
++      <div className="grid gap-2">
++        <Label htmlFor="habit-name">{t("name")}</Label>
++        <Input
++          id="habit-name"
++          dir="auto"
++          autoFocus
++          autoComplete="off"
++          maxLength={60}
++          placeholder={t("namePlaceholder")}
++          value={name}
++          onChange={(e) => setName(e.target.value)}
++          aria-invalid={missingName}
++        />
++        {missingName && (
++          <p role="alert" className="text-sm text-destructive">
++            {tv("required")}
++          </p>
++        )}
++      </div>
++
++      <fieldset className="grid gap-2">
++        <legend className="mb-1 text-sm font-bold">{t("daysLabel")}</legend>
++        <div className="flex flex-wrap gap-2">
++          {ALL_DAYS.map((d) => (
++            <button
++              key={d}
++              type="button"
++              aria-pressed={days.includes(d)}
++              onClick={() => toggleDay(d)}
++              className={cn(
++                "rounded-full border-2 px-3 py-1 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                days.includes(d)
++                  ? "border-primary bg-primary/10 text-primary"
++                  : "border-border text-muted-foreground hover:bg-muted",
++              )}
++            >
++              {weekday(d)}
++            </button>
++          ))}
++        </div>
++        {days.length === 0 && (
++          <p role="alert" className="text-sm text-destructive">
++            {t("daysRequired")}
++          </p>
++        )}
++      </fieldset>
++
++      <fieldset className="grid gap-2">
++        <legend className="mb-1 text-sm font-bold">{t("color")}</legend>
++        <div className="flex flex-wrap gap-2">
++          {CATEGORY_COLORS.map((value) => (
++            <button
++              key={value}
++              type="button"
++              role="radio"
++              aria-checked={color === value}
++              aria-label={value}
++              onClick={() => setColor(value)}
++              className={cn(
++                "grid size-9 place-items-center rounded-full border-2 text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                projectColorClasses[value].swatch,
++                color === value ? "border-foreground" : "border-transparent",
++              )}
++            >
++              {color === value && <Check aria-hidden className="size-4" />}
++            </button>
++          ))}
++        </div>
++      </fieldset>
++
++      <DialogFooter>
++        <Button type="button" variant="outline" onClick={onDone}>
++          {tc("cancel")}
++        </Button>
++        <Button type="submit" disabled={pending}>
++          {pending ? t("saving") : t("save")}
++        </Button>
++      </DialogFooter>
++    </form>
++  );
++}
+diff --git a/apps/web/src/features/tasks/habits-view.tsx b/apps/web/src/features/tasks/habits-view.tsx
+new file mode 100644
+index 0000000..96584e6
+--- /dev/null
++++ b/apps/web/src/features/tasks/habits-view.tsx
+@@ -0,0 +1,276 @@
++"use client";
++
++import { addDays, localDay, type Habit } from "@lifeos/shared";
++import { Check, Flame, Pencil, Plus, Repeat, Trash2 } from "lucide-react";
++import { useFormatter, useTranslations } from "next-intl";
++import { useState } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { cn } from "@/lib/utils";
++import { projectColorClasses } from "./colors";
++import { HabitDialog } from "./habit-dialog";
++import { useDeleteHabit, useHabitCheckin, useHabits } from "./use-tasks";
++
++const iconButton =
++  "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary";
++
++const WEEK = 7;
++
++function HabitCard({
++  habit,
++  today,
++  onEdit,
++  onDelete,
++}: {
++  habit: Habit;
++  today: string;
++  onEdit: () => void;
++  onDelete: () => void;
++}) {
++  const t = useTranslations("Tasks.habits");
++  const format = useFormatter();
++  const checkin = useHabitCheckin();
++  const done = new Set(habit.recentDone);
++  const week = Array.from({ length: WEEK }, (_, i) => addDays(today, i - (WEEK - 1)));
++  const swatch = projectColorClasses[habit.color].swatch;
++
++  function toggle(day: string) {
++    checkin.mutate(
++      { id: habit.id, input: { day, done: !done.has(day) } },
++      { onError: () => toast.error(t("errorCheckin")) },
++    );
++  }
++
++  return (
++    <li className="grid gap-4 rounded-2xl border-2 border-border bg-card p-4">
++      <div className="flex items-center gap-3">
++        <button
++          type="button"
++          role="checkbox"
++          aria-checked={habit.doneToday}
++          aria-label={
++            habit.doneToday
++              ? t("markTodayUndone", { name: habit.name })
++              : t("markTodayDone", { name: habit.name })
++          }
++          disabled={checkin.isPending}
++          onClick={() => toggle(today)}
++          className={cn(
++            "grid size-10 shrink-0 place-items-center rounded-full border-2 text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++            habit.doneToday
++              ? cn(swatch, "border-transparent")
++              : "border-border text-transparent hover:border-primary",
++          )}
++        >
++          <Check aria-hidden className="size-5" />
++        </button>
++        <div className="min-w-0 flex-1">
++          <p dir="auto" className="break-words text-lg font-extrabold">
++            {habit.name}
++          </p>
++          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
++            <span
++              className={cn(
++                "inline-flex items-center gap-1 font-bold",
++                habit.streak > 0 && "text-cat-orange",
++              )}
++            >
++              <Flame aria-hidden className="size-4" />
++              {t("streak", { count: habit.streak })}
++            </span>
++            <span>{t("best", { count: habit.bestStreak })}</span>
++            {habit.days.length < 7 && (
++              <span className="inline-flex items-center gap-1">
++                <Repeat aria-hidden className="size-3.5" />
++                {habit.days
++                  .map((d) => format.dateTime(new Date(2026, 0, 4 + d), { weekday: "short" }))
++                  .join(" · ")}
++              </span>
++            )}
++          </p>
++        </div>
++        <button
++          type="button"
++          className={iconButton}
++          onClick={onEdit}
++          aria-label={t("editAria", { name: habit.name })}
++        >
++          <Pencil aria-hidden className="size-4" />
++        </button>
++        <button
++          type="button"
++          className={cn(iconButton, "hover:text-destructive")}
++          onClick={onDelete}
++          aria-label={t("deleteAria", { name: habit.name })}
++        >
++          <Trash2 aria-hidden className="size-4" />
++        </button>
++      </div>
++
++      <ol className="grid grid-cols-7 gap-1.5" aria-label={t("weekAria", { name: habit.name })}>
++        {week.map((day) => {
++          const weekdayNum = new Date(`${day}T00:00:00Z`).getUTCDay();
++          const scheduled = habit.days.includes(weekdayNum);
++          const isDone = done.has(day);
++          const label = format.dateTime(new Date(`${day}T00:00:00`), { dateStyle: "medium" });
++          return (
++            <li key={day} className="grid justify-items-center gap-1">
++              <span className="text-xs font-bold text-muted-foreground">
++                {format.dateTime(new Date(`${day}T00:00:00`), { weekday: "narrow" })}
++              </span>
++              <button
++                type="button"
++                role="checkbox"
++                aria-checked={isDone}
++                aria-label={t("dayAria", { name: habit.name, date: label })}
++                disabled={checkin.isPending}
++                onClick={() => toggle(day)}
++                className={cn(
++                  "grid size-8 place-items-center rounded-full border-2 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
++                  isDone
++                    ? cn(swatch, "border-transparent text-white")
++                    : scheduled
++                      ? "border-border text-muted-foreground hover:border-primary"
++                      : "border-dashed border-border/60 text-muted-foreground/50 hover:border-primary",
++                  day === today && !isDone && "border-primary",
++                )}
++              >
++                {isDone ? <Check aria-hidden className="size-4" /> : Number(day.slice(8))}
++              </button>
++            </li>
++          );
++        })}
++      </ol>
++    </li>
++  );
++}
++
++function DeleteHabitDialog({
++  habit,
++  onOpenChange,
++}: {
++  habit: Habit | null;
++  onOpenChange: (open: boolean) => void;
++}) {
++  const t = useTranslations("Tasks.habits");
++  const tc = useTranslations("Tasks");
++  const remove = useDeleteHabit();
++  return (
++    <Dialog open={!!habit} onOpenChange={onOpenChange}>
++      {habit && (
++        <DialogContent data-tool="tasks" className="sm:max-w-md">
++          <DialogHeader>
++            <DialogTitle className="text-xl font-extrabold" dir="auto">
++              {t("deleteTitle", { name: habit.name })}
++            </DialogTitle>
++            <DialogDescription>{t("deleteDescription")}</DialogDescription>
++          </DialogHeader>
++          <DialogFooter>
++            <Button variant="outline" onClick={() => onOpenChange(false)}>
++              {tc("cancel")}
++            </Button>
++            <Button
++              variant="destructive"
++              disabled={remove.isPending}
++              onClick={() =>
++                remove.mutate(habit.id, {
++                  onSuccess: () => {
++                    toast.success(t("toastDeleted"));
++                    onOpenChange(false);
++                  },
++                  onError: () => toast.error(t("errorDelete")),
++                })
++              }
++            >
++              {t("delete")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      )}
++    </Dialog>
++  );
++}
++
++export function HabitsView() {
++  const t = useTranslations("Tasks.habits");
++  const tc = useTranslations("Common");
++  const today = localDay(new Date());
++  const { data, isPending, isError, refetch } = useHabits(today);
++  // null = closed, {} = add, { habit } = edit
++  const [dialog, setDialog] = useState<{ habit?: Habit } | null>(null);
++  const [deleting, setDeleting] = useState<Habit | null>(null);
++  const habits = data?.habits ?? [];
++  const doneCount = habits.filter((h) => h.doneToday).length;
++
++  return (
++    <div className="mx-auto grid max-w-3xl gap-6">
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <p className="max-w-xl text-muted-foreground">{t("description")}</p>
++        <Button onClick={() => setDialog({})}>
++          <Plus aria-hidden />
++          {t("add")}
++        </Button>
++      </div>
++
++      {isPending && <p className="text-muted-foreground">{tc("loading")}</p>}
++      {isError && (
++        <div className="flex flex-wrap items-center gap-3">
++          <p role="alert" className="text-destructive">
++            {t("errorLoad")}
++          </p>
++          <Button variant="outline" size="sm" onClick={() => refetch()}>
++            {tc("retry")}
++          </Button>
++        </div>
++      )}
++
++      {data && habits.length === 0 && (
++        <section className="grid justify-items-start gap-3 rounded-3xl border-2 border-dashed border-border bg-card p-8">
++          <span className="grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
++            <Flame aria-hidden className="size-6" />
++          </span>
++          <h2 className="text-xl">{t("emptyTitle")}</h2>
++          <p className="text-muted-foreground">{t("emptyDescription")}</p>
++          <Button onClick={() => setDialog({})}>
++            <Plus aria-hidden />
++            {t("add")}
++          </Button>
++        </section>
++      )}
++
++      {habits.length > 0 && (
++        <>
++          <p className="font-bold text-muted-foreground">
++            {t("progressToday", { done: doneCount, total: habits.length })}
++          </p>
++          <ul className="grid gap-3">
++            {habits.map((habit) => (
++              <HabitCard
++                key={habit.id}
++                habit={habit}
++                today={today}
++                onEdit={() => setDialog({ habit })}
++                onDelete={() => setDeleting(habit)}
++              />
++            ))}
++          </ul>
++        </>
++      )}
++
++      <HabitDialog
++        open={dialog !== null}
++        habit={dialog?.habit}
++        onOpenChange={(open) => !open && setDialog(null)}
++      />
++      <DeleteHabitDialog habit={deleting} onOpenChange={(open) => !open && setDeleting(null)} />
++    </div>
++  );
++}
+diff --git a/apps/web/src/features/tasks/use-tasks.ts b/apps/web/src/features/tasks/use-tasks.ts
+index 4cf1834..775cd5a 100644
+--- a/apps/web/src/features/tasks/use-tasks.ts
++++ b/apps/web/src/features/tasks/use-tasks.ts
+@@ -2,9 +2,13 @@
+ 
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import type {
++  CreateHabitInput,
++  HabitCheckinInput,
+   CreateLabelInput,
+   CreateProjectInput,
+   CreateTaskInput,
++  Habit,
++  HabitsResponse,
+   Label,
+   LabelsResponse,
+   Project,
+@@ -12,6 +16,7 @@ import type {
+   Task,
+   TaskSettings,
+   TasksResponse,
++  UpdateHabitInput,
+   UpdateLabelInput,
+   UpdateProjectInput,
+   UpdateTaskInput,
+@@ -172,3 +177,48 @@ export function useUpdateTaskSettings() {
+     onSuccess: (data) => qc.setQueryData(taskSettingsKey, data),
+   });
+ }
++
++export const habitsKey = [...tasksKey, "habits"] as const;
++
++/** `today` is the user's own day (YYYY-MM-DD): streaks depend on their time zone. */
++export function useHabits(today: string) {
++  return useQuery({
++    queryKey: [...habitsKey, today] as const,
++    queryFn: () => api<HabitsResponse>(`/tasks/habits?today=${today}`),
++  });
++}
++
++export function useCreateHabit() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (input: CreateHabitInput) =>
++      api<Habit>("/tasks/habits", { method: "POST", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++export function useUpdateHabit() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: UpdateHabitInput }) =>
++      api<Habit>(`/tasks/habits/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
++
++export function useDeleteHabit() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: (id: string) => api<void>(`/tasks/habits/${id}`, { method: "DELETE" }),
++    onSuccess,
++  });
++}
++
++export function useHabitCheckin() {
++  const onSuccess = useRefresh();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: HabitCheckinInput }) =>
++      api<void>(`/tasks/habits/${id}/checkins`, { method: "POST", body: JSON.stringify(input) }),
++    onSuccess,
++  });
++}
+diff --git a/packages/shared/src/habits.ts b/packages/shared/src/habits.ts
+new file mode 100644
+index 0000000..6ea61b9
+--- /dev/null
++++ b/packages/shared/src/habits.ts
+@@ -0,0 +1,98 @@
++import { z } from "zod";
++import { categoryColorSchema } from "./categories";
++import { addDays } from "./task-days";
++import { transactionDateSchema } from "./transactions";
++
++export const MAX_HABITS_PER_USER = 30;
++/** How far back streaks are counted. A longer run shows as this many days. */
++export const HABIT_LOOKBACK_DAYS = 366;
++/** How far back a check-in may be added or removed. */
++export const HABIT_EDIT_DAYS = 30;
++/** How many recent days a habit lists as done, for its week strip. */
++export const HABIT_RECENT_DAYS = 14;
++
++const idSchema = z.cuid();
++export const habitIdSchema = idSchema;
++
++/** Days of the week a habit is due: 0 = Sunday ... 6 = Saturday. */
++export const weekdaySchema = z.number().int().min(0).max(6);
++export const habitDaysSchema = z
++  .array(weekdaySchema)
++  .min(1)
++  .max(7)
++  .refine((d) => new Set(d).size === d.length, "Days must not repeat");
++
++const nameSchema = z.string().trim().min(1).max(60);
++
++export const habitSchema = z.object({
++  id: z.string(),
++  name: z.string(),
++  color: categoryColorSchema,
++  /** Sorted weekdays the habit is due. */
++  days: z.array(weekdaySchema),
++  /** Scheduled days done in a row, up to today. A pending today does not break it yet. */
++  streak: z.number().int().nonnegative(),
++  bestStreak: z.number().int().nonnegative(),
++  doneToday: z.boolean(),
++  /** Days (YYYY-MM-DD) done within the last HABIT_RECENT_DAYS days. */
++  recentDone: z.array(transactionDateSchema),
++  createdAt: z.iso.datetime(),
++});
++export type Habit = z.infer<typeof habitSchema>;
++
++export const habitsResponseSchema = z.object({ habits: z.array(habitSchema) });
++export type HabitsResponse = z.infer<typeof habitsResponseSchema>;
++
++/** The user's own "today": streaks depend on their time zone, so the browser says which day it is. */
++export const listHabitsQuerySchema = z.object({ today: transactionDateSchema });
++export type ListHabitsQuery = z.infer<typeof listHabitsQuerySchema>;
++
++export const createHabitSchema = z.strictObject({
++  name: nameSchema,
++  color: categoryColorSchema.default("green"),
++  days: habitDaysSchema.default([0, 1, 2, 3, 4, 5, 6]),
++});
++export type CreateHabitInput = z.input<typeof createHabitSchema>;
++
++export const updateHabitSchema = z.strictObject({
++  name: nameSchema.optional(),
++  color: categoryColorSchema.optional(),
++  days: habitDaysSchema.optional(),
++});
++export type UpdateHabitInput = z.input<typeof updateHabitSchema>;
++
++export const habitCheckinSchema = z.strictObject({
++  day: transactionDateSchema,
++  /** true marks the day done, false clears it. */
++  done: z.boolean(),
++});
++export type HabitCheckinInput = z.input<typeof habitCheckinSchema>;
++
++const weekdayOf = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay();
++
++/**
++ * Streaks of one habit. A day done always counts. A scheduled day not done breaks the run, except
++ * today, which is still open. Days off neither break nor extend it.
++ */
++export function habitStats(
++  days: readonly number[],
++  doneDays: Iterable<string>,
++  today: string,
++): { streak: number; bestStreak: number; doneToday: boolean } {
++  const done = new Set(doneDays);
++  const due = (day: string) => days.includes(weekdayOf(day));
++  const start = addDays(today, -(HABIT_LOOKBACK_DAYS - 1));
++
++  let run = 0;
++  let best = 0;
++  for (let day = start; day <= today; day = addDays(day, 1)) {
++    if (done.has(day)) {
++      run += 1;
++      best = Math.max(best, run);
++    } else if (due(day) && day !== today) {
++      run = 0;
++    }
++  }
++  // `run` now is the streak: today pending (or off) leaves it standing, a missed scheduled day reset it.
++  return { streak: run, bestStreak: best, doneToday: done.has(today) };
++}
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index 8f7bd48..ca3a0cc 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -17,3 +17,4 @@ export * from "./rates";
+ export * from "./feedback";
+ export * from "./tasks";
+ export * from "./task-days";
++export * from "./habits";

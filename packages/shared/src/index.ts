@@ -17,3 +17,4 @@ export * from "./rates";
 export * from "./feedback";
 export * from "./tasks";
 export * from "./task-days";
+export * from "./habits";
