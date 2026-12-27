@@ -11,7 +11,39 @@ model Exercise {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  templateItems WorkoutTemplateItem[]
+
   @@unique([userId, catalogSlug])
   @@index([userId, archivedAt])
   @@map("training_exercises")
+}
+
+model WorkoutTemplate {
+  id        String                @id @default(cuid())
+  userId    String
+  name      String
+  notes     String?
+  createdAt DateTime              @default(now())
+  updatedAt DateTime              @updatedAt
+  items     WorkoutTemplateItem[]
+
+  @@index([userId])
+  @@map("training_templates")
+}
+
+model WorkoutTemplateItem {
+  id              String          @id @default(cuid())
+  templateId      String
+  template        WorkoutTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  exerciseId      String
+  exercise        Exercise        @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+  position        Int
+  sets            Int
+  reps            Int?
+  weightKg        Float?
+  durationSeconds Int?
+
+  @@index([templateId, position])
+  @@index([exerciseId])
+  @@map("training_template_items")
 }
