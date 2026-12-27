@@ -212,7 +212,8 @@
     "noNotifications": "You're all caught up.",
     "collapseSidebar": "Collapse sidebar",
     "expandSidebar": "Expand sidebar",
-    "addTool": "Add a tool"
+    "addTool": "Add a tool",
+    "notificationsCount": "Notifications ({count} tasks due)"
   },
   "Onboarding": {
     "next": "Next",
@@ -403,6 +404,29 @@
       "dragAria": "Drag {title}",
       "moveAria": "Move {title} to",
       "empty": "Nothing here"
+    },
+    "repeat": {
+      "label": "Repeat",
+      "none": "Doesn't repeat",
+      "daily": "Every day",
+      "weekdays": "Every weekday",
+      "weekly": "Every week",
+      "monthly": "Every month",
+      "aria": "Repeats: {rule}",
+      "needsDue": "Pick a due date to make it repeat."
+    },
+    "reminders": {
+      "title": "Morning email",
+      "description": "Get one email each morning with what is due today or overdue.",
+      "toastOn": "Morning email turned on.",
+      "toastOff": "Morning email turned off.",
+      "error": "Couldn't save that. Try again."
+    },
+    "notifications": {
+      "heading": "Due today or overdue ({count})",
+      "overdue": "Overdue",
+      "more": "and more",
+      "open": "Open Today"
     }
   },
   "Settings": {

@@ -1,4 +1,4 @@
-import type { Task } from "./tasks";
+import type { Task, TaskRecurrence } from "./tasks";
 
 /** A Date as YYYY-MM-DD in the time zone it is read in (the user's, when called in the browser). */
 export function localDay(now: Date): string {
@@ -12,6 +12,36 @@ export function addDays(day: string, by: number): string {
   const [y, m, d] = day.split("-").map(Number);
   const out = new Date(Date.UTC(y, m - 1, d + by));
   return out.toISOString().slice(0, 10);
+}
+
+/** Moves a YYYY-MM-DD day by whole months, keeping the day of the month or the last day if it is shorter. */
+export function addMonths(day: string, by: number): string {
+  const [y, m, d] = day.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m - 1 + by + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + by, Math.min(d, lastDay))).toISOString().slice(0, 10);
+}
+
+function step(day: string, rule: TaskRecurrence): string {
+  if (rule === "daily") return addDays(day, 1);
+  if (rule === "weekly") return addDays(day, 7);
+  if (rule === "monthly") return addMonths(day, 1);
+  // weekdays: the next Monday to Friday.
+  let next = addDays(day, 1);
+  for (;;) {
+    const weekday = new Date(`${next}T00:00:00Z`).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) return next;
+    next = addDays(next, 1);
+  }
+}
+
+/**
+ * The due day of the next copy of a repeating task: one step after `due`, and if that is still not
+ * after `today` (the task was done late), the first step that is. Done early still gives the step after `due`.
+ */
+export function nextDueDay(due: string, rule: TaskRecurrence, today: string): string {
+  let next = step(due, rule);
+  while (next <= today) next = step(next, rule);
+  return next;
 }
 
 export type TaskBuckets = {

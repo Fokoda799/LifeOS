@@ -1,4 +1,11 @@
-import { addDays, bucketTasks, localDay, type Task } from '@lifeos/shared';
+import {
+  addDays,
+  addMonths,
+  bucketTasks,
+  localDay,
+  nextDueDay,
+  type Task,
+} from '@lifeos/shared';
 import { describe, expect, it } from 'vitest';
 
 const task = (id: string, dueDate: string | null, done = false): Task => ({
@@ -7,6 +14,7 @@ const task = (id: string, dueDate: string | null, done = false): Task => ({
   title: id,
   notes: null,
   dueDate,
+  recurrence: null,
   completedAt: done ? '2026-12-01T00:00:00.000Z' : null,
   status: done ? 'done' : 'todo',
   priority: 0,
@@ -69,5 +77,39 @@ describe('bucketTasks', () => {
       ...b.upcoming.flatMap((g) => g.tasks),
     ].map((t) => t.id);
     expect(ids).not.toContain('finished');
+  });
+});
+
+describe('addMonths', () => {
+  it('keeps the day, or the last day of a shorter month', () => {
+    expect(addMonths('2026-01-15', 1)).toBe('2026-02-15');
+    expect(addMonths('2026-01-31', 1)).toBe('2026-02-28');
+    expect(addMonths('2028-01-31', 1)).toBe('2028-02-29');
+    expect(addMonths('2026-12-31', 1)).toBe('2027-01-31');
+  });
+});
+
+describe('nextDueDay', () => {
+  it('steps once from the due day when done on time or early', () => {
+    expect(nextDueDay('2026-12-24', 'daily', '2026-12-24')).toBe('2026-12-25');
+    expect(nextDueDay('2026-12-24', 'weekly', '2026-12-20')).toBe('2026-12-31');
+    expect(nextDueDay('2026-12-24', 'monthly', '2026-12-24')).toBe(
+      '2027-01-24',
+    );
+  });
+
+  it('catches up when done late, never returning a day in the past', () => {
+    expect(nextDueDay('2026-12-01', 'daily', '2026-12-10')).toBe('2026-12-11');
+    expect(nextDueDay('2026-12-01', 'weekly', '2026-12-10')).toBe('2026-12-15');
+  });
+
+  it('weekdays skips the weekend', () => {
+    // 2026-12-25 is a Friday.
+    expect(nextDueDay('2026-12-25', 'weekdays', '2026-12-25')).toBe(
+      '2026-12-28',
+    );
+    expect(nextDueDay('2026-12-23', 'weekdays', '2026-12-23')).toBe(
+      '2026-12-24',
+    );
   });
 });

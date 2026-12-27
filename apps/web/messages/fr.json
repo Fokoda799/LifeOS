@@ -212,7 +212,8 @@
     "noNotifications": "Vous êtes à jour.",
     "collapseSidebar": "Réduire la barre latérale",
     "expandSidebar": "Développer la barre latérale",
-    "addTool": "Ajouter un outil"
+    "addTool": "Ajouter un outil",
+    "notificationsCount": "Notifications ({count} tâches à faire)"
   },
   "Onboarding": {
     "next": "Suivant",
@@ -403,6 +404,29 @@
       "dragAria": "Déplacer {title}",
       "moveAria": "Déplacer {title} vers",
       "empty": "Rien ici"
+    },
+    "repeat": {
+      "label": "Répéter",
+      "none": "Ne se répète pas",
+      "daily": "Tous les jours",
+      "weekdays": "Tous les jours ouvrés",
+      "weekly": "Toutes les semaines",
+      "monthly": "Tous les mois",
+      "aria": "Se répète : {rule}",
+      "needsDue": "Choisissez une échéance pour la répéter."
+    },
+    "reminders": {
+      "title": "E-mail du matin",
+      "description": "Recevez un e-mail chaque matin avec ce qui est à faire aujourd’hui ou en retard.",
+      "toastOn": "E-mail du matin activé.",
+      "toastOff": "E-mail du matin désactivé.",
+      "error": "Impossible d’enregistrer. Réessayez."
+    },
+    "notifications": {
+      "heading": "À faire aujourd’hui ou en retard ({count})",
+      "overdue": "En retard",
+      "more": "et d’autres",
+      "open": "Ouvrir Aujourd’hui"
     }
   },
   "Settings": {

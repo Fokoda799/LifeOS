@@ -30,7 +30,7 @@ code=$(status "$WEB/api/v1/cron/recurring")
 { [ "$code" = "401" ] || [ "$code" = "404" ]; }; check "cron endpoint refuses callers without the secret" $? "got $code"
 
 if [ -n "$CRON_SECRET" ]; then
-  for job in recurring tool-data-purge; do
+  for job in recurring task-reminders tool-data-purge; do
     out=$(curl -s -H "Authorization: Bearer $CRON_SECRET" "$WEB/api/v1/cron/$job")
     echo "$out" | grep -q '"ok":true'; check "cron job $job runs" $? "got: $out"
   done

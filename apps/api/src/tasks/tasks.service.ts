@@ -6,17 +6,25 @@ import {
 } from '@nestjs/common';
 import {
   MAX_SUBTASKS_PER_TASK,
+  nextDueDay,
   MAX_TASKS_PER_USER,
   TASKS_LIST_LIMIT,
   type CreateTaskInput,
   type ListTasksQuery,
   type Task,
+  type TaskRecurrence,
   type TaskStatus,
   type TasksResponse,
   type UpdateTaskInput,
 } from '@lifeos/shared';
 import { PrismaService } from '../prisma/prisma.service';
-import { toDbDay, toLabelDto, toProjectDto, toTaskDto } from './tasks.mapper';
+import {
+  fromDbDay,
+  toDbDay,
+  toLabelDto,
+  toProjectDto,
+  toTaskDto,
+} from './tasks.mapper';
 
 const WITH_LABELS = { labels: { select: { labelId: true } } } as const;
 
@@ -85,7 +93,13 @@ export class TasksService {
       );
     }
 
+    if (input.recurrence && !input.dueDate) {
+      throw new BadRequestException('A repeating task needs a due date.');
+    }
     if (input.parentId) {
+      if (input.recurrence) {
+        throw new BadRequestException('A subtask cannot repeat.');
+      }
       // A subtask: a title and notes, in a top-level task of the user's own.
       const parent = await this.prisma.task.findFirst({
         where: { id: input.parentId, userId, parentId: null },
@@ -122,6 +136,7 @@ export class TasksService {
         projectId: input.projectId ?? null,
         dueDate: input.dueDate ? toDbDay(input.dueDate) : null,
         priority: input.priority ?? 0,
+        recurrence: input.recurrence ?? null,
         ...(labelIds.length && {
           labels: { create: labelIds.map((labelId) => ({ labelId })) },
         }),
@@ -137,13 +152,15 @@ export class TasksService {
     input: UpdateTaskInput,
   ): Promise<Task> {
     const existing = await this.getOwned(userId, id);
-    const { completed, status, notes, dueDate, labelIds, ...rest } = input;
+    const { completed, status, recurrence, notes, dueDate, labelIds, ...rest } =
+      input;
 
     if (
       existing.parentId &&
       (rest.projectId !== undefined ||
         rest.priority !== undefined ||
         dueDate !== undefined ||
+        recurrence !== undefined ||
         labelIds !== undefined)
     ) {
       throw new BadRequestException(
@@ -160,6 +177,17 @@ export class TasksService {
         'Send either completed or status, not both.',
       );
     }
+    const nextRecurrence =
+      recurrence !== undefined ? recurrence : existing.recurrence;
+    const nextDue =
+      dueDate !== undefined
+        ? dueDate
+        : existing.dueDate
+          ? fromDbDay(existing.dueDate)
+          : null;
+    if (nextRecurrence && !nextDue) {
+      throw new BadRequestException('A repeating task needs a due date.');
+    }
     if (input.projectId) await this.assertProject(userId, input.projectId);
     const labels = labelIds ? [...new Set(labelIds)] : undefined;
     if (labels?.length) await this.assertLabels(userId, labels);
@@ -170,21 +198,33 @@ export class TasksService {
       ...(dueDate !== undefined && {
         dueDate: dueDate ? toDbDay(dueDate) : null,
       }),
+      ...(recurrence !== undefined && { recurrence }),
       ...this.completion(existing, completed, status),
     };
+    // Finishing a repeating task starts the next one. The status guard makes a double click
+    // (two requests at once) finish it, and so spawn the next one, only once.
+    const finishing = data.status === 'done' && existing.status !== 'done';
+    const where = finishing
+      ? { id, userId, status: { not: 'done' as const } }
+      : { id, userId };
+    let changed = 1;
     if (labels) {
-      await this.prisma.$transaction([
-        this.prisma.task.updateMany({ where: { id, userId }, data }),
+      const [result] = await this.prisma.$transaction([
+        this.prisma.task.updateMany({ where, data }),
         this.prisma.taskLabelLink.deleteMany({ where: { taskId: id } }),
         this.prisma.taskLabelLink.createMany({
           data: labels.map((labelId) => ({ taskId: id, labelId })),
         }),
       ]);
+      changed = result?.count ?? 1;
     } else {
-      await this.prisma.task.updateMany({ where: { id, userId }, data });
+      changed = (await this.prisma.task.updateMany({ where, data })).count;
     }
 
     const row = await this.getOwned(userId, id);
+    if (finishing && changed === 1 && row.recurrence && row.dueDate) {
+      await this.spawnNext(userId, row);
+    }
     const counts = await this.subtaskCounts(userId, [id]);
     return toTaskDto(row, counts.get(id));
   }
@@ -229,6 +269,46 @@ export class TasksService {
       ),
       tasks: tasks.map((t: Parameters<typeof toTaskDto>[0]) => toTaskDto(t)),
     };
+  }
+
+  /** The next copy of a repeating task that was just finished: same details, next due day, not done. */
+  private async spawnNext(
+    userId: string,
+    done: {
+      title: string;
+      notes: string | null;
+      projectId: string | null;
+      dueDate: Date | null;
+      priority: number;
+      recurrence: TaskRecurrence | null;
+      labels?: { labelId: string }[];
+    },
+  ) {
+    if (!done.recurrence || !done.dueDate) return;
+    const count = await this.prisma.task.count({ where: { userId } });
+    if (count >= MAX_TASKS_PER_USER) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const labelIds = (done.labels ?? []).map((l) => l.labelId);
+    await this.prisma.task.create({
+      data: {
+        userId,
+        title: done.title,
+        notes: done.notes,
+        projectId: done.projectId,
+        priority: done.priority,
+        recurrence: done.recurrence,
+        dueDate: toDbDay(
+          nextDueDay(
+            fromDbDay(done.dueDate),
+            done.recurrence as 'daily',
+            today,
+          ),
+        ),
+        ...(labelIds.length && {
+          labels: { create: labelIds.map((labelId) => ({ labelId })) },
+        }),
+      },
+    });
   }
 
   /**

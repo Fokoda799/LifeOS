@@ -13,6 +13,8 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { DueTasksList, useDueTasks } from "@/features/tasks/due-notifications";
+import { useAddedToolIds } from "@/features/tools/use-user-tools";
 import type { ToolId } from "@/features/tools/registry";
 import { SidebarContent } from "./sidebar-content";
 import { usePathname } from "@/i18n/navigation";
@@ -31,6 +33,7 @@ export function Topbar({
   const t = useTranslations("Nav");
   const [menuOpen, setMenuOpen] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
+  const due = useDueTasks(useAddedToolIds().has("tasks"));
   const pathname = usePathname();
   const currentNavItem = navFor(activeTool).find((item) => item.href === pathname);
   const title = currentNavItem ? t(currentNavItem.key) : t("dashboard");
@@ -77,8 +80,25 @@ export function Topbar({
 
         <Dialog open={notificationOpen} onOpenChange={setNotificationOpen}>
           <DialogTrigger asChild>
-            <Button variant="outline" size="icon-sm" aria-label={ts("notifications")}>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              className="relative"
+              aria-label={
+                due.length > 0
+                  ? ts("notificationsCount", { count: due.length })
+                  : ts("notifications")
+              }
+            >
               <Bell aria-hidden />
+              {due.length > 0 && (
+                <span
+                  aria-hidden
+                  className="absolute -end-1.5 -top-1.5 grid min-w-4 place-items-center rounded-full bg-destructive px-1 text-[10px] font-extrabold leading-4 text-white"
+                >
+                  {due.length > 9 ? "9+" : due.length}
+                </span>
+              )}
             </Button>
           </DialogTrigger>
           <DialogContent className="sm:max-w-106.25">
@@ -86,7 +106,11 @@ export function Topbar({
               <DialogTitle>{ts("notifications")}</DialogTitle>
               <DialogDescription>{ts("notificationsDescription")}</DialogDescription>
             </DialogHeader>
-            <p className="p-4 text-center text-muted-foreground">{ts("noNotifications")}</p>
+            {due.length > 0 ? (
+              <DueTasksList tasks={due} onNavigate={() => setNotificationOpen(false)} />
+            ) : (
+              <p className="p-4 text-center text-muted-foreground">{ts("noNotifications")}</p>
+            )}
           </DialogContent>
         </Dialog>
       </div>

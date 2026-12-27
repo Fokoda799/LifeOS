@@ -109,20 +109,28 @@ describe('TasksDataPurger', () => {
         .fn()
         .mockImplementation(async () => void order.push('labels')),
     };
+    const settings = {
+      removeAllForUser: vi
+        .fn()
+        .mockImplementation(async () => void order.push('settings')),
+      exportOne: vi.fn().mockResolvedValue({ emailReminders: true }),
+    };
     const purger = new TasksDataPurger(
       registry as never,
       projects as never,
       labels as never,
       tasks as never,
+      settings as never,
     );
     purger.onModuleInit();
     expect(registry.register).toHaveBeenCalledWith(purger);
     expect(purger.toolId).toBe('tasks');
     await purger.purge('u1');
-    expect(order).toEqual(['tasks', 'projects', 'labels']);
+    expect(order).toEqual(['tasks', 'projects', 'labels', 'settings']);
     await expect(purger.export('u1')).resolves.toEqual({
       projects: [],
       tasks: [],
+      settings: { emailReminders: true },
     });
   });
 });

@@ -5,6 +5,7 @@ import {
 } from '../users/tools/tool-data';
 import { LabelsService } from './labels.service';
 import { ProjectsService } from './projects.service';
+import { TaskSettingsService } from './task-settings.service';
 import { TasksService } from './tasks.service';
 
 @Injectable()
@@ -16,14 +17,18 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
     private readonly projects: ProjectsService,
     private readonly labels: LabelsService,
     private readonly tasks: TasksService,
+    private readonly settings: TaskSettingsService,
   ) {}
 
   onModuleInit() {
     this.registry.register(this);
   }
 
-  export(userId: string) {
-    return this.tasks.exportAll(userId);
+  async export(userId: string) {
+    return {
+      ...(await this.tasks.exportAll(userId)),
+      settings: await this.settings.exportOne(userId),
+    };
   }
 
   /** Tasks first (their label links and subtasks cascade), then projects and labels. New Tasks tables go here (children first). */
@@ -31,5 +36,6 @@ export class TasksDataPurger implements ToolDataPurger, OnModuleInit {
     await this.tasks.removeAllForUser(userId);
     await this.projects.removeAllForUser(userId);
     await this.labels.removeAllForUser(userId);
+    await this.settings.removeAllForUser(userId);
   }
 }

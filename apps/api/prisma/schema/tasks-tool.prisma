@@ -30,13 +30,15 @@ model Task {
   priority  Int             @default(0)
   parentId  String?
   parent    Task?           @relation("Subtasks", fields: [parentId], references: [id], onDelete: Cascade)
-  subtasks  Task[]          @relation("Subtasks")
-  labels    TaskLabelLink[]
-  status TaskStatus @default(todo)
-  @@index([userId, status])
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
+  subtasks  Task[]          @relation("Subtasks")
+  labels    TaskLabelLink[]
+  status TaskStatus @default(todo)
+  recurrence TaskRecurrence?
+
+  @@index([userId, status])
   @@index([userId, completedAt])
   @@index([userId, projectId])
   @@index([userId, dueDate])
@@ -67,4 +69,18 @@ model TaskLabelLink {
   @@map("task_label_links")
 }
 
+enum TaskRecurrence {
+  daily
+  weekdays
+  weekly
+  monthly
+}
 
+model TaskSettings {
+  userId         String    @id
+  emailReminders Boolean   @default(false)
+  lastReminderOn DateTime? @db.Date
+  updatedAt      DateTime  @updatedAt
+
+  @@map("task_settings")
+}
