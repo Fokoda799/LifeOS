@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowLeftRight,
   Blocks,
   Coins,
@@ -47,6 +48,7 @@ export type NavKey =
   | "habits"
   | "exercises"
   | "templates"
+  | "sessions"
   | "tools";
 
 export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
@@ -83,6 +85,7 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
   training: [
     { key: "exercises", href: "/training", icon: Dumbbell, enabled: true },
     { key: "templates", href: "/training/templates", icon: ClipboardList, enabled: true },
+    { key: "sessions", href: "/training/sessions", icon: Activity, enabled: true },
   ],
 };
 

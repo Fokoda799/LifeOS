@@ -35,7 +35,10 @@ export function Topbar({
   const [notificationOpen, setNotificationOpen] = useState(false);
   const due = useDueTasks(useAddedToolIds().has("tasks"));
   const pathname = usePathname();
-  const currentNavItem = navFor(activeTool).find((item) => item.href === pathname);
+  // Longest match, so a detail page (/training/sessions/abc) still gets its section's title.
+  const currentNavItem = navFor(activeTool)
+    .filter((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
+    .sort((a, b) => b.href.length - a.href.length)[0];
   const title = currentNavItem ? t(currentNavItem.key) : t("dashboard");
   const locale = useLocale();
   const rtl = isRtl(locale);
