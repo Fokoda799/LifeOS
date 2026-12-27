@@ -4,10 +4,12 @@ import {
   MAX_LABELS_PER_TASK,
   MAX_TASKS_PER_USER,
   TASK_PRIORITIES,
+  TASK_RECURRENCES,
   type Label as TaskLabel,
   type Project,
   type Task,
   type TaskPriority,
+  type TaskRecurrence,
 } from "@lifeos/shared";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -86,6 +88,7 @@ function TaskForm({
   const [notes, setNotes] = useState(task.notes ?? "");
   const [projectId, setProjectId] = useState(task.projectId ?? INBOX);
   const [dueDate, setDueDate] = useState(task.dueDate ?? "");
+  const [recurrence, setRecurrence] = useState<TaskRecurrence | "none">(task.recurrence ?? "none");
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [labelIds, setLabelIds] = useState<string[]>(task.labelIds);
   const [missingTitle, setMissingTitle] = useState(false);
@@ -120,6 +123,8 @@ function TaskForm({
           ...(!isSubtask && {
             projectId: projectId === INBOX ? null : projectId,
             dueDate: dueDate || null,
+            // Repeating counts from the due day, so no due day means no repeat.
+            recurrence: dueDate && recurrence !== "none" ? recurrence : null,
             priority,
             labelIds,
           }),
@@ -205,6 +210,21 @@ function TaskForm({
                 </Button>
               )}
             </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="task-repeat">{t("repeat.label")}</Label>
+            <OptionSelect
+              id="task-repeat"
+              value={dueDate ? recurrence : "none"}
+              onValueChange={(v) => setRecurrence(v as TaskRecurrence | "none")}
+              disabled={!dueDate}
+              options={[
+                { value: "none", label: t("repeat.none") },
+                ...TASK_RECURRENCES.map((r) => ({ value: r, label: t(`repeat.${r}`) })),
+              ]}
+            />
+            {!dueDate && <p className="text-sm text-muted-foreground">{t("repeat.needsDue")}</p>}
           </div>
 
           <fieldset className="grid gap-2">

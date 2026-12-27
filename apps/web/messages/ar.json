@@ -212,7 +212,8 @@
     "noNotifications": "لا توجد إشعارات جديدة.",
     "collapseSidebar": "طيّ الشريط الجانبي",
     "expandSidebar": "توسيع الشريط الجانبي",
-    "addTool": "إضافة أداة"
+    "addTool": "إضافة أداة",
+    "notificationsCount": "الإشعارات ({count} مهام مستحقة)"
   },
   "Onboarding": {
     "next": "التالي",
@@ -403,6 +404,29 @@
       "dragAria": "اسحب {title}",
       "moveAria": "انقل {title} إلى",
       "empty": "لا شيء هنا"
+    },
+    "repeat": {
+      "label": "التكرار",
+      "none": "لا تتكرر",
+      "daily": "كل يوم",
+      "weekdays": "كل يوم عمل",
+      "weekly": "كل أسبوع",
+      "monthly": "كل شهر",
+      "aria": "تتكرر: {rule}",
+      "needsDue": "اختر تاريخ استحقاق لتكرار المهمة."
+    },
+    "reminders": {
+      "title": "رسالة الصباح",
+      "description": "احصل كل صباح على رسالة بالمهام المستحقة اليوم أو المتأخرة.",
+      "toastOn": "تم تفعيل رسالة الصباح.",
+      "toastOff": "تم إيقاف رسالة الصباح.",
+      "error": "تعذّر الحفظ. حاول مرة أخرى."
+    },
+    "notifications": {
+      "heading": "مستحقة اليوم أو متأخرة ({count})",
+      "overdue": "متأخرة",
+      "more": "والمزيد",
+      "open": "فتح اليوم"
     }
   },
   "Settings": {

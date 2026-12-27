@@ -16,6 +16,7 @@ type TaskRow = {
   dueDate: Date | null;
   completedAt: Date | null;
   status: string;
+  recurrence: string | null;
   priority: number;
   parentId: string | null;
   labels?: { labelId: string }[];
@@ -26,7 +27,7 @@ type LabelRow = { id: string; name: string; color: string; createdAt: Date };
 
 /** A calendar day ("2026-12-24") stored as UTC midnight. */
 export const toDbDay = (day: string) => new Date(`${day}T00:00:00.000Z`);
-const fromDbDay = (date: Date) => date.toISOString().slice(0, 10);
+export const fromDbDay = (date: Date) => date.toISOString().slice(0, 10);
 
 export function toProjectDto(row: ProjectRow, openTasks = 0): Project {
   return {
@@ -51,6 +52,7 @@ export function toTaskDto(
     dueDate: row.dueDate ? fromDbDay(row.dueDate) : null,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
     status: row.status as Task['status'],
+    recurrence: row.recurrence as Task['recurrence'],
     priority: row.priority as Task['priority'],
     labelIds: (row.labels ?? []).map((l) => l.labelId),
     parentId: row.parentId,

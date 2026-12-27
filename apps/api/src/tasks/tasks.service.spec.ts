@@ -16,6 +16,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   dueDate: null,
   completedAt: null,
   status: 'todo',
+  recurrence: null,
   priority: 0,
   parentId: null,
   labels: [],
@@ -166,6 +167,98 @@ describe('TasksService.create', () => {
   });
 });
 
+describe('TasksService recurrence', () => {
+  const finishing = (over: Record<string, unknown> = {}) =>
+    row({
+      recurrence: 'weekly',
+      dueDate: new Date('2026-12-20T00:00:00.000Z'),
+      labels: [{ labelId: 'l1' }],
+      ...over,
+    });
+
+  it('creates the next task when a repeating task is finished', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue(finishing());
+    await service.update('u1', 't1', { completed: true });
+    expect(prisma.task.updateMany.mock.calls[0][0].where).toEqual({
+      id: 't1',
+      userId: 'u1',
+      status: { not: 'done' },
+    });
+    expect(prisma.task.create).toHaveBeenCalledTimes(1);
+    const data = prisma.task.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      userId: 'u1',
+      title: 'Buy milk',
+      recurrence: 'weekly',
+      labels: { create: [{ labelId: 'l1' }] },
+    });
+    // One week after the old due day, and never in the past.
+    expect(data.dueDate.toISOString().slice(0, 10) > '2026-12-20').toBe(true);
+    expect(data.status).toBeUndefined();
+  });
+
+  it('does nothing extra for a plain task, a reopen or a lost race', async () => {
+    const { prisma, service } = setup();
+    await service.update('u1', 't1', { completed: true });
+    expect(prisma.task.create).not.toHaveBeenCalled();
+
+    prisma.task.findFirst.mockResolvedValue(
+      finishing({ status: 'done', completedAt: now }),
+    );
+    await service.update('u1', 't1', { completed: false });
+    expect(prisma.task.create).not.toHaveBeenCalled();
+
+    prisma.task.findFirst.mockResolvedValue(finishing());
+    prisma.task.updateMany.mockResolvedValue({ count: 0 });
+    await service.update('u1', 't1', { completed: true });
+    expect(prisma.task.create).not.toHaveBeenCalled();
+  });
+
+  it('skips the next task when the user is at the task limit', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue(finishing());
+    prisma.task.count.mockResolvedValue(MAX_TASKS_PER_USER);
+    await service.update('u1', 't1', { completed: true });
+    expect(prisma.task.create).not.toHaveBeenCalled();
+  });
+
+  it('needs a due date to repeat', async () => {
+    const { prisma, service } = setup();
+    await expect(
+      service.update('u1', 't1', { recurrence: 'daily' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    prisma.task.findFirst.mockResolvedValue(finishing());
+    await expect(
+      service.update('u1', 't1', { dueDate: null }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.create('u1', { title: 'x', recurrence: 'daily' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.create('u1', {
+        title: 'x',
+        parentId: 'p',
+        dueDate: '2026-12-30',
+        recurrence: 'daily',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('stops repeating with null and creates repeating tasks', async () => {
+    const { prisma, service } = setup();
+    prisma.task.findFirst.mockResolvedValue(finishing());
+    await service.update('u1', 't1', { recurrence: null });
+    expect(prisma.task.updateMany.mock.calls[0][0].data.recurrence).toBeNull();
+    await service.create('u1', {
+      title: 'Water plants',
+      dueDate: '2026-12-30',
+      recurrence: 'daily',
+    });
+    expect(prisma.task.create.mock.calls[0][0].data.recurrence).toBe('daily');
+  });
+});
+
 describe('TasksService.update', () => {
   it('completes and reopens a task', async () => {
     const { prisma, service } = setup();
@@ -173,6 +266,7 @@ describe('TasksService.update', () => {
     expect(prisma.task.updateMany.mock.calls[0][0].where).toEqual({
       id: 't1',
       userId: 'u1',
+      status: { not: 'done' },
     });
     expect(
       prisma.task.updateMany.mock.calls[0][0].data.completedAt,

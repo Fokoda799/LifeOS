@@ -79,7 +79,7 @@ data-dropping one, back up first (Settings > Backup in the app).
 
 ```bash
 scripts/smoke.sh https://<web>.vercel.app            # public checks
-scripts/smoke.sh https://<web>.vercel.app '<CRON_SECRET>'   # also runs both cron jobs once
+scripts/smoke.sh https://<web>.vercel.app '<CRON_SECRET>'   # also runs every cron job once
 ```
 
 It checks the login page, `/api/v1/health` (database up), a 401 on `/auth/me`, that the API sees the

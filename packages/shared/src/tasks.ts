@@ -54,6 +54,11 @@ export const TASK_STATUSES = ["todo", "doing", "done"] as const;
 export const taskStatusSchema = z.enum(TASK_STATUSES);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 
+/** How a task comes back after it is done. Needs a due date: the next one is counted from it. */
+export const TASK_RECURRENCES = ["daily", "weekdays", "weekly", "monthly"] as const;
+export const taskRecurrenceSchema = z.enum(TASK_RECURRENCES);
+export type TaskRecurrence = z.infer<typeof taskRecurrenceSchema>;
+
 export const labelIdSchema = idSchema;
 const labelNameSchema = z.string().trim().min(1).max(30);
 
@@ -90,6 +95,7 @@ export const taskSchema = z.object({
   dueDate: transactionDateSchema.nullable(),
   completedAt: z.iso.datetime().nullable(),
   status: taskStatusSchema,
+  recurrence: taskRecurrenceSchema.nullable(),
   priority: prioritySchema,
   labelIds: z.array(z.string()),
   /** Set on a subtask: the task it belongs to. Subtasks are one level deep. */
@@ -131,6 +137,8 @@ export const createTaskSchema = z.strictObject({
   projectId: idSchema.nullable().optional(),
   dueDate: transactionDateSchema.optional(),
   priority: prioritySchema.optional(),
+  /** Needs a dueDate. */
+  recurrence: taskRecurrenceSchema.optional(),
   labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
   /** Makes this a subtask of that task. A subtask only has a title and notes. */
   parentId: idSchema.optional(),
@@ -144,6 +152,8 @@ export const updateTaskSchema = z.strictObject({
   projectId: idSchema.nullable().optional(),
   dueDate: transactionDateSchema.nullable().optional(),
   priority: prioritySchema.optional(),
+  /** null stops repeating. Needs a dueDate. */
+  recurrence: taskRecurrenceSchema.nullable().optional(),
   /** Replaces the task's labels. */
   labelIds: z.array(idSchema).max(MAX_LABELS_PER_TASK).optional(),
   /** true marks it done now, false opens it again (back to To do). */
@@ -152,3 +162,15 @@ export const updateTaskSchema = z.strictObject({
   status: taskStatusSchema.optional(),
 });
 export type UpdateTaskInput = z.input<typeof updateTaskSchema>;
+
+/** The user's task reminder settings. */
+export const taskSettingsSchema = z.object({
+  /** One email each morning with what is due today or overdue. */
+  emailReminders: z.boolean(),
+});
+export type TaskSettings = z.infer<typeof taskSettingsSchema>;
+
+export const updateTaskSettingsSchema = z.strictObject({
+  emailReminders: z.boolean(),
+});
+export type UpdateTaskSettingsInput = z.input<typeof updateTaskSettingsSchema>;

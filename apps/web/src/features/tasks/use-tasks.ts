@@ -10,10 +10,12 @@ import type {
   Project,
   ProjectsResponse,
   Task,
+  TaskSettings,
   TasksResponse,
   UpdateLabelInput,
   UpdateProjectInput,
   UpdateTaskInput,
+  UpdateTaskSettingsInput,
 } from "@lifeos/shared";
 import { api } from "@/lib/api";
 
@@ -61,8 +63,9 @@ export function useSubtasks(parentId: string | null) {
 }
 
 /** Every open task of the user, whatever its project. The Today and Upcoming views split it by day. */
-export function useOpenTasks() {
+export function useOpenTasks(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: [...tasksKey, "items", "open"] as const,
     queryFn: () => api<TasksResponse>("/tasks/items?status=open"),
   });
@@ -149,5 +152,23 @@ export function useDeleteLabel() {
   return useMutation({
     mutationFn: (id: string) => api<void>(`/tasks/labels/${id}`, { method: "DELETE" }),
     onSuccess,
+  });
+}
+
+export const taskSettingsKey = [...tasksKey, "settings"] as const;
+
+export function useTaskSettings() {
+  return useQuery({
+    queryKey: taskSettingsKey,
+    queryFn: () => api<TaskSettings>("/tasks/settings"),
+  });
+}
+
+export function useUpdateTaskSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateTaskSettingsInput) =>
+      api<TaskSettings>("/tasks/settings", { method: "PUT", body: JSON.stringify(input) }),
+    onSuccess: (data) => qc.setQueryData(taskSettingsKey, data),
   });
 }

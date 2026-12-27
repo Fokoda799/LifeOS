@@ -22,7 +22,7 @@ import {
   type Task,
   type TaskStatus,
 } from "@lifeos/shared";
-import { Flag, GripVertical, ListTree, Pencil } from "lucide-react";
+import { Flag, GripVertical, ListTree, Pencil, Repeat } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -83,11 +83,22 @@ function CardBody({
       >
         {task.title}
       </p>
-      {(due || project || task.priority > 0 || task.subtasks.total > 0) && (
+      {(due || project || task.recurrence || task.priority > 0 || task.subtasks.total > 0) && (
         <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
           {due && (
             <span className={cn(overdue && "font-bold text-destructive")}>
               {overdue ? t("overdue", { date: due }) : t("due", { date: due })}
+            </span>
+          )}
+          {task.recurrence && (
+            <span
+              className="inline-flex items-center"
+              title={t("repeat.aria", { rule: t(`repeat.${task.recurrence}`) })}
+            >
+              <Repeat aria-hidden className="size-3.5" />
+              <span className="sr-only">
+                {t("repeat.aria", { rule: t(`repeat.${task.recurrence}`) })}
+              </span>
             </span>
           )}
           {project && (

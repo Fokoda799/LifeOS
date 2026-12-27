@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Link } from "@/i18n/navigation";
 import { QuickAddTask } from "./quick-add-task";
+import { ReminderSettings } from "./reminder-settings";
 import { TaskSection } from "./task-section";
 import { useTaskActions } from "./use-task-actions";
 import { useOpenTasks } from "./use-tasks";
@@ -70,6 +71,8 @@ export function TodayView() {
         today={today}
         actions={actions}
       />
+      <ReminderSettings />
+
       {actions.dialogs}
     </div>
   );

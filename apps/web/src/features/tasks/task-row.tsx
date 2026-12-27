@@ -1,7 +1,7 @@
 "use client";
 
 import type { Label, Project, Task } from "@lifeos/shared";
-import { Check, Flag, ListTree, Pencil, Trash2 } from "lucide-react";
+import { Check, Flag, ListTree, Pencil, Repeat, Trash2 } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
 import { LabelChip } from "./label-chip";
@@ -65,6 +65,7 @@ export function TaskRow({
         </p>
         {(due ||
           project ||
+          task.recurrence ||
           task.notes ||
           task.priority > 0 ||
           task.subtasks.total > 0 ||
@@ -73,6 +74,17 @@ export function TaskRow({
             {due && (
               <span className={cn(overdue && "font-bold text-destructive")}>
                 {overdue ? t("overdue", { date: due }) : t("due", { date: due })}
+              </span>
+            )}
+            {task.recurrence && (
+              <span
+                className="inline-flex items-center"
+                title={t("repeat.aria", { rule: t(`repeat.${task.recurrence}`) })}
+              >
+                <Repeat aria-hidden className="size-3.5" />
+                <span className="sr-only">
+                  {t("repeat.aria", { rule: t(`repeat.${task.recurrence}`) })}
+                </span>
               </span>
             )}
             {project && (
