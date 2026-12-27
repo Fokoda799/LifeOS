@@ -1,0 +1,17 @@
+model Exercise {
+  id          String    @id @default(cuid())
+  userId      String
+  name        String
+  muscleGroup String
+  equipment   String    @default("other")
+  kind        String    @default("weight_reps")
+  notes       String?
+  catalogSlug String?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([userId, catalogSlug])
+  @@index([userId, archivedAt])
+  @@map("training_exercises")
+}

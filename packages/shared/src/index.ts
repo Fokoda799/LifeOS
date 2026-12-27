@@ -18,3 +18,5 @@ export * from "./feedback";
 export * from "./tasks";
 export * from "./task-days";
 export * from "./habits";
+export * from "./training";
+export * from "./exercise-catalog";
