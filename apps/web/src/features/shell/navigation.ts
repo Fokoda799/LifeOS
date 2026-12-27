@@ -6,6 +6,7 @@ import {
   CalendarDays,
   Columns3,
   DatabaseBackup,
+  ClipboardList,
   Dumbbell,
   Flame,
   FolderKanban,
@@ -45,6 +46,7 @@ export type NavKey =
   | "labels"
   | "habits"
   | "exercises"
+  | "templates"
   | "tools";
 
 export type NavItem = { key: NavKey; href: string; icon: LucideIcon; enabled: boolean };
@@ -78,7 +80,10 @@ export const toolNav: Partial<Record<ToolId, readonly NavItem[]>> = {
     { key: "labels", href: "/tasks/labels", icon: Tag, enabled: true },
     { key: "habits", href: "/tasks/habits", icon: Flame, enabled: true },
   ],
-  training: [{ key: "exercises", href: "/training", icon: Dumbbell, enabled: true }],
+  training: [
+    { key: "exercises", href: "/training", icon: Dumbbell, enabled: true },
+    { key: "templates", href: "/training/templates", icon: ClipboardList, enabled: true },
+  ],
 };
 
 /** Which tool the current path belongs to (pathname has no locale prefix). */
