@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { UsersModule } from '../users/users.module';
+import { BodyController } from './body.controller';
+import { BodyService } from './body.service';
 import { ExercisesController } from './exercises.controller';
 import { ExercisesService } from './exercises.service';
 import { FootballController } from './football.controller';
@@ -20,6 +22,7 @@ import { TrainingDataPurger } from './training-data-purger';
     SessionsController,
     FootballController,
     ProgressController,
+    BodyController,
   ],
   providers: [
     ExercisesService,
@@ -27,6 +30,7 @@ import { TrainingDataPurger } from './training-data-purger';
     SessionsService,
     FootballService,
     ProgressService,
+    BodyService,
     TrainingDataPurger,
   ],
 })

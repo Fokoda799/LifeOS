@@ -169,24 +169,40 @@ describe('TrainingDataPurger', () => {
       }),
       exportAll: vi.fn().mockResolvedValue({ footballEntries: [] }),
     };
+    const body = {
+      removeAllForUser: vi.fn().mockImplementation(async () => {
+        order.push('body');
+      }),
+      exportAll: vi
+        .fn()
+        .mockResolvedValue({ bodyEntries: [], trainingGoals: {} }),
+    };
     const purger = new TrainingDataPurger(
       registry as never,
       exercises as never,
       templates as never,
       sessions as never,
       football as never,
+      body as never,
     );
     purger.onModuleInit();
     expect(registry.register).toHaveBeenCalledWith(purger);
     expect(purger.toolId).toBe('training');
     await purger.purge('u1');
-    expect(order).toEqual(['football', 'sessions', 'templates', 'exercises']);
-    expect(order).toEqual(['sessions', 'templates', 'exercises']);
+    expect(order).toEqual([
+      'body',
+      'football',
+      'sessions',
+      'templates',
+      'exercises',
+    ]);
     await expect(purger.export('u1')).resolves.toEqual({
       exercises: [],
       templates: [],
       sessions: [],
       footballEntries: [],
+      bodyEntries: [],
+      trainingGoals: {},
     });
   });
 });
