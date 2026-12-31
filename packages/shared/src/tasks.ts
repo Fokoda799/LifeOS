@@ -46,7 +46,9 @@ export type UpdateProjectInput = z.input<typeof updateProjectSchema>;
 
 /** 0 none, 1 low, 2 medium, 3 high. */
 export const TASK_PRIORITIES = [0, 1, 2, 3] as const;
-export const prioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
+// A bounded integer avoids an OpenAPI `anyOf` of numeric literals, which some
+// generated clients represent with missing synthetic enum types.
+export const prioritySchema = z.number().int().min(0).max(3);
 export type TaskPriority = z.infer<typeof prioritySchema>;
 
 /** Where a task stands on the board. `done` always goes with `completedAt` being set. */

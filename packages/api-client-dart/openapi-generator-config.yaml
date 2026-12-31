@@ -1,0 +1,7 @@
+# Options for the dart-dio generator. Full list:
+# https://openapi-generator.tech/docs/generators/dart-dio
+pubName: lifeos_api
+pubVersion: 0.1.0
+pubDescription: Generated client for the LifeOS API. Do not edit by hand.
+serializationLibrary: built_value
+useEnumExtension: true

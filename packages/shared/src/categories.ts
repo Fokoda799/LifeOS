@@ -51,7 +51,13 @@ export function isSingleEmoji(value: string): boolean {
 
 export const emojiSchema = z.string().refine(isSingleEmoji);
 
-export const categoryIconSchema = z.union([categoryIconKeySchema, emojiSchema]);
+// Keep this as one string schema so OpenAPI clients do not have to model an
+// enum-or-string `anyOf` (the enum values are already valid strings).
+export const categoryIconSchema = z
+  .string()
+  .refine((value) => CATEGORY_ICONS.includes(value as CategoryIconKey) || isSingleEmoji(value), {
+    message: "Use a known icon key or one emoji.",
+  });
 /** An icon key or an emoji. */
 export type CategoryIcon = string;
 
