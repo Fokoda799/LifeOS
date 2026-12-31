@@ -112,3 +112,27 @@ model FootballEntry {
   @@index([userId, date])
   @@map("training_football_entries")
 }
+
+model TrainingGoals {
+  userId          String   @id
+  workoutsPerWeek Int?
+  footballPerWeek Int?
+  targetWeightKg  Float?
+  updatedAt       DateTime @updatedAt
+
+  @@map("training_goals")
+}
+
+model BodyEntry {
+  id         String   @id @default(cuid())
+  userId     String
+  date       DateTime @db.Date
+  weightKg   Float
+  bodyFatPct Float?
+  waistCm    Float?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([userId, date])
+  @@map("training_body_entries")
+}
