@@ -62,6 +62,12 @@ async function bootstrap() {
         .addBearerAuth()
         .addCookieAuth('access_token')
         .build(),
+      {
+        // "Football_list" instead of "FootballController_list": the Dart client
+        // turns these into method names like footballList().
+        operationIdFactory: (controllerKey, methodKey) =>
+          `${controllerKey.replace(/Controller$/, '')}_${methodKey}`,
+      },
     );
     SwaggerModule.setup('docs', app, document);
   }
